@@ -20,6 +20,7 @@ pub mod hash;
 pub mod keys;
 pub mod manifest;
 pub mod record;
+pub mod s3;
 pub mod segment;
 pub mod store;
 
