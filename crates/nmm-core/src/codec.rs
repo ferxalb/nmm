@@ -33,19 +33,29 @@ thread_local! {
     static DCTX: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
 }
 
-/// Shannon entropy (bits/byte) over a strided sample of up to 4 KiB.
+/// Shannon entropy (bits/byte) over up to 4 KiB sampled as 8 *contiguous* 512-byte blocks spread
+/// across the input. Contiguous blocks matter: a byte-strided sample aliases with structured data
+/// (e.g. an even stride over bf16 tensors sees only mantissa bytes, which look random) — a bug
+/// found by the E2 model-checkpoint ablation.
 pub fn sample_entropy(data: &[u8]) -> f64 {
     if data.is_empty() {
         return 0.0;
     }
     let mut hist = [0u32; 256];
-    let step = (data.len() / 4096).max(1);
     let mut n = 0u32;
-    let mut i = 0;
-    while i < data.len() {
-        hist[data[i] as usize] += 1;
-        n += 1;
-        i += step;
+    if data.len() <= 4096 {
+        for &b in data {
+            hist[b as usize] += 1;
+        }
+        n = data.len() as u32;
+    } else {
+        let stride = (data.len() - 512) / 7;
+        for k in 0..8 {
+            for &b in &data[k * stride..k * stride + 512] {
+                hist[b as usize] += 1;
+            }
+            n += 512;
+        }
     }
     let n = n as f64;
     hist.iter().filter(|&&c| c > 0).map(|&c| {
@@ -127,6 +137,10 @@ mod tests {
         let mut x = 0x1234_5678_9abc_def0u64;
         let rnd: Vec<u8> = (0..65536).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
         assert_eq!(compress(&rnd, 3, true, &mut out), Codec::Raw);
+        // bf16-like data: random low bytes, low-entropy high bytes; must not be skipped.
+        let tensor: Vec<u8> = (0..65536).map(|i| if i % 2 == 0 { rnd[i] } else { 0x3f + (rnd[i] & 1) }).collect();
+        assert!(sample_entropy(&tensor) < ENTROPY_SKIP);
+        assert_eq!(compress(&tensor, 3, true, &mut out), Codec::Zstd);
     }
     #[test]
     fn bomb_and_mismatch_rejected() {

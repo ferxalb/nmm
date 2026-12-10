@@ -443,6 +443,7 @@ impl Index {
         let mut timings = Timings::default();
         let mut seen_fno = std::collections::HashSet::new();
         let mut limit = (q.k * 4).max(16);
+        let mut budget_skips = 0usize;
         let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
         'outer: loop {
             let ti = Instant::now();
@@ -501,7 +502,13 @@ impl Index {
                 let Some((o, info)) = first else { continue };
                 if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
                     truncated = true;
-                    continue; // a smaller, lower-ranked fragment may still fit
+                    // A smaller, lower-ranked fragment may still fit, but stop looking once the
+                    // remainder is tiny or after 2k misses (bounded work; found by E4 p95 regression).
+                    budget_skips += 1;
+                    if q.budget_bytes as u64 - delivered < 256 || budget_skips >= 2 * q.k.max(4) {
+                        break 'outer;
+                    }
+                    continue;
                 }
                 let tf = Instant::now();
                 let text = if q.fetch || q.exact {

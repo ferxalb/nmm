@@ -488,7 +488,7 @@ fn chunking(input: &Path, with_bg4: bool, quick: bool) -> Result<Value> {
     }
 
     let mut configs: Vec<(String, Option<ChunkParams>, i32, bool)> = vec![("fixed-64KiB".into(), None, 3, false)];
-    let avgs: &[u32] = if quick { &[16384, 65536] } else { &[8192, 16384, 32768, 65536, 131072] };
+    let avgs: &[u32] = if quick { &[16384, 65536] } else { &[4096, 8192, 16384, 32768, 65536, 131072] };
     for &a in avgs {
         configs.push((format!("fastcdc-{}KiB", a / 1024), Some(ChunkParams { min: a / 4, avg: a, max: a * 4 }), 3, false));
     }
@@ -597,7 +597,7 @@ fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level:
     let total: u64 = groups.iter().flatten().map(|(_, p)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
     let nfiles: usize = groups.iter().map(|g| g.len()).sum();
     let mut res = json!({"experiment": "ingest", "input": input.display().to_string(), "versions_mode": versions, "commits": groups.len(),
-        "files": nfiles, "logical_bytes": total, "chunk_avg": chunk_avg, "zstd_level": level});
+        "files": nfiles, "input_bytes": total, "chunk_avg": chunk_avg, "zstd_level": level});
 
     if raw_baseline {
         let dst = store_dir.with_extension("rawcopy");
@@ -637,8 +637,10 @@ fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level:
     res["ingest"] = json!({"elapsed_s": ingest_s, "MBps": total as f64 / ingest_s / 1e6, "peak_rss_kib": peak_rss_kib(),
         "commit_latency": lat_summary(&commit_ms)});
     res["stats"] = serde_json::to_value(&st)?;
-    res["hypothesis_2GiB_to_120MiB"] = json!({"logical_GiB": total as f64 / (1u64 << 30) as f64, "physical_MiB": st.physical_bytes as f64 / (1u64 << 20) as f64,
-        "ratio": st.total_ratio, "required_ratio": 2048.0 / 120.0});
+    // Ratio against the bytes the client actually sent (identical re-puts are idempotent and do
+    // not create versions, so the store's own logical counters would understate the input).
+    res["hypothesis_2GiB_to_120MiB"] = json!({"input_GiB": total as f64 / (1u64 << 30) as f64, "physical_MiB": st.physical_bytes as f64 / (1u64 << 20) as f64,
+        "input_over_physical": total as f64 / st.physical_bytes as f64, "required_ratio": 2048.0 / 120.0});
     drop(s);
 
     // Verify (deep) — every frame decoded and re-hashed.
@@ -727,13 +729,14 @@ fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: 
         let n = r.random_range(2..=3);
         queries.push((ws[i..i + n].join(" "), o.key.clone(), off));
     }
-    let run = |fetch: bool, budget: usize| -> Result<(Vec<f64>, u64, u64, u64, Vec<u64>)> {
+    let run = |fetch: bool, budget: usize| -> Result<(Vec<f64>, u64, u64, u64, (Vec<u64>, Vec<u64>))> {
         let mut lat = Vec::new();
         let mut success = 0;
         let mut delivered = 0;
         let mut io_before = s.backend().io_stats().read_bytes;
         let mut io_bytes = 0;
         let mut full_object_bytes = Vec::new();
+        let mut full_object_stored = Vec::new();
         for (qt, key, _) in &queries {
             let mut q = Query::new(ns, qt);
             q.k = k;
@@ -752,14 +755,19 @@ fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: 
             // Cost of the alternative "download every hit object in full" (compressed frames).
             let mut keys_seen = HashSet::new();
             let mut full = 0u64;
+            let mut full_c = 0u64;
             for h in &resp.hits {
                 if keys_seen.insert(h.key.clone()) {
-                    full += s.head(ns, &h.key, Selector::Version(h.version)).map(|o| o.size).unwrap_or(0);
+                    if let Ok(o) = s.head(ns, &h.key, Selector::Version(h.version)) {
+                        full += o.size;
+                        full_c += s.stored_size(&o);
+                    }
                 }
             }
             full_object_bytes.push(full);
+            full_object_stored.push(full_c);
         }
-        Ok((lat, success, delivered, io_bytes, full_object_bytes))
+        Ok((lat, success, delivered, io_bytes, (full_object_bytes, full_object_stored)))
     };
     let mut out = json!({"experiment": "search", "store": store_dir.display().to_string(), "ns": ns, "queries": queries.len(), "k": k,
         "index_update": upd, "index_update_s": update_s, "fragments": ix.fragments(), "occurrences": ix.occurrences(),
@@ -785,12 +793,15 @@ fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: 
     }
     let _ = run(true, 0)?; // warm-up pass
     let (lat_refs, succ_refs, _, _, _) = run(false, 0)?;
-    let (lat_text, succ_text, deliv, io, full) = run(true, budget)?;
+    let (lat_text, succ_text, deliv, io, (full, full_c)) = run(true, budget)?;
     let full_sum: u64 = full.iter().sum();
+    let full_c_sum: u64 = full_c.iter().sum();
     out["warm_refs_only"] = json!({"latency": lat_summary(&lat_refs), "known_item_success_at_k": succ_refs as f64 / queries.len() as f64});
     out["warm_with_text"] = json!({"latency": lat_summary(&lat_text), "budget_bytes": budget, "known_item_success_at_k": succ_text as f64 / queries.len() as f64,
         "delivered_bytes_total": deliv, "store_bytes_read_total": io, "full_hit_objects_bytes_total": full_sum,
-        "transfer_reduction_vs_full_objects": 1.0 - io as f64 / full_sum.max(1) as f64,
+        "full_hit_objects_compressed_bytes_total": full_c_sum,
+        "transfer_reduction_vs_full_objects_uncompressed": 1.0 - io as f64 / full_sum.max(1) as f64,
+        "transfer_reduction_vs_full_objects_compressed": 1.0 - io as f64 / full_c_sum.max(1) as f64,
         "delivered_reduction_vs_full_objects": 1.0 - deliv as f64 / full_sum.max(1) as f64});
 
     if fts5 {

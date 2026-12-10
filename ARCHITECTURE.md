@@ -1,0 +1,181 @@
+# NMM — Architecture (Phase 0)
+
+NMM is a modular monolith: one native Rust executable (`nmm`) built from three crates.
+
+```
+crates/
+  nmm-core   storage engine: chunking, hashing, codecs, segments, manifests, backends, store
+  nmm-index  retrieval: fragments, Tantivy postings, side log, budget-aware search
+  nmm-cli    the `nmm` binary: CLI, HTTP server, benchmark harness
+```
+
+Runtime dependencies are libraries linked into the binary (zstd and SQLite compile from source,
+the rest is pure Rust). No database server, no JVM, no Python, no model inference on any path.
+
+## 1. Data model
+
+| concept | meaning |
+|---|---|
+| **store** | one directory (local backend) or bucket prefix (object backend) = one tenant |
+| **tenant key** | random 32 bytes generated at `nmm init`; every content ID is keyed with it |
+| **namespace** | `[A-Za-z0-9._-]{1,128}`, groups keys (per agent, per repo, per memory type…) |
+| **object version** | immutable `(ns, key, version)` → ordered chunk list, size, root hash, metadata |
+| **chunk** | content-defined piece of an object (FastCDC 2020, default min/avg/max 16/64/256 KiB) |
+| **segment** | immutable file holding compressed chunk frames + footer index + commit records |
+| **manifest** | `manifest/<seq>.json`, the full list of live segments; the commit point |
+| **snapshot** | a record naming a manifest sequence: O(1), no data copied |
+| **fragment** | retrieval unit (≈0.4–2 KiB, line-aligned, content-defined) used by the index |
+
+Identifiers:
+- `chunk_id = BLAKE3_keyed(K_chunk, bytes)` with `K_chunk = BLAKE3_keyed(tenant_key, "nmm/v1/chunk-id")`.
+- `object_root = BLAKE3_keyed(K_object, [(chunk_id, len)]…, size, n)`. It commits to every byte
+  (each chunk id does) without a second pass over the content.
+- `segment_id = hex(BLAKE3(footer)[..16])`. Segment names are content-addressed, so storing one
+  again is idempotent.
+
+Tenant-keyed IDs mean the same bytes in two tenants produce unrelated IDs. Cross-tenant dedup,
+and the "does tenant X hold file F" side channel it opens, are impossible by construction.
+Dedup is global *within* a tenant, across all namespaces and versions.
+
+## 2. On-disk formats
+
+### Segment (`seg/<id>.nseg`)
+```
+"NMMSEG\0\x01"
+frames…                    independently compressed chunks (zstd or raw), back to back
+entries[n] × 48 B          chunk_id[32] | frame_off u64 | clen u32 | ulen:24 | codec:8
+records (zstd)             catalog records of the commit (only in a commit's last segment)
+trailer 80 B               entries_off | n | records_off | records_clen | records_ulen | blake3[32] | "NMMSEGFT"
+```
+- Opening a segment takes one read of the trailer and one read of the footer.
+- Reading a chunk is one positioned read of `clen` bytes. Adjacent frames coalesce into one read.
+- Frame integrity comes from content addressing: decoded bytes are re-hashed and compared with
+  `chunk_id`. A separate CRC would be redundant.
+- Every length and offset is validated before allocation. Decoded sizes are capped
+  (`MAX_FRAME` = 16 MiB), and zstd decodes into a buffer of exactly `ulen` bytes, which
+  neutralises decompression bombs.
+
+### Records (inside a segment)
+`Put{ns,key,version,ts_ms,size,root,chunks[(id,len)],meta}`, `Delete{ns,key,version,ts_ms}`,
+`Snapshot{name,seq,ts_ms}`, in a bounds-checked varint binary encoding. The decoder rejects
+counts that exceed the remaining input, size mismatches, and trailing bytes.
+
+### Manifest (`manifest/<seq:020>.json`)
+One JSON line (format, seq, writer, segment list), then one line holding its BLAKE3. A torn or
+corrupt manifest fails the checksum. A reader then falls back to the newest valid one and
+reports a warning.
+
+## 3. Write path and acknowledgment semantics
+
+```
+put(stream) ─► StreamChunker (16 MiB window, bounded memory)
+             ─► parallel keyed BLAKE3 per chunk
+             ─► dedup against committed chunks ∪ chunks staged in this txn
+             ─► parallel adaptive compression of new chunks (entropy probe → zstd → keep if ≥3% saved)
+             ─► append frames to staged segment; seal + fsync + put_file when it reaches 64 MiB
+commit()     ─► seal last segment with records → put_file
+             ─► create_if_absent(manifest/<seq+1>)      ◄── COMMIT POINT
+             ─► apply to in-memory state; return        ◄── ACK
+```
+
+**Invariant D1 (no acknowledged write is lost).** `commit()` returns only after the manifest is
+durable, and every segment the manifest references was durable before the manifest was
+created. Locally that means fsync(file), rename, fsync(dir) for segments, and
+write+fsync tmp → `link()` → fsync(dir) for manifests.
+
+**Invariant D2 (atomic commits).** A commit becomes visible all at once, through a single manifest.
+A crash before the manifest exists leaves only unreferenced ("orphan") segments. They are invisible
+to readers, listed by `verify`, and safe to delete.
+
+**Invariant D3 (single writer).** Two layers enforce this. The local OS file lock is advisory.
+The exclusive manifest create is the hard guarantee: a writer that bypasses the lock loses the
+race on `manifest/<seq+1>` and gets `Conflict`. It does not overwrite. This also works unchanged
+on object storage with conditional PUT (`If-None-Match: *`).
+
+**Idempotency.** Re-putting byte-identical content with identical metadata returns the existing
+version (`unchanged: true`) without writing anything, so client retries are safe. Segment
+uploads are idempotent because they are content-addressed.
+
+**Group commit (server).** Concurrent PUTs queue to one writer thread, which drains the queue
+into one transaction. Measured: 201 concurrent PUTs produced 43 manifest publications.
+
+## 4. Read path
+
+- `head(ns,key,selector)` takes a lock-free read of an in-memory catalog (BTreeMap per namespace).
+  Selectors are `Latest | Version(v) | AsOfSeq(s) | AsOfTime(t)`, and snapshots resolve to `AsOfSeq`.
+- `read_range(off,len)` binary-searches the chunk prefix sums and touches only overlapping chunks.
+- `read_to(writer)` streams in 32 MiB batches. Within a batch, chunk locations are resolved under
+  a short read lock, physically adjacent frames coalesce into ≤8 MiB reads, and frames decode
+  in parallel (rayon). No lock is held during I/O.
+- `verify_reads` (default on) re-hashes every decoded chunk, so a read never returns wrong bytes:
+  it returns the right bytes or an error. The bit-flip test enforces this.
+
+## 5. Retrieval (nmm-index)
+
+- **Fragments** are content-defined at line granularity. A cut follows a line whose
+  (whitespace-trimmed) hash ≡ 0 mod 8, once ≥384 B have accumulated. There is a hard cap of
+  2 KiB, and over-long lines split at whitespace. An insertion changes ≤3 fragments (tested),
+  so unchanged fragments keep their hash across versions.
+- **Fragment dedup.** One Tantivy document per *unique fragment per namespace*. Each fragment
+  carries a list of occurrences `(key, version, offset, len, line)`. Indexing a new version of a
+  file adds postings only for the fragments that changed.
+- **No stored text in the index.** Tantivy holds postings plus a `fno` fast field. Hit text is
+  read from the compressed CAS through `read_range`, so the index does not duplicate content.
+- **Crash consistency.** The side log is appended and fsynced, then Tantivy commits with
+  payload `{seq, log_len}`. On open the side log is truncated to `log_len`. The index is derived
+  state: `nmm index --rebuild` reconstructs it from the store.
+- **Freshness.** Every response carries `index_seq`, `store_seq` and `stale`. The CLI catches up
+  before searching unless `--no-refresh` is given. The server indexes in the background.
+- **Query pipeline.** BM25 top-N (N = 4k, grown ×4 up to 65,536 while filters reject candidates)
+  → fragment → visible occurrences (selector, key prefix, since/until) → deterministic primary
+  occurrence (smallest key, offset; duplicates counted as `also_in`) → budget packing → optional
+  text fetch. `exact` mode requires the literal to occur in the delivered fragment.
+- **References.** Each hit carries `nmm://ns/key?v=N#bytes=a-b&root=…`, plus the full object root,
+  the fragment hash and the first line number. An agent (or a verifier) can re-fetch exactly
+  those bytes and check them against the root.
+
+## 6. Backends
+
+`Backend` exposes `put_file`, `create_if_absent`, `read_at`, `get`, `size`, `list` and `delete`.
+That surface maps 1:1 onto S3/R2 (PutObject, PutObject `If-None-Match: *`, ranged GET, GET,
+HEAD, ListObjectsV2). Phase 0 implements `LocalBackend` and the test-only `FaultBackend` (sliding
+I/O failure, simulated ENOSPC). The S3/R2 backend is designed but **not implemented** (see risks).
+
+## 7. Security and resource limits
+
+| threat | mitigation |
+|---|---|
+| cross-tenant leakage / dedup side channel | tenant-keyed IDs; dedup domain = tenant |
+| path traversal | key validation (no `..`, `.`, empty segments, leading `/`, `\`, control chars); backend key validation; `put` never follows symlinks |
+| decompression bombs | `ulen` from footer capped at 16 MiB; zstd decodes into an exact-size buffer; records block capped at 1 GiB |
+| hostile lengths in files | every count/length is checked against remaining input before allocation (property-tested) |
+| unbounded memory on ingest | 16 MiB chunker window + one batch of compressed output; server bodies capped by `--max-body` |
+| unsafe GC | no GC is implemented in Phase 0; orphans are only reported. A future GC must only remove segments unreferenced by every retained manifest *and* older than the writer lease |
+| config secrecy | `NMM-CONFIG.json` (contains tenant key) is created with mode 0600 |
+
+## 8. Trade-offs taken (and rejected alternatives)
+
+| decision | alternative rejected | why |
+|---|---|---|
+| immutable segments + CAS manifest | SQLite as catalog | object-storage-native; same commit protocol locally and on R2; SQLite would need log shipping for remote durability |
+| per-chunk independent frames | whole-object or multi-chunk frames | chunk-granular random access and selective transfer. Ratio cost measured in E2 |
+| zstd level 3 | LZ4 (Xet) | text-heavy agent data: ratio matters more than the last 2x of decode speed. Ablation in E2 |
+| FastCDC crate (v2020) | custom Gear chunker | established, tested, fast enough (E0) |
+| Tantivy postings | custom inverted index / SQLite FTS5 | mature BM25 engine; FTS5 compared as a baseline (E4) |
+| keyed BLAKE3 | SHA-256 | far faster per byte (E0); keyed mode gives tenant isolation |
+| JSON manifest with full segment list | log-structured manifest | simple and debuggable. O(segments) per commit is a known scalability limit (R1) |
+| in-memory chunk map and catalog | on-disk hash index | ~100–150 B/chunk in RAM; fine to ~10⁷ chunks. Revisit in Phase 1 (R2) |
+
+## 9. Known limits and risks
+
+- **R1 Manifest growth.** Each commit rewrites the full segment list. Fine for ≤10⁴ segments;
+  needs checkpoints or incremental manifests and segment compaction.
+- **R2 Open cost.** Opening reads every segment footer (in parallel). The catalog and chunk map
+  live in RAM. Needs a persisted checkpoint to open in O(1).
+- **R3 Object storage untested.** The conditional-PUT semantics of R2/S3 have not been verified
+  against the real services in this phase.
+- **R4 Power-loss model.** Tests cover process crashes (SIGKILL), I/O errors, ENOSPC and
+  torn/corrupt files. Losing unsynced writes below the filesystem (an ALICE/LazyFS-style
+  simulator) is untested.
+- **R5 No GC/compaction.** Deleted data and small segments are retained forever in Phase 0.
+- **R6 Index memory.** The side tables cost ≈60–100 B per fragment in RAM.

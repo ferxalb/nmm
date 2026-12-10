@@ -193,6 +193,11 @@ pub fn index_dir(store: &Path) -> PathBuf {
 }
 
 fn main() {
+    // Behave like a normal Unix tool when stdout is closed early (`nmm ls | head`).
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     if let Err(e) = run(cli) {
         eprintln!("nmm: error: {e}");

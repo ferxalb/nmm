@@ -1,0 +1,79 @@
+# NMM — Native Deployment (Phase 0)
+
+Status: **single-node Linux, local NVMe storage**. The object-storage (R2/S3) durable tier is
+designed (ARCHITECTURE.md §6) but **not implemented or tested** in Phase 0.
+
+## Build
+
+```bash
+# Rust ≥ 1.85 (developed with 1.97). zstd and SQLite are compiled from vendored sources; no system libs needed.
+cargo build --release            # → target/release/nmm (single static-ish binary, glibc)
+cargo test --release             # unit, property, fault-injection, corruption tests
+python3 bench/crash_test.py      # SIGKILL durability test (needs the release binary)
+```
+
+Portability: the code uses `std` file APIs, `pread` (`FileExt::read_exact_at` on Unix,
+`seek_read` on Windows), `File::try_lock` (std ≥ 1.89) and `posix_fadvise` only inside benchmarks.
+Directory fsync is a no-op on non-Unix platforms (flagged: Windows durability semantics need a
+dedicated review). macOS (Intel / Apple Silicon) and Windows builds have **not been tested** in
+this phase. BLAKE3 and zstd select SIMD at runtime (AVX2/AVX-512 on x86, NEON on Apple Silicon).
+
+## Run
+
+```bash
+export NMM_STORE=/var/lib/nmm/store
+nmm init                                    # creates config (0600, holds the tenant key), manifest 0
+nmm serve --listen 127.0.0.1:7700 --threads 16
+```
+
+Endpoints:
+
+| method | path | notes |
+|---|---|---|
+| GET | `/healthz` | liveness: process up |
+| GET | `/readyz` | readiness: store open; reports `seq` |
+| GET | `/metrics` | Prometheus text: requests, errors, commits, latency sums, bytes in/out, `nmm_store_seq`, `nmm_index_seq` (lag = difference), logical/physical bytes |
+| GET | `/v1/stats` | JSON store + index statistics |
+| PUT | `/v1/objects/{ns}/{key}` | body = content; answered after durable commit (group-committed with concurrent writes); idempotent for identical content |
+| GET/HEAD | `/v1/objects/{ns}/{key}[?version=N]` | `Range: bytes=a-b` → 206; `ETag` = object root; `X-NMM-Version` |
+| DELETE | `/v1/objects/{ns}/{key}` | tombstone (history retained) |
+| GET | `/v1/search?ns=&q=&k=&budget_tokens=&exact=1&prefix=&as_of_seq=&refs_only=1` | JSON hits with `nmm://` references, `index_seq`/`store_seq`/`stale`, timings |
+| GET | `/v1/ls?ns=&prefix=` | metadata listing |
+
+Keys containing `/` must be percent-encoded in the path segment (`%2F`) or sent as-is after the
+namespace (the router takes the remainder of the path as the key).
+
+**No authentication or TLS in Phase 0.** Bind to localhost or a private interface and put a
+reverse proxy (mTLS / token auth) in front. One store = one tenant; run one process per tenant.
+
+## Operations
+
+- **Graceful shutdown:** SIGTERM/SIGINT → stop accepting → drain in-flight → commit queued
+  writes → final index catch-up → exit 0 (verified in smoke test).
+- **Crash recovery:** none needed beyond restart. Readers open the newest valid manifest;
+  staged temp files are deleted when the writer opens; orphan segments are reported by
+  `nmm verify` and are safe to delete (no manifest references them).
+- **Integrity:** `nmm verify` (deep: decodes and re-hashes every chunk, checks every object root)
+  exits 2 on any error — run it on a schedule. `--shallow` checks footers/roots only.
+- **Index:** derived. `nmm index --rebuild` reconstructs it; deleting `$NMM_STORE/index` is safe.
+- **Backups (Phase 0):** stop the writer or snapshot the filesystem; copy `NMM-CONFIG.json`,
+  `manifest/`, `seg/`. Segments are immutable so `rsync` of `seg/` then `manifest/` (in that order)
+  produces a consistent copy even while running.
+- **Capacity planning (measured, see BENCHMARKS.md):** RAM ≈ 100–150 B per unique chunk plus
+  ≈ 60–100 B per indexed fragment; disk = physical bytes from `nmm stats` + index (~see E4/E5).
+
+## Target topology for Phase 1 (designed, not built)
+
+```
+              ┌──────────── Linux VM ────────────┐
+ clients ───► │ nmm serve                         │
+              │  ├─ memory: catalog, chunk map    │
+              │  ├─ NVMe: segment cache, footers, │ ──► R2/S3 bucket (durable truth)
+              │  │        index, manifest cache   │     seg/*, manifest/*, NMM-CONFIG.json
+              └───────────────────────────────────┘
+```
+
+Write ack = segments uploaded (PUT, multipart > 64 MiB) **then** `manifest/<seq+1>` created with
+`If-None-Match: *`. Reads served from NVMe cache with ranged GETs on miss. Prerequisites before
+building it: verify R2/S3 conditional-PUT semantics and list-after-write consistency against the
+real services; measure PUT latency for group commit sizing; implement manifest checkpoints (R1/R2).

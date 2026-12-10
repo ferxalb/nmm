@@ -42,8 +42,20 @@ pub struct StreamChunker<R: Read> {
 
 impl<R: Read> StreamChunker<R> {
     pub fn new(src: R, p: ChunkParams, window: usize) -> Self {
+        Self::with_buffer(src, p, window, Vec::new())
+    }
+
+    /// Reuse a caller-owned buffer (avoids a large allocation per object; see `into_buffer`).
+    pub fn with_buffer(src: R, p: ChunkParams, window: usize, mut buf: Vec<u8>) -> Self {
         let window = window.max(2 * p.max as usize);
-        StreamChunker { src, p, buf: vec![0u8; window], filled: 0, eof: false, total_read: 0 }
+        if buf.len() != window {
+            buf = vec![0u8; window];
+        }
+        StreamChunker { src, p, buf, filled: 0, eof: false, total_read: 0 }
+    }
+
+    pub fn into_buffer(self) -> Vec<u8> {
+        self.buf
     }
 
     /// Fill the window and compute the next batch of complete chunks. Returns `(start, len)` pairs

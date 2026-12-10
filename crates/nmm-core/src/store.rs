@@ -481,6 +481,12 @@ impl Store {
         Ok(total)
     }
 
+    /// Compressed bytes on storage for this object version's chunks (what a full download costs).
+    pub fn stored_size(&self, o: &ObjectInfo) -> u64 {
+        let st = self.state.read().unwrap();
+        o.chunks.iter().filter_map(|c| st.chunks.get(&c.id)).map(|l| l.clen as u64).sum()
+    }
+
     pub fn get_bytes(&self, ns: &str, key: &str, sel: Selector) -> Result<Vec<u8>> {
         let o = self.head(ns, key, sel)?;
         let mut v = Vec::with_capacity(o.size as usize);
@@ -494,7 +500,7 @@ impl Store {
         // The OS lock taken by `open_local_writer` is advisory; the exclusive manifest create in
         // `commit` is the hard single-writer guarantee and fences any writer that bypasses it.
         Ok(Txn { store: self, seg: None, seg_index: 0, sealed: Vec::new(), pending: IdMap::default(), records: Vec::new(),
-            next_version: HashMap::new(), scratch: Vec::new() })
+            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new() })
     }
 
     // ---------------------------------------------------------------- verify & stats
@@ -667,6 +673,7 @@ pub struct Txn<'a> {
     records: Vec<Record>,
     next_version: HashMap<(String, String), u64>,
     scratch: Vec<(usize, usize)>,
+    window: Vec<u8>,
 }
 
 impl Drop for Txn<'_> {
@@ -719,7 +726,7 @@ impl<'a> Txn<'a> {
         keys::validate_key(key)?;
         let store: &'a Store = self.store;
         let cfg = store.cfg.clone();
-        let mut chunker = StreamChunker::new(src, cfg.chunk, 16 << 20);
+        let mut chunker = StreamChunker::with_buffer(src, cfg.chunk, 16 << 20, std::mem::take(&mut self.window));
         let mut root = store.keys.object_hasher();
         let mut refs: Vec<ChunkRef> = Vec::new();
         let mut st = PutStats::default();
@@ -777,6 +784,7 @@ impl<'a> Txn<'a> {
             chunker.consume(end);
         }
         self.scratch = batch;
+        self.window = chunker.into_buffer();
         st.chunks = refs.len() as u64;
         let root = root.finish();
         st.root = root.to_hex();
