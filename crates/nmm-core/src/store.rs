@@ -60,6 +60,9 @@ pub struct StoreConfig {
     pub features: Vec<String>,
 }
 
+/// Default writer lease; GC's default grace is 3x this.
+pub const DEFAULT_LEASE: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Features this binary can read and write.
 pub const KNOWN_FEATURES: &[&str] = &["group-frames"];
 
@@ -211,6 +214,39 @@ pub struct Store {
     writer_lock: Mutex<Option<File>>,
     pub verify_reads: bool,
     writer_id: String,
+    /// Max time between a transaction's first segment upload and its commit. A transaction that
+    /// exceeds it refuses to commit, which is what makes `gc` grace periods safe.
+    lease: std::time::Duration,
+}
+
+const CKPT_MAGIC: &[u8; 8] = b"NMMCKPT1";
+fn ckpt_key(seq: u64) -> String {
+    format!("ckpt/{seq:020}.nck")
+}
+
+#[derive(Clone, Debug)]
+pub struct GcOptions {
+    /// Minimum age of an orphan before deletion. Must exceed the writer lease plus clock skew.
+    pub grace: std::time::Duration,
+    pub keep_manifests: usize,
+    pub keep_checkpoints: usize,
+    pub dry_run: bool,
+}
+impl Default for GcOptions {
+    fn default() -> Self {
+        GcOptions { grace: DEFAULT_LEASE * 3, keep_manifests: 16, keep_checkpoints: 2, dry_run: false }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct GcReport {
+    pub orphan_segments_deleted: u64,
+    pub orphan_bytes: u64,
+    pub young_orphans_kept: u64,
+    pub unknown_age_kept: u64,
+    pub manifests_deleted: u64,
+    pub checkpoints_deleted: u64,
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -305,6 +341,7 @@ impl Store {
             writer_lock: Mutex::new(None),
             verify_reads: true,
             writer_id: format!("{}-{:08x}", std::process::id(), rand::random::<u32>()),
+            lease: DEFAULT_LEASE,
         };
         s.refresh()?;
         Ok(s)
@@ -346,6 +383,11 @@ impl Store {
     }
 
     fn read_footer(&self, key: &str, id: &str) -> Result<segment::Footer> {
+        let f = self.read_footer_raw(key)?;
+        segment::parse_footer(&f, Some(id)).map_err(|e| Error::corrupt(format!("{key}: {e}")))
+    }
+
+    fn read_footer_raw(&self, key: &str) -> Result<Vec<u8>> {
         let len = self.backend.size(key)?;
         if len < segment::TRAILER_LEN + 8 {
             return Err(Error::corrupt(format!("{key}: too short")));
@@ -355,7 +397,7 @@ impl Store {
         let (eo, flen) = segment::parse_trailer(&t, len)?;
         let mut f = vec![0u8; flen as usize];
         self.backend.read_at(key, eo, &mut f)?;
-        segment::parse_footer(&f, Some(id)).map_err(|e| Error::corrupt(format!("{key}: {e}")))
+        Ok(f)
     }
 
     /// Load manifests newer than the current state (readers call this to observe new commits).
@@ -369,19 +411,180 @@ impl Store {
         if m.segments.len() < have {
             return Err(Error::corrupt("manifest lost segments (compaction not supported in format 1)"));
         }
-        let new: Vec<&SegRef> = m.segments[have..].iter().collect();
-        let footers: Vec<Result<(segment::Footer, u64)>> = new
-            .par_iter()
-            .map(|r| self.read_footer(&segment::segment_key(&r.id), &r.id).map(|f| (f, r.seq)))
-            .collect();
+        let mut ckpt_note = None;
+        let mut pre: Vec<(segment::Footer, u64)> = Vec::new();
+        if have == 0 && !m.segments.is_empty() {
+            match self.load_checkpoint(&m) {
+                Ok(v) => pre = v,
+                Err(e) => ckpt_note = Some(format!("checkpoint ignored, scanning segment footers: {e}")),
+            }
+        }
+        let start = have.max(pre.len());
+        let new: Vec<&SegRef> = m.segments[start..].iter().collect();
+        let mut footers: Vec<Result<(segment::Footer, u64)>> = pre.into_iter().map(Ok).collect();
+        footers.extend(new.par_iter().map(|r| self.read_footer(&segment::segment_key(&r.id), &r.id).map(|f| (f, r.seq))).collect::<Vec<_>>());
         let mut st = self.state.write().unwrap();
         for f in footers {
             let (f, seq) = f?;
             st.apply_segment(f, seq)?;
         }
-        st.warnings = skipped.into_iter().map(|s| format!("ignored invalid manifest {s}")).collect();
+        st.warnings = skipped.into_iter().map(|s| format!("ignored invalid manifest {s}")).chain(ckpt_note).collect();
         st.manifest = m;
         Ok(true)
+    }
+
+    // ---------------------------------------------------------------- checkpoints and GC
+
+    fn gc_boundary(&self) -> Result<Option<u64>> {
+        Ok(self.backend.list("gc/")?.iter().filter_map(|k| k.strip_prefix("gc/boundary-")?.parse::<u64>().ok()).max())
+    }
+
+    pub fn set_writer_lease(&mut self, lease: std::time::Duration) {
+        self.lease = lease;
+    }
+
+    /// Write a catalog checkpoint for the current manifest: every segment footer in one object, so
+    /// that opening costs one read instead of two per segment. Derived state: safe to delete, and
+    /// ignored (with a warning) if it does not match the manifest.
+    pub fn checkpoint(&self) -> Result<u64> {
+        let m = self.state.read().unwrap().manifest.clone();
+        let footers: Vec<Result<Vec<u8>>> = m.segments.par_iter().map(|r| self.read_footer_raw(&segment::segment_key(&r.id))).collect();
+        let mut body = Vec::new();
+        body.extend_from_slice(CKPT_MAGIC);
+        body.extend_from_slice(&m.seq.to_le_bytes());
+        body.extend_from_slice(&(m.segments.len() as u32).to_le_bytes());
+        for (r, f) in m.segments.iter().zip(footers) {
+            let f = f?;
+            body.push(r.id.len() as u8);
+            body.extend_from_slice(r.id.as_bytes());
+            body.extend_from_slice(&r.seq.to_le_bytes());
+            body.extend_from_slice(&(f.len() as u64).to_le_bytes());
+            body.extend_from_slice(&f);
+        }
+        let sum = blake3::hash(&body);
+        body.extend_from_slice(sum.as_bytes());
+        // create_if_absent: a checkpoint for a given seq is immutable; an existing one is equally valid.
+        self.backend.create_if_absent(&ckpt_key(m.seq), &body)?;
+        Ok(m.seq)
+    }
+
+    fn load_checkpoint(&self, m: &Manifest) -> Result<Vec<(segment::Footer, u64)>> {
+        let mut best: Option<u64> = None;
+        for k in self.backend.list("ckpt/")? {
+            if let Some(sq) = k.strip_prefix("ckpt/").and_then(|x| x.strip_suffix(".nck")).and_then(|x| x.parse::<u64>().ok()) {
+                if sq <= m.seq && best.map(|b| sq > b).unwrap_or(true) {
+                    best = Some(sq);
+                }
+            }
+        }
+        let seq = best.ok_or_else(|| Error::NotFound("no checkpoint".into()))?;
+        let b = self.backend.get(&ckpt_key(seq))?;
+        if b.len() < CKPT_MAGIC.len() + 12 + 32 || &b[..8] != CKPT_MAGIC {
+            return Err(Error::corrupt("bad checkpoint header"));
+        }
+        let (body, sum) = b.split_at(b.len() - 32);
+        if blake3::hash(body).as_bytes() != sum {
+            return Err(Error::corrupt("checkpoint checksum mismatch"));
+        }
+        let mut d = crate::enc::Dec::new(&body[8..]);
+        let cseq = d.u64()?;
+        let n = d.u32()? as usize;
+        if cseq != seq || n > m.segments.len() {
+            return Err(Error::corrupt("checkpoint does not describe a prefix of the manifest"));
+        }
+        let mut raw: Vec<(String, u64, Vec<u8>)> = Vec::with_capacity(n);
+        for i in 0..n {
+            let l = d.u8()? as usize;
+            let id = String::from_utf8(d.take(l)?.to_vec()).map_err(|_| Error::corrupt("checkpoint id"))?;
+            let sseq = d.u64()?;
+            let fl = d.u64()? as usize;
+            let f = d.take(fl)?.to_vec();
+            if id != m.segments[i].id || sseq != m.segments[i].seq {
+                return Err(Error::corrupt("checkpoint segment list diverges from manifest"));
+            }
+            raw.push((id, sseq, f));
+        }
+        raw.into_par_iter().map(|(id, sseq, f)| segment::parse_footer(&f, Some(&id)).map(|ft| (ft, sseq))).collect()
+    }
+
+    /// Reclaim storage that no retained state can reference.
+    ///
+    /// Reachability: every committed segment is listed by the newest manifest (manifests are
+    /// cumulative), so every snapshot and every retained version is reachable from it. Only
+    /// *orphans* — segments absent from the newest manifest — are candidates, and an orphan is
+    /// deleted only if (a) its age is known and exceeds `grace`, and (b) a fresh manifest read
+    /// immediately before the delete still does not list it. Writers refuse to commit more than
+    /// `lease` after their first upload, and `grace` must exceed `lease` plus clock skew, so an
+    /// orphan older than `grace` can never become referenced. Deleting is idempotent, so an
+    /// interrupted run is simply resumed by the next one.
+    pub fn gc(&self, o: &GcOptions) -> Result<GcReport> {
+        let mut rep = GcReport::default();
+        let (m, _) = manifest::load_latest(&*self.backend)?;
+        let mut live: std::collections::HashSet<String> = m.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
+        let now = now_ms();
+        for k in self.backend.list("seg/")? {
+            if live.contains(&k) {
+                continue;
+            }
+            let age = match self.backend.modified_ms(&k) {
+                Ok(Some(t)) => now.saturating_sub(t),
+                Ok(None) => { rep.unknown_age_kept += 1; continue; }
+                Err(Error::NotFound(_)) => continue,
+                Err(e) => { rep.errors.push(format!("{k}: {e}")); continue; }
+            };
+            if age < o.grace.as_millis() as u64 {
+                rep.young_orphans_kept += 1;
+                continue;
+            }
+            // re-validate against the newest manifest right before deleting
+            let (m2, _) = manifest::load_latest(&*self.backend)?;
+            live = m2.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
+            if live.contains(&k) {
+                continue;
+            }
+            let bytes = self.backend.size(&k).unwrap_or(0);
+            if !o.dry_run {
+                if let Err(e) = self.backend.delete(&k) {
+                    rep.errors.push(format!("{k}: {e}"));
+                    continue;
+                }
+            }
+            rep.orphan_segments_deleted += 1;
+            rep.orphan_bytes += bytes;
+        }
+        // Old manifests and checkpoints are derived/superseded: keep the newest few.
+        let mut seqs: Vec<u64> = self.backend.list("manifest/")?.iter().filter_map(|k| manifest::parse_seq(k)).collect();
+        seqs.sort();
+        let cutoff = m.seq.saturating_sub(o.keep_manifests.max(2) as u64 - 1);
+        let doomed: Vec<u64> = seqs.into_iter().filter(|&s| s < cutoff).collect();
+        if let (Some(&hi), false) = (doomed.last(), o.dry_run) {
+            // Fence first: stale writers that later re-create a deleted sequence number are rejected.
+            self.backend.create_if_absent(&format!("gc/boundary-{hi:020}"), b"boundary")?;
+        }
+        for sq in doomed {
+            if !o.dry_run {
+                self.backend.delete(&manifest::manifest_key(sq))?;
+            }
+            rep.manifests_deleted += 1;
+        }
+        if !o.dry_run {
+            let mut bs: Vec<String> = self.backend.list("gc/")?;
+            bs.sort();
+            let n = bs.len().saturating_sub(1);
+            for k in bs.into_iter().take(n) {
+                self.backend.delete(&k)?;
+            }
+        }
+        let mut cks: Vec<u64> = self.backend.list("ckpt/")?.iter().filter_map(|k| k.strip_prefix("ckpt/")?.strip_suffix(".nck")?.parse().ok()).collect();
+        cks.sort();
+        let n = cks.len().saturating_sub(o.keep_checkpoints.max(1));
+        for sq in cks.into_iter().take(n) {
+            if !o.dry_run {
+                self.backend.delete(&ckpt_key(sq))?;
+            }
+            rep.checkpoints_deleted += 1;
+        }
+        Ok(rep)
     }
 
     // ---------------------------------------------------------------- reads
@@ -582,7 +785,7 @@ impl Store {
         // The OS lock taken by `open_local_writer` is advisory; the exclusive manifest create in
         // `commit` is the hard single-writer guarantee and fences any writer that bypasses it.
         Ok(Txn { store: self, seg: None, seg_index: 0, sealed: Vec::new(), pending: IdMap::default(), records: Vec::new(),
-            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new() })
+            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new(), first_upload: None })
     }
 
     // ---------------------------------------------------------------- verify & stats
@@ -783,6 +986,7 @@ pub struct Txn<'a> {
     next_version: HashMap<(String, String), u64>,
     scratch: Vec<(usize, usize)>,
     window: Vec<u8>,
+    first_upload: Option<std::time::Instant>,
 }
 
 impl Drop for Txn<'_> {
@@ -823,6 +1027,7 @@ impl<'a> Txn<'a> {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
+        self.first_upload.get_or_insert_with(std::time::Instant::now);
         self.sealed.push((id, len, n));
         self.seg_index += 1;
         Ok(())
@@ -1138,6 +1343,9 @@ impl<'a> Txn<'a> {
         }
         let records = record::encode(&self.records);
         self.seal(&records)?;
+        if self.first_upload.map(|t| t.elapsed() > self.store.lease).unwrap_or(false) {
+            return Err(Error::Conflict("writer lease expired: segments uploaded by this transaction may have been garbage-collected; retry".into()));
+        }
         let base = self.store.state.read().unwrap().manifest.clone();
         let seq = base.seq + 1;
         let mut m = base;
@@ -1149,6 +1357,15 @@ impl<'a> Txn<'a> {
         }
         if !self.store.backend.create_if_absent(&manifest::manifest_key(seq), &manifest::encode(&m))? {
             return Err(Error::Conflict(format!("manifest {seq} already exists: another writer committed concurrently")));
+        }
+        // GC boundary fence (cf. SlateDB RFC 0026): if GC already deleted manifests at or beyond this
+        // sequence, the create above may have succeeded only because the key was garbage-collected.
+        // Such a write must not be acknowledged. (The stray manifest is below the newest one, so
+        // readers never select it.)
+        if let Some(b) = self.store.gc_boundary()? {
+            if seq <= b {
+                return Err(Error::Conflict(format!("manifest {seq} is at or behind the GC boundary {b}: this writer was stale; not acknowledged")));
+            }
         }
         // Acknowledged. Apply to in-memory state (no further I/O can fail the commit).
         let first_seg;

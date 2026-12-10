@@ -1,0 +1,81 @@
+{
+  "cold": {
+    "first100": {
+      "max_ms": 4.829975999999999,
+      "mean_ms": 1.0868632399999998,
+      "n": 100,
+      "p50_ms": 0.9611179999999999,
+      "p95_ms": 1.712581,
+      "p99_ms": 3.310422
+    },
+    "first_query_ms": 4.829975999999999,
+    "index_open_ms": 96.662441
+  },
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1478",
+    "mem": "MemTotal:       16473360 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 4,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "search",
+  "fragments": 309937,
+  "index_amplification_vs_logical": 0.1685405389422014,
+  "index_disk_bytes": 154773828,
+  "index_update": {
+    "bytes_scanned": 0,
+    "elapsed_ms": 0,
+    "fragment_bytes_new": 0,
+    "fragments_new": 0,
+    "fragments_total": 0,
+    "from_seq": 3,
+    "skipped_binary": 0,
+    "skipped_large": 0,
+    "to_seq": 3,
+    "versions_indexed": 0,
+    "versions_seen": 0
+  },
+  "index_update_s": 1.386e-6,
+  "k": 10,
+  "logical_bytes_all_versions": 918318103,
+  "ns": "docs",
+  "occurrences": 528415,
+  "physical_bytes": 151519087,
+  "queries": 500,
+  "store": "bench-data/stores/ms",
+  "unique_chunk_bytes": 915028260,
+  "warm_refs_only": {
+    "known_item_success_at_k": 0.756,
+    "latency": {
+      "max_ms": 0.434535,
+      "mean_ms": 0.1718798480000001,
+      "n": 500,
+      "p50_ms": 0.15174,
+      "p95_ms": 0.329743,
+      "p99_ms": 0.39198299999999997
+    }
+  },
+  "warm_with_text": {
+    "budget_bytes": 8192,
+    "delivered_bytes_total": 3733989,
+    "delivered_reduction_vs_full_objects": 0.9946129058633747,
+    "full_hit_objects_bytes_total": 693136022,
+    "full_hit_objects_compressed_bytes_total": 256919222,
+    "known_item_success_at_k": 0.744,
+    "latency": {
+      "max_ms": 1.089276,
+      "mean_ms": 0.6130930560000005,
+      "n": 500,
+      "p50_ms": 0.6068939999999999,
+      "p95_ms": 0.877709,
+      "p99_ms": 0.988893
+    },
+    "store_bytes_read_total": 68480639,
+    "transfer_reduction_vs_full_objects_compressed": 0.733454591420178,
+    "transfer_reduction_vs_full_objects_uncompressed": 0.9012017312238318
+  }
+}

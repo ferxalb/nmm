@@ -129,6 +129,7 @@ struct Resp {
     body: Vec<u8>,
     etag: Option<String>,
     len: Option<u64>,
+    last_modified: Option<String>,
 }
 
 impl S3Backend {
@@ -191,8 +192,9 @@ impl S3Backend {
         let status = resp.status().as_u16();
         let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(|s| s.trim_matches('"').to_string());
         let len = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
+        let last_modified = resp.headers().get("last-modified").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
         let body = if method == "HEAD" { Vec::new() } else { resp.body_mut().with_config().limit(1 << 31).read_to_vec().map_err(|e| e.to_string())? };
-        Ok(Resp { status, body, etag, len })
+        Ok(Resp { status, body, etag, len, last_modified })
     }
 
     /// Retry on transport errors and 5xx/429 with capped exponential backoff.
@@ -268,6 +270,24 @@ impl S3Backend {
             }
         }
     }
+}
+
+/// Parse an RFC 7231 IMF-fixdate such as `Wed, 21 Oct 2015 07:28:00 GMT`.
+fn parse_http_date_ms(s: &str) -> Option<u64> {
+    let p: Vec<&str> = s.split_whitespace().collect();
+    if p.len() != 6 { return None; }
+    let day: i64 = p[1].parse().ok()?;
+    let mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].iter().position(|m| *m == p[2])? as i64 + 1;
+    let y: i64 = p[3].parse().ok()?;
+    let t: Vec<i64> = p[4].split(':').filter_map(|x| x.parse().ok()).collect();
+    if t.len() != 3 { return None; }
+    let (yy, mm) = if mon <= 2 { (y - 1, mon + 9) } else { (y, mon - 3) };
+    let era = yy.div_euclid(400);
+    let yoe = yy.rem_euclid(400);
+    let doy = (153 * mm + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(((days * 86400 + t[0] * 3600 + t[1] * 60 + t[2]) * 1000) as u64)
 }
 
 fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
@@ -410,6 +430,15 @@ impl Backend for S3Backend {
         }
     }
 
+    fn modified_ms(&self, key: &str) -> Result<Option<u64>> {
+        let (r, _) = self.call("HEAD", &self.obj_path(key), &[], &[], &[])?;
+        match r.status {
+            200 => Ok(r.last_modified.as_deref().and_then(parse_http_date_ms)),
+            404 => Err(Error::NotFound(key.into())),
+            _ => Err(self.http_err("HeadObject", &r)),
+        }
+    }
+
     fn staging_dir(&self) -> PathBuf {
         self.staging.clone()
     }
@@ -423,6 +452,10 @@ impl Backend for S3Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn http_date() {
+        assert_eq!(parse_http_date_ms("Wed, 21 Oct 2015 07:28:00 GMT"), Some(1445412480000));
+    }
     /// AWS SigV4 documentation example "GET Object" with Range (docs.aws.amazon.com, sigv4-header-based-auth).
     #[test]
     fn aws_published_vector_get_object_range() {

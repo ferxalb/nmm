@@ -369,3 +369,151 @@ fn unknown_feature_refuses_to_open_and_old_configs_still_open() {
     std::fs::write(&p, serde_json::to_vec(&j).unwrap()).unwrap();
     assert!(Store::open_local(d.path()).is_err());
 }
+
+// ---------------------------------------------------------------- Phase 1: checkpoints and GC
+
+use std::time::Duration;
+
+fn many_commits(d: &std::path::Path, n: usize) -> Vec<(String, Vec<u8>)> {
+    let mut cfg = small_cfg();
+    cfg.segment_target = 1 << 10;
+    Store::init_local(d, cfg).unwrap();
+    let s = Store::open_local_writer(d).unwrap();
+    let mut all = Vec::new();
+    for i in 0..n {
+        let mut t = s.begin().unwrap();
+        let k = format!("k{i}");
+        let v = data(i as u64, 6_000 + i * 10);
+        t.put_bytes("ns", &k, &v, vec![]).unwrap();
+        if i == n / 2 { t.snapshot("mid").unwrap(); }
+        t.commit().unwrap();
+        all.push((k, v));
+    }
+    all
+}
+
+#[test]
+fn checkpoint_opens_with_fewer_reads_and_survives_corruption_and_staleness() {
+    let d = tempfile::tempdir().unwrap();
+    let all = many_commits(d.path(), 40);
+    let reads = |p: &std::path::Path| { let b = Arc::new(LocalBackend::open(p).unwrap()); let s = Store::open(b.clone()).unwrap(); (b.io_stats().read_ops, s) };
+    let (plain_ops, _) = reads(d.path());
+    let s = Store::open_local(d.path()).unwrap();
+    let seq = s.checkpoint().unwrap();
+    assert_eq!(seq, 40);
+    let (ck_ops, s2) = reads(d.path());
+    assert!(ck_ops * 5 < plain_ops, "checkpoint open must need far fewer backend reads: {ck_ops} vs {plain_ops}");
+    assert!(s2.warnings().is_empty());
+    for (k, v) in &all { assert_eq!(&s2.get_bytes("ns", k, Selector::Latest).unwrap(), v); }
+    // stale checkpoint: more commits after it => prefix + footer scan of the rest
+    drop(s2);
+    {
+        let w = Store::open_local_writer(d.path()).unwrap();
+        let mut t = w.begin().unwrap();
+        t.put_bytes("ns", "after", b"written after the checkpoint", vec![]).unwrap();
+        t.commit().unwrap();
+    }
+    let s3 = Store::open_local(d.path()).unwrap();
+    assert_eq!(s3.get_bytes("ns", "after", Selector::Latest).unwrap(), b"written after the checkpoint");
+    assert!(s3.warnings().is_empty());
+    // corrupt checkpoint: ignored with a warning, results identical
+    let ck = std::fs::read_dir(d.path().join("ckpt")).unwrap().next().unwrap().unwrap().path();
+    let mut b = std::fs::read(&ck).unwrap();
+    let n = b.len(); b[n / 2] ^= 1;
+    std::fs::write(&ck, b).unwrap();
+    let s4 = Store::open_local(d.path()).unwrap();
+    assert!(s4.warnings().iter().any(|w| w.contains("checkpoint ignored")));
+    for (k, v) in &all { assert_eq!(&s4.get_bytes("ns", k, Selector::Latest).unwrap(), v); }
+    assert!(s4.verify(true).unwrap().errors.is_empty());
+}
+
+#[test]
+fn gc_never_deletes_reachable_data_and_is_resumable() {
+    let d = tempfile::tempdir().unwrap();
+    let all = many_commits(d.path(), 12);
+    // manufacture orphans (crashed writers): copies of a live segment under foreign names
+    let segs: Vec<_> = std::fs::read_dir(d.path().join("seg")).unwrap().map(|e| e.unwrap().path()).collect();
+    for i in 0..5 { std::fs::copy(&segs[0], d.path().join("seg").join(format!("{:032x}.nseg", 0xdead0000u64 + i))).unwrap(); }
+    let s = Store::open_local(d.path()).unwrap();
+    assert_eq!(s.verify(false).unwrap().orphans.len(), 5);
+    // default grace (30 min): everything is "young" => nothing deleted
+    let r = s.gc(&nmm_core::GcOptions::default()).unwrap();
+    assert_eq!((r.orphan_segments_deleted, r.young_orphans_kept), (0, 5));
+    // dry run reports but deletes nothing
+    let g0 = nmm_core::GcOptions { grace: Duration::ZERO, dry_run: true, ..Default::default() };
+    assert_eq!(s.gc(&g0).unwrap().orphan_segments_deleted, 5);
+    assert_eq!(s.verify(false).unwrap().orphans.len(), 5);
+    // interrupted run: only some orphans are gone; a second run completes it
+    for i in 0..2 { std::fs::remove_file(d.path().join("seg").join(format!("{:032x}.nseg", 0xdead0000u64 + i))).unwrap(); }
+    let g = nmm_core::GcOptions { grace: Duration::ZERO, keep_manifests: 4, ..Default::default() };
+    let r = s.gc(&g).unwrap();
+    assert_eq!((r.orphan_segments_deleted, r.errors.len()), (3, 0));
+    assert!(r.manifests_deleted >= 8);
+    assert_eq!(s.gc(&g).unwrap().orphan_segments_deleted, 0);
+    // everything reachable (incl. the snapshot's era) is intact, also from a fresh open
+    let s2 = Store::open_local(d.path()).unwrap();
+    let v = s2.verify(true).unwrap();
+    assert!(v.errors.is_empty() && v.orphans.is_empty(), "{v:?}");
+    for (k, b) in &all { assert_eq!(&s2.get_bytes("ns", k, Selector::Latest).unwrap(), b); }
+    let mid = s2.snapshot_seq("mid").unwrap();
+    assert!(s2.get_bytes("ns", "k0", Selector::AsOfSeq(mid)).is_ok());
+}
+
+#[test]
+fn stalled_writer_is_fenced_by_lease_before_gc_can_hurt_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = small_cfg();
+    cfg.segment_target = 1 << 10; // seal (upload) segments before commit
+    Store::init_local(d.path(), cfg).unwrap();
+    let mut w = Store::open_local_writer(d.path()).unwrap();
+    w.set_writer_lease(Duration::from_millis(1));
+    let mut t = w.begin().unwrap();
+    t.put_bytes("ns", "stalled", &data(77, 50_000), vec![]).unwrap(); // uploads orphan segments now
+    std::thread::sleep(Duration::from_millis(20)); // the writer stalls beyond its lease
+    let r = Store::open_local(d.path()).unwrap().gc(&nmm_core::GcOptions { grace: Duration::ZERO, ..Default::default() }).unwrap();
+    assert!(r.orphan_segments_deleted > 0, "the stalled writer's segments are legitimately collected");
+    // ...and the stalled writer must now refuse to commit rather than publish a manifest with dangling segments
+    assert!(matches!(t.commit(), Err(Error::Conflict(m)) if m.contains("lease")));
+    let s = Store::open_local(d.path()).unwrap();
+    assert!(s.verify(true).unwrap().errors.is_empty());
+    assert!(s.head("ns", "stalled", Selector::Latest).is_err());
+    drop(w);
+    // a healthy writer within its lease is untouched by a default-grace GC
+    let w2 = Store::open_local_writer(d.path()).unwrap();
+    let mut t = w2.begin().unwrap();
+    t.put_bytes("ns", "ok", &data(78, 50_000), vec![]).unwrap();
+    let r = Store::open_local(d.path()).unwrap().gc(&nmm_core::GcOptions::default()).unwrap();
+    assert_eq!(r.orphan_segments_deleted, 0);
+    t.commit().unwrap();
+    assert!(Store::open_local(d.path()).unwrap().verify(true).unwrap().errors.is_empty());
+}
+
+#[test]
+fn stale_writer_cannot_recreate_a_garbage_collected_manifest() {
+    // The SlateDB RFC 0026 hazard: writer W prepares seq k+1 on a stale view and stalls; others
+    // advance and GC deletes manifest k+1; W then resumes. create_if_absent(k+1) now *succeeds*.
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = small_cfg();
+    cfg.segment_target = 1 << 30; // no early upload: the stalled txn holds only memory, so the lease cannot catch it
+    Store::init_local(d.path(), cfg).unwrap();
+    let stale = Store::open_local(d.path()).unwrap(); // no OS lock: the hard fence is the manifest
+    let mut t = stale.begin().unwrap();
+    t.put_bytes("ns", "zombie", b"must never be acknowledged", vec![]).unwrap();
+    {
+        let w = Store::open_local(d.path()).unwrap(); // (open_local_writer would also wipe the zombie's staging dir)
+        for i in 0..20 {
+            let mut x = w.begin().unwrap();
+            x.put_bytes("ns", &format!("k{i}"), &data(i, 3000), vec![]).unwrap();
+            x.commit().unwrap();
+        }
+        let r = w.gc(&nmm_core::GcOptions { keep_manifests: 4, ..Default::default() }).unwrap();
+        assert!(r.manifests_deleted > 10);
+        assert!(!d.path().join("manifest/00000000000000000001.json").exists(), "premise: manifest 1 was collected");
+    }
+    let r = t.commit();
+    assert!(matches!(&r, Err(Error::Conflict(m)) if m.contains("GC boundary")), "{r:?}");
+    let s = Store::open_local(d.path()).unwrap();
+    assert!(s.head("ns", "zombie", Selector::Latest).is_err());
+    assert_eq!(s.seq(), 20);
+    assert!(s.verify(true).unwrap().errors.is_empty());
+}

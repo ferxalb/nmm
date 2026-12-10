@@ -128,7 +128,7 @@ def scenario_b(bin_, rng, rounds):
             with open(os.path.join(src, f"f{i:03}.bin"), "wb") as f:
                 f.write(content(rng, rng.choice([1000, 300000, 3000000])))
         p = subprocess.Popen([bin_, "--store", store, "put", f"b{rnd}", src, "--no-index"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(rng.uniform(0.02, 0.8))
+        time.sleep(rng.uniform(0.003, 0.12))  # Phase 1: the pipelined put is fast; shorter delays keep kills landing mid-ingest
         killed = p.poll() is None
         if killed:
             os.kill(p.pid, signal.SIGKILL)

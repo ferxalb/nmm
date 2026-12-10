@@ -61,6 +61,18 @@ enum Cmd {
         #[arg(long)]
         group_bytes: Option<u32>,
     },
+    /// Write a catalog checkpoint so that opening the store needs one read instead of two per segment.
+    Checkpoint,
+    /// Delete orphaned segments older than the grace period, plus superseded manifests/checkpoints.
+    Gc {
+        /// Orphan grace period in seconds (must exceed the writer lease of 600 s plus clock skew).
+        #[arg(long, default_value_t = 1800)]
+        grace_secs: u64,
+        #[arg(long, default_value_t = 16)]
+        keep_manifests: usize,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Read an object (full or byte range) to stdout or a file.
     Get {
         ns: String,
@@ -267,6 +279,15 @@ fn run(cli: Cli) -> Result<()> {
                 std::fs::set_permissions(sd.join(nmm_core::store::CONFIG_KEY), std::fs::Permissions::from_mode(0o600))?;
             }
             println!("initialized nmm store at {}", sd.display());
+        }
+        Cmd::Checkpoint => {
+            let s = Store::open_local(&sd)?;
+            println!("checkpoint written for manifest seq {}", s.checkpoint()?);
+        }
+        Cmd::Gc { grace_secs, keep_manifests, dry_run } => {
+            let s = Store::open_local(&sd)?;
+            let r = s.gc(&nmm_core::GcOptions { grace: std::time::Duration::from_secs(grace_secs), keep_manifests, keep_checkpoints: 2, dry_run })?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Policy { ns, chunk_avg, zstd_level, group_bytes } => {
             let _lock = Store::open_local_writer(&sd)?; // exclusive: no concurrent writer while the policy changes
