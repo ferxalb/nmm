@@ -1,0 +1,28 @@
+//! NMM core: content-addressed, compressed, versioned storage engine.
+//!
+//! Layering (bottom-up):
+//! - [`hash`]: tenant-keyed BLAKE3 identifiers.
+//! - [`chunker`]: bounded-memory FastCDC (v2020) over streaming input.
+//! - [`codec`]: adaptive lossless compression of independent frames.
+//! - [`enc`]: bounds-checked binary encoding used by all on-disk formats.
+//! - [`segment`]: immutable segment files (frames + footer index + commit records).
+//! - [`record`]: catalog records (object versions, tombstones).
+//! - [`backend`]: durable blob storage (local filesystem; fault injection for tests).
+//! - [`manifest`]: atomically published, checksummed manifest sequence.
+//! - [`store`]: the engine (transactions, reads, verify, stats).
+
+pub mod backend;
+pub mod chunker;
+pub mod codec;
+pub mod enc;
+pub mod error;
+pub mod hash;
+pub mod keys;
+pub mod manifest;
+pub mod record;
+pub mod segment;
+pub mod store;
+
+pub use error::{Error, Result};
+pub use hash::Hash32;
+pub use store::{ObjectInfo, Store, StoreConfig};

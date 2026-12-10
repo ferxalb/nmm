@@ -1,0 +1,29 @@
+[package]
+name = "nmm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nmm"
+path = "src/main.rs"
+
+[dependencies]
+nmm-core = { path = "../nmm-core" }
+nmm-index = { path = "../nmm-index" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http.workspace = true
+signal-hook.workspace = true
+zstd.workspace = true
+blake3.workspace = true
+fastcdc.workspace = true
+rayon.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+libc.workspace = true
+memchr.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
