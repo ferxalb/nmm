@@ -37,6 +37,10 @@ pub struct Entry {
     pub clen: u32,
     pub ulen: u32,
     pub codec: Codec,
+    /// Byte offset of this chunk inside its decoded frame (0 unless `codec == ZstdGroup`).
+    pub inner: u32,
+    /// Decoded length of the whole frame (== `ulen` unless `codec == ZstdGroup`).
+    pub flen: u32,
 }
 
 pub struct Footer {
@@ -84,8 +88,26 @@ impl SegmentWriter {
         self.out.write_all(payload)?;
         self.pos += payload.len() as u64;
         self.frame_bytes += payload.len() as u64;
-        self.entries.push(Entry { id, off, clen: payload.len() as u32, ulen, codec });
+        self.entries.push(Entry { id, off, clen: payload.len() as u32, ulen, codec, inner: 0, flen: ulen });
         Ok(off)
+    }
+    /// Append one zstd frame holding `members` (id, decoded length) back to back. Members become
+    /// consecutive entries sharing the frame's extent; returns (offset, frame decoded length).
+    pub fn append_group(&mut self, members: &[(Hash32, u32)], payload: &[u8]) -> Result<(u64, u32)> {
+        let flen: u64 = members.iter().map(|m| m.1 as u64).sum();
+        if flen as usize > MAX_FRAME || payload.len() > u32::MAX as usize || members.is_empty() {
+            return Err(Error::Limit("group frame too large".into()));
+        }
+        let off = self.pos;
+        self.out.write_all(payload)?;
+        self.pos += payload.len() as u64;
+        self.frame_bytes += payload.len() as u64;
+        let mut inner = 0u32;
+        for &(id, ulen) in members {
+            self.entries.push(Entry { id, off, clen: payload.len() as u32, ulen, codec: Codec::ZstdGroup, inner, flen: flen as u32 });
+            inner += ulen;
+        }
+        Ok((off, flen as u32))
     }
     /// Write footer + trailer, fsync, and return (staged path, segment id, file length).
     pub fn finish(mut self, records: &[u8]) -> Result<(PathBuf, String, u64)> {
@@ -173,7 +195,9 @@ pub fn parse_footer(footer: &[u8], expected_id: Option<&str>) -> Result<Footer> 
             return Err(Error::corrupt(format!("segment id mismatch: name {e}, content {id}")));
         }
     }
-    let mut entries = Vec::with_capacity(n as usize);
+    let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
+    // Group frames: consecutive ZstdGroup entries with the same extent form one frame.
+    let mut grp_start = 0usize;
     for raw in footer[..ebytes as usize].chunks_exact(ENTRY_LEN) {
         let mut d = Dec::new(raw);
         let id = d.hash()?;
@@ -188,7 +212,25 @@ pub fn parse_footer(footer: &[u8], expected_id: Option<&str>) -> Result<Footer> 
         if codec == Codec::Raw && clen != ulen {
             return Err(Error::corrupt("raw frame length mismatch"));
         }
-        entries.push(Entry { id, off, clen, ulen, codec });
+        let mut inner = 0u32;
+        if codec == Codec::ZstdGroup {
+            match entries.last() {
+                Some(p) if p.codec == Codec::ZstdGroup && p.off == off && p.clen == clen => {
+                    inner = p.inner.checked_add(p.ulen).ok_or_else(|| Error::corrupt("group overflow"))?;
+                }
+                _ => grp_start = entries.len(),
+            }
+            if inner as usize + ulen as usize > MAX_FRAME {
+                return Err(Error::corrupt("group frame exceeds MAX_FRAME"));
+            }
+        }
+        entries.push(Entry { id, off, clen, ulen, codec, inner, flen: ulen });
+        if codec == Codec::ZstdGroup {
+            let total = inner + ulen;
+            for e in &mut entries[grp_start..] {
+                e.flen = total;
+            }
+        }
     }
     let records = if rclen == 0 {
         Vec::new()

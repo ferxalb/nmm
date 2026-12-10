@@ -254,3 +254,118 @@ fn concurrent_readers_see_only_complete_commits() {
     let s = Store::open_local(&root).unwrap();
     assert_eq!(s.head("ns", "a", Selector::Latest).unwrap().version, 40);
 }
+
+// ---------------------------------------------------------------- Phase 1: batch ingest and grouped frames
+
+fn grouped_cfg() -> StoreConfig {
+    let mut c = small_cfg();
+    c.features.push("group-frames".into());
+    c.policies.insert("g".into(), nmm_core::NsPolicy { group_bytes: Some(64 << 10), ..Default::default() });
+    c
+}
+
+fn corpus() -> Vec<(String, Vec<u8>)> {
+    // directories of related, partly shared objects + empties + duplicates + a large one
+    let mut v = Vec::new();
+    for d in 0..6 {
+        let base = data(100 + d, 40_000);
+        for f in 0..5 {
+            let mut x = base.clone();
+            x.extend_from_slice(&data(1000 * d + f, 3000 + (f as usize) * 700));
+            v.push((format!("inst{d}/run{f}.jsonl"), x));
+        }
+    }
+    v.push(("empty".into(), vec![]));
+    v.push(("dup/a".into(), data(5, 5000)));
+    v.push(("dup/b".into(), data(5, 5000)));
+    v.push(("big.bin".into(), data(9, 600_000)));
+    v
+}
+
+#[test]
+fn batch_matches_serial_and_grouped_roundtrips_after_reopen() {
+    let c = corpus();
+    // reference: serial puts, no groups
+    let d0 = tempfile::tempdir().unwrap();
+    let cfg0 = small_cfg();
+    let key = cfg0.tenant_key.clone();
+    Store::init_local(d0.path(), cfg0.clone()).unwrap();
+    let s0 = Store::open_local_writer(d0.path()).unwrap();
+    let mut t = s0.begin().unwrap();
+    let ref_stats: Vec<_> = c.iter().map(|(k, b)| t.put_bytes("g", k, b, vec![]).unwrap()).collect();
+    t.commit().unwrap();
+    for (name, mut cfg) in [("plain-batch", small_cfg()), ("grouped-batch", grouped_cfg())] {
+        cfg.tenant_key = key.clone(); // same tenant => comparable identities
+        let d = tempfile::tempdir().unwrap();
+        Store::init_local(d.path(), cfg).unwrap();
+        let s = Store::open_local_writer(d.path()).unwrap();
+        let mut t = s.begin().unwrap();
+        let items: Vec<_> = c.iter().map(|(k, b)| nmm_core::BatchItem { key: k, data: b, meta: vec![] }).collect();
+        let st = t.put_batch("g", &items).unwrap();
+        t.commit().unwrap();
+        // identical identities (roots/chunk lists) to the serial path, independent of grouping
+        for (a, b) in st.iter().zip(&ref_stats) {
+            assert_eq!((a.size, &a.root, a.chunks, a.version), (b.size, &b.root, b.chunks, b.version), "{name}");
+        }
+        drop(s);
+        let s = Store::open_local(d.path()).unwrap(); // reopen: footers re-parsed, group extents rebuilt
+        for (k, b) in &c {
+            assert_eq!(&s.get_bytes("g", k, Selector::Latest).unwrap(), b, "{name} {k}");
+            if b.len() > 10_000 {
+                let o = s.head("g", k, Selector::Latest).unwrap();
+                assert_eq!(s.read_range(&o, 7_777, 9_000).unwrap(), b[7_777..16_777]);
+            }
+        }
+        let v = s.verify(true).unwrap();
+        assert!(v.errors.is_empty(), "{name}: {:?}", v.errors);
+        let stats = s.stats().unwrap();
+        if name == "grouped-batch" {
+            let plain = Store::open_local(d0.path()).unwrap().stats().unwrap();
+            assert!(stats.stored_frame_bytes < plain.stored_frame_bytes, "grouping must help on related objects: {} vs {}", stats.stored_frame_bytes, plain.stored_frame_bytes);
+        }
+    }
+}
+
+#[test]
+fn grouped_frame_corruption_is_detected() {
+    let c = corpus();
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), grouped_cfg()).unwrap();
+    {
+        let s = Store::open_local_writer(d.path()).unwrap();
+        let mut t = s.begin().unwrap();
+        let items: Vec<_> = c.iter().map(|(k, b)| nmm_core::BatchItem { key: k, data: b, meta: vec![] }).collect();
+        t.put_batch("g", &items).unwrap();
+        t.commit().unwrap();
+    }
+    let seg = std::fs::read_dir(d.path().join("seg")).unwrap().next().unwrap().unwrap().path();
+    let mut bytes = std::fs::read(&seg).unwrap();
+    bytes[200] ^= 0x55; // inside a frame, not the footer
+    std::fs::write(&seg, &bytes).unwrap();
+    let s = Store::open_local(d.path()).unwrap();
+    assert!(!s.verify(true).unwrap().errors.is_empty(), "deep verify must flag a flipped frame bit");
+    let mut bad = 0;
+    for (k, b) in &c {
+        match s.get_bytes("g", k, Selector::Latest) {
+            Ok(got) => assert_eq!(&got, b, "wrong bytes returned silently for {k}"),
+            Err(_) => bad += 1,
+        }
+    }
+    assert!(bad > 0);
+}
+
+#[test]
+fn unknown_feature_refuses_to_open_and_old_configs_still_open() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), small_cfg()).unwrap();
+    let p = d.path().join("NMM-CONFIG.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    // Phase-0 config files have neither field: must open.
+    j.as_object_mut().unwrap().remove("policies");
+    j.as_object_mut().unwrap().remove("features");
+    std::fs::write(&p, serde_json::to_vec(&j).unwrap()).unwrap();
+    Store::open_local(d.path()).unwrap();
+    j["features"] = serde_json::json!(["from-the-future"]);
+    std::fs::write(&p, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(Store::open_local(d.path()).is_err());
+}

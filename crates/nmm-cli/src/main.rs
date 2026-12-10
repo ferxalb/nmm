@@ -50,6 +50,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Set a namespace storage policy (chunk size, zstd level, grouped frames). Affects future writes only.
+    Policy {
+        ns: String,
+        #[arg(long)]
+        chunk_avg: Option<u32>,
+        #[arg(long)]
+        zstd_level: Option<i32>,
+        /// Compress runs of new chunks of one key directory together (e.g. 4194304). 0 disables.
+        #[arg(long)]
+        group_bytes: Option<u32>,
+    },
     /// Read an object (full or byte range) to stdout or a file.
     Get {
         ns: String,
@@ -257,6 +268,13 @@ fn run(cli: Cli) -> Result<()> {
             }
             println!("initialized nmm store at {}", sd.display());
         }
+        Cmd::Policy { ns, chunk_avg, zstd_level, group_bytes } => {
+            let _lock = Store::open_local_writer(&sd)?; // exclusive: no concurrent writer while the policy changes
+            let chunk = chunk_avg.map(|a| nmm_core::chunker::ChunkParams { min: a / 4, avg: a, max: a * 4 });
+            if let Some(c) = &chunk { c.validate()?; }
+            Store::set_policy(&sd, &ns, nmm_core::NsPolicy { chunk, zstd_level, group_bytes })?;
+            println!("policy for namespace '{ns}' set; applies to new writes");
+        }
         Cmd::Put { ns, paths, key, prefix, no_index, json } => {
             let s = Store::open_local_writer(&sd)?;
             let t0 = Instant::now();
@@ -271,6 +289,7 @@ fn run(cli: Cli) -> Result<()> {
                 stored += st.stored_bytes;
                 results.push((k, st));
             } else {
+                let mut plan: Vec<(String, PathBuf)> = Vec::new();
                 for p in &paths {
                     let mut files = Vec::new();
                     collect_files(p, &mut files)?;
@@ -283,18 +302,20 @@ fn run(cli: Cli) -> Result<()> {
                             let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
                             format!("{prefix}{}", rel.join("/"))
                         };
-                        let mut file = std::fs::File::open(&f)?;
-                        match tx.put(&ns, &k, &mut file, vec![]) {
-                            Ok(st) => {
-                                logical += st.size;
-                                new_bytes += st.new_bytes;
-                                stored += st.stored_bytes;
-                                results.push((k, st));
-                            }
+                        match nmm_core::keys::validate_key(&k) {
+                            Ok(()) => plan.push((k, f)),
                             Err(nmm_core::Error::Invalid(m)) => eprintln!("skipping {}: {m}", f.display()),
                             Err(e) => return Err(e.into()),
                         }
                     }
+                }
+                // Cross-object pipeline: files are read, chunked, hashed and compressed on all cores in 64 MiB windows.
+                let stats = tx.put_files(&ns, &plan, 64 << 20)?;
+                for ((k, _), st) in plan.into_iter().zip(stats) {
+                    logical += st.size;
+                    new_bytes += st.new_bytes;
+                    stored += st.stored_bytes;
+                    results.push((k, st));
                 }
             }
             let c = tx.commit()?;

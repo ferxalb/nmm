@@ -52,6 +52,26 @@ pub struct StoreConfig {
     /// Target compressed bytes per segment before rolling to a new one.
     pub segment_target: u64,
     pub created_ms: u64,
+    /// Per-namespace overrides of chunking / compression (applies to future writes only).
+    #[serde(default)]
+    pub policies: BTreeMap<String, NsPolicy>,
+    /// Optional on-disk features in use. A binary that does not know a listed feature refuses to open.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+/// Features this binary can read and write.
+pub const KNOWN_FEATURES: &[&str] = &["group-frames"];
+
+/// Per-namespace storage policy. `None` fields inherit the store defaults.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NsPolicy {
+    pub chunk: Option<ChunkParams>,
+    pub zstd_level: Option<i32>,
+    /// Compress consecutive new chunks of the same key directory together, in frames of up to this
+    /// many decoded bytes (0/None = independent per-chunk frames). Random access to any chunk then
+    /// costs one frame decode (≤ this many bytes) instead of one chunk decode.
+    pub group_bytes: Option<u32>,
 }
 
 impl Default for StoreConfig {
@@ -65,6 +85,8 @@ impl Default for StoreConfig {
             entropy_probe: true,
             segment_target: 64 << 20,
             created_ms: now_ms(),
+            policies: BTreeMap::new(),
+            features: Vec::new(),
         }
     }
 }
@@ -76,6 +98,8 @@ pub struct Loc {
     pub clen: u32,
     pub ulen: u32,
     pub codec: Codec,
+    pub inner: u32,
+    pub flen: u32,
 }
 
 /// One committed version of an object.
@@ -131,7 +155,7 @@ impl State {
         let segno = self.segs.len() as u32;
         self.segs.push(Arc::from(segment::segment_key(&footer.id)));
         for e in &footer.entries {
-            self.chunks.entry(e.id).or_insert(Loc { seg: segno, off: e.off, clen: e.clen, ulen: e.ulen, codec: e.codec });
+            self.chunks.entry(e.id).or_insert(Loc { seg: segno, off: e.off, clen: e.clen, ulen: e.ulen, codec: e.codec, inner: e.inner, flen: e.flen });
         }
         for r in record::decode(&footer.records)? {
             self.apply_record(r, seq)?;
@@ -261,6 +285,17 @@ impl Store {
             return Err(Error::corrupt(format!("unsupported store format {}", cfg.format)));
         }
         cfg.chunk.validate()?;
+        for f in &cfg.features {
+            if !KNOWN_FEATURES.contains(&f.as_str()) {
+                return Err(Error::corrupt(format!("store uses feature '{f}' unknown to this binary")));
+            }
+        }
+        for p in cfg.policies.values() {
+            if let Some(c) = &p.chunk { c.validate()?; }
+            if p.group_bytes.map(|g| g as usize > codec::MAX_FRAME).unwrap_or(false) {
+                return Err(Error::invalid("group_bytes exceeds MAX_FRAME"));
+            }
+        }
         let tk = Hash32::from_hex(&cfg.tenant_key).ok_or_else(|| Error::corrupt("bad tenant key"))?;
         let s = Store {
             backend,
@@ -273,6 +308,28 @@ impl Store {
         };
         s.refresh()?;
         Ok(s)
+    }
+
+    /// Effective (chunking, zstd level, group bytes) for a namespace.
+    pub fn policy(&self, ns: &str) -> (ChunkParams, i32, u32) {
+        let p = self.cfg.policies.get(ns);
+        (p.and_then(|p| p.chunk).unwrap_or(self.cfg.chunk), p.and_then(|p| p.zstd_level).unwrap_or(self.cfg.zstd_level), p.and_then(|p| p.group_bytes).unwrap_or(0))
+    }
+
+    /// Persist a namespace policy (atomic replace of the config object). Takes effect for stores
+    /// opened afterwards; chunk identity does not depend on chunking, so existing data stays valid.
+    pub fn set_policy(root: &Path, ns: &str, policy: NsPolicy) -> Result<()> {
+        keys::validate_ns(ns)?;
+        let b = LocalBackend::open(root)?;
+        let mut cfg: StoreConfig = serde_json::from_slice(&b.get(CONFIG_KEY)?).map_err(|e| Error::corrupt(format!("config: {e}")))?;
+        if policy.group_bytes.unwrap_or(0) > 0 && !cfg.features.iter().any(|f| f == "group-frames") {
+            cfg.features.push("group-frames".into());
+        }
+        cfg.policies.insert(ns.to_string(), policy);
+        let tmp = b.staging_dir().join(format!("config-{}.tmp", rand::random::<u64>()));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg).unwrap())?;
+        std::fs::File::open(&tmp)?.sync_all()?;
+        b.put_file(CONFIG_KEY, &tmp)
     }
 
     pub fn config(&self) -> &StoreConfig {
@@ -416,14 +473,22 @@ impl Store {
     pub fn read_chunks_into(&self, refs: &[ChunkRef], out: &mut [u8]) -> Result<()> {
         let locs = self.locate(refs)?;
         // Coalesce into runs of physically adjacent frames.
+        let is_grp = |l: &Loc| l.codec == Codec::ZstdGroup;
         let mut runs: Vec<(usize, usize)> = Vec::new(); // [i, j)
         let mut i = 0;
         while i < locs.len() {
             let mut j = i + 1;
-            let mut span = locs[i].1.clen as u64;
-            while j < locs.len() && locs[j].0 == locs[i].0 && locs[j].1.off == locs[j - 1].1.off + locs[j - 1].1.clen as u64 && span < (8 << 20) {
-                span += locs[j].1.clen as u64;
-                j += 1;
+            if is_grp(&locs[i].1) {
+                // consecutive members of one group frame: one read + one decode
+                while j < locs.len() && locs[j].0 == locs[i].0 && is_grp(&locs[j].1) && locs[j].1.off == locs[i].1.off {
+                    j += 1;
+                }
+            } else {
+                let mut span = locs[i].1.clen as u64;
+                while j < locs.len() && locs[j].0 == locs[i].0 && !is_grp(&locs[j].1) && locs[j].1.off == locs[j - 1].1.off + locs[j - 1].1.clen as u64 && span < (8 << 20) {
+                    span += locs[j].1.clen as u64;
+                    j += 1;
+                }
             }
             runs.push((i, j));
             i = j;
@@ -443,6 +508,23 @@ impl Store {
         }
         runs.into_par_iter().zip(per_run.into_par_iter()).try_for_each(|((a, b), dsts)| -> Result<()> {
             let (seg, l0) = &locs[a];
+            if is_grp(l0) {
+                let mut src = vec![0u8; l0.clen as usize];
+                self.backend.read_at(seg, l0.off, &mut src)?;
+                let mut frame = vec![0u8; l0.flen as usize];
+                codec::decompress_into(Codec::ZstdGroup, &src, &mut frame)?;
+                for (k, dst) in (a..b).zip(dsts) {
+                    let l = &locs[k].1;
+                    if l.ulen as usize != dst.len() || l.inner as usize + l.ulen as usize > frame.len() {
+                        return Err(Error::corrupt("group member extent mismatch"));
+                    }
+                    dst.copy_from_slice(&frame[l.inner as usize..(l.inner + l.ulen) as usize]);
+                    if self.verify_reads && self.keys.chunk_id(dst) != refs[k].id {
+                        return Err(Error::corrupt(format!("chunk {:?} content hash mismatch", refs[k].id)));
+                    }
+                }
+                return Ok(());
+            }
             let span: u64 = locs[a..b].iter().map(|x| x.1.clen as u64).sum();
             let mut src = vec![0u8; span as usize];
             self.backend.read_at(seg, l0.off, &mut src)?;
@@ -523,7 +605,23 @@ impl Store {
                 if deep {
                     let mut src = Vec::new();
                     let mut dst = Vec::new();
+                    let mut frame_off = u64::MAX;
                     for e in &f.entries {
+                        if e.codec == Codec::ZstdGroup {
+                            if e.off != frame_off {
+                                src.resize(e.clen as usize, 0);
+                                dst.resize(e.flen as usize, 0);
+                                self.backend.read_at(&key, e.off, &mut src)?;
+                                codec::decompress_into(e.codec, &src, &mut dst).map_err(|x| Error::corrupt(format!("{key}@{}: {x}", e.off)))?;
+                                frame_off = e.off;
+                            }
+                            if self.keys.chunk_id(&dst[e.inner as usize..(e.inner + e.ulen) as usize]) != e.id {
+                                return Err(Error::corrupt(format!("{key}@{}+{}: chunk hash mismatch", e.off, e.inner)));
+                            }
+                            n += 1;
+                            ub += e.ulen as u64;
+                            continue;
+                        }
                         src.resize(e.clen as usize, 0);
                         dst.resize(e.ulen as usize, 0);
                         self.backend.read_at(&key, e.off, &mut src)?;
@@ -588,7 +686,9 @@ impl Store {
         for l in st.chunks.values() {
             s.unique_chunks += 1;
             s.unique_chunk_bytes += l.ulen as u64;
-            s.stored_frame_bytes += l.clen as u64;
+            if l.codec != Codec::ZstdGroup || l.inner == 0 {
+                s.stored_frame_bytes += l.clen as u64;
+            }
         }
         for (ns, m) in &st.objects {
             s.namespaces += 1;
@@ -662,6 +762,15 @@ struct PendingLoc {
     clen: u32,
     ulen: u32,
     codec: Codec,
+    inner: u32,
+    flen: u32,
+}
+
+/// One in-memory object for [`Txn::put_batch`].
+pub struct BatchItem<'a> {
+    pub key: &'a str,
+    pub data: &'a [u8],
+    pub meta: Vec<(String, String)>,
 }
 
 pub struct Txn<'a> {
@@ -725,8 +834,9 @@ impl<'a> Txn<'a> {
         keys::validate_ns(ns)?;
         keys::validate_key(key)?;
         let store: &'a Store = self.store;
-        let cfg = store.cfg.clone();
-        let mut chunker = StreamChunker::with_buffer(src, cfg.chunk, 16 << 20, std::mem::take(&mut self.window));
+        let (chunk_params, level, _) = store.policy(ns);
+        let cfg = &store.cfg;
+        let mut chunker = StreamChunker::with_buffer(src, chunk_params, 16 << 20, std::mem::take(&mut self.window));
         let mut root = store.keys.object_hasher();
         let mut refs: Vec<ChunkRef> = Vec::new();
         let mut st = PutStats::default();
@@ -750,7 +860,6 @@ impl<'a> Txn<'a> {
                     }
                 }
             }
-            let level = cfg.zstd_level;
             let probe = cfg.entropy_probe;
             let compressed: Vec<(Codec, Vec<u8>)> = todo
                 .par_iter()
@@ -768,7 +877,7 @@ impl<'a> Txn<'a> {
                 let w = self.writer()?;
                 let off = w.append(ids[i], c, data, l as u32)?;
                 let full = w.frame_bytes() >= cfg.segment_target;
-                self.pending.insert(ids[i], PendingLoc { seg_local, off, clen: data.len() as u32, ulen: l as u32, codec: c });
+                self.pending.insert(ids[i], PendingLoc { seg_local, off, clen: data.len() as u32, ulen: l as u32, codec: c, inner: 0, flen: l as u32 });
                 st.new_chunks += 1;
                 st.new_bytes += l as u64;
                 st.stored_bytes += data.len() as u64;
@@ -800,6 +909,203 @@ impl<'a> Txn<'a> {
         st.version = self.version_for(ns, key);
         self.records.push(Record::Put(PutRecord { ns: ns.into(), key: key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta }));
         Ok(st)
+    }
+
+    /// Store many in-memory objects of one namespace as the next versions of their keys, using all
+    /// cores *across* objects: chunk+hash in parallel per object, serial dedup (cheap), parallel
+    /// compression of the new chunks, serial append in input order. Results are identical to calling
+    /// `put` for each item in order, except that namespaces with `group_bytes > 0` compress runs of
+    /// new chunks from the same key directory as shared-context frames. Callers bound memory by
+    /// bounding the batch (the CLI uses ≤ 64 MiB windows).
+    pub fn put_batch(&mut self, ns: &str, items: &[BatchItem<'_>]) -> Result<Vec<PutStats>> {
+        keys::validate_ns(ns)?;
+        for it in items {
+            keys::validate_key(it.key)?;
+        }
+        let store: &'a Store = self.store;
+        let (params, level, group_bytes) = store.policy(ns);
+        let probe = store.cfg.entropy_probe;
+        let keys_ = &store.keys;
+        // 1. parallel: chunk + keyed hash per object
+        let planned: Vec<Vec<(usize, usize, Hash32)>> = items
+            .par_iter()
+            .map(|it| crate::chunker::chunk_all(it.data, params).into_iter().map(|(o, l)| (o, l, keys_.chunk_id(&it.data[o..o + l]))).collect())
+            .collect();
+        // 2. serial dedup against committed ∪ staged ∪ earlier in this batch
+        let mut todo: Vec<(usize, usize)> = Vec::new(); // (item, chunk)
+        {
+            let committed = store.state.read().unwrap();
+            let mut seen = crate::hash::IdSet::default();
+            for (ii, pl) in planned.iter().enumerate() {
+                for (ci, &(_, _, id)) in pl.iter().enumerate() {
+                    if !committed.chunks.contains_key(&id) && !self.pending.contains_key(&id) && seen.insert(id) {
+                        todo.push((ii, ci));
+                    }
+                }
+            }
+        }
+        // 3. units: runs of consecutive new chunks sharing a key directory, ≤ group_bytes decoded
+        let dir_of = |k: &str| k.rfind('/').map(|i| &k[..i]).unwrap_or("").to_string();
+        let mut units: Vec<Vec<usize>> = Vec::new(); // indices into `todo`
+        if group_bytes > 0 {
+            let mut cur: Vec<usize> = Vec::new();
+            let mut cur_dir = String::new();
+            let mut cur_bytes = 0usize;
+            for (t, &(ii, ci)) in todo.iter().enumerate() {
+                let l = planned[ii][ci].1;
+                let d = dir_of(items[ii].key);
+                if !cur.is_empty() && (d != cur_dir || cur_bytes + l > group_bytes as usize) {
+                    units.push(std::mem::take(&mut cur));
+                    cur_bytes = 0;
+                }
+                cur_dir = d;
+                cur_bytes += l;
+                cur.push(t);
+            }
+            if !cur.is_empty() {
+                units.push(cur);
+            }
+        } else {
+            units.extend((0..todo.len()).map(|t| vec![t]));
+        }
+        // 4. parallel compression of units
+        enum Packed {
+            Group(Vec<u8>),
+            Each(Vec<(Codec, Vec<u8>)>),
+        }
+        let packed: Vec<Packed> = units
+            .par_iter()
+            .map(|u| {
+                let slice = |t: usize| {
+                    let (ii, ci) = todo[t];
+                    let (o, l, _) = planned[ii][ci];
+                    &items[ii].data[o..o + l]
+                };
+                if group_bytes > 0 && u.len() > 1 {
+                    let mut cat = Vec::with_capacity(u.iter().map(|&t| slice(t).len()).sum());
+                    for &t in u {
+                        cat.extend_from_slice(slice(t));
+                    }
+                    let mut out = Vec::new();
+                    if codec::compress_group(&cat, level, &mut out) {
+                        return Packed::Group(out);
+                    }
+                }
+                Packed::Each(
+                    u.iter()
+                        .map(|&t| {
+                            let mut out = Vec::new();
+                            let c = codec::compress(slice(t), level, probe, &mut out);
+                            (c, out)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        // 5. serial append (order = input order => deterministic segments)
+        let mut stored_of: HashMap<(usize, usize), (bool, usize)> = HashMap::new(); // (item,chunk) -> (new, stored bytes share)
+        for (u, pk) in units.iter().zip(packed) {
+            match pk {
+                Packed::Group(payload) => {
+                    let members: Vec<(Hash32, u32)> = u.iter().map(|&t| { let (ii, ci) = todo[t]; (planned[ii][ci].2, planned[ii][ci].1 as u32) }).collect();
+                    let seg_local = self.seg_index;
+                    let w = self.writer()?;
+                    let (off, flen) = w.append_group(&members, &payload)?;
+                    let full = w.frame_bytes() >= store.cfg.segment_target;
+                    let mut inner = 0u32;
+                    for (k, &t) in u.iter().enumerate() {
+                        let (id, l) = members[k];
+                        self.pending.insert(id, PendingLoc { seg_local, off, clen: payload.len() as u32, ulen: l, codec: Codec::ZstdGroup, inner, flen });
+                        inner += l;
+                        stored_of.insert(todo[t], (true, payload.len() * l as usize / flen as usize));
+                    }
+                    if full {
+                        self.seal(&[])?;
+                    }
+                }
+                Packed::Each(v) => {
+                    for (&t, (c, payload)) in u.iter().zip(v) {
+                        let (ii, ci) = todo[t];
+                        let (o, l, id) = planned[ii][ci];
+                        let data: &[u8] = if c == Codec::Raw { &items[ii].data[o..o + l] } else { &payload };
+                        let seg_local = self.seg_index;
+                        let w = self.writer()?;
+                        let off = w.append(id, c, data, l as u32)?;
+                        let full = w.frame_bytes() >= store.cfg.segment_target;
+                        self.pending.insert(id, PendingLoc { seg_local, off, clen: data.len() as u32, ulen: l as u32, codec: c, inner: 0, flen: l as u32 });
+                        stored_of.insert((ii, ci), (true, data.len()));
+                        if full {
+                            self.seal(&[])?;
+                        }
+                    }
+                }
+            }
+        }
+        // 6. per-object records
+        let mut out = Vec::with_capacity(items.len());
+        for (ii, it) in items.iter().enumerate() {
+            let mut st = PutStats::default();
+            let mut root = keys_.object_hasher();
+            let mut refs: Vec<ChunkRef> = Vec::with_capacity(planned[ii].len());
+            for (ci, &(_, l, id)) in planned[ii].iter().enumerate() {
+                refs.push(ChunkRef { id, len: l as u32 });
+                root.push(&id, l as u32);
+                st.size += l as u64;
+                if let Some(&(_, bytes)) = stored_of.get(&(ii, ci)) {
+                    st.new_chunks += 1;
+                    st.new_bytes += l as u64;
+                    st.stored_bytes += bytes as u64;
+                }
+            }
+            st.chunks = refs.len() as u64;
+            let root = root.finish();
+            st.root = root.to_hex();
+            if !self.next_version.contains_key(&(ns.to_string(), it.key.to_string())) {
+                if let Ok(cur) = store.head(ns, it.key, Selector::Latest) {
+                    if cur.root == root && cur.meta == it.meta {
+                        st.version = cur.version;
+                        st.unchanged = true;
+                        out.push(st);
+                        continue;
+                    }
+                }
+            }
+            st.version = self.version_for(ns, it.key);
+            self.records.push(Record::Put(PutRecord { ns: ns.into(), key: it.key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta: it.meta.clone() }));
+            out.push(st);
+        }
+        Ok(out)
+    }
+
+    /// Store files of one namespace in input order, reading and processing them in bounded windows
+    /// (`window` bytes of file data in memory at once). Files above 16 MiB are streamed through `put`.
+    pub fn put_files(&mut self, ns: &str, files: &[(String, PathBuf)], window: usize) -> Result<Vec<PutStats>> {
+        const BIG: u64 = 16 << 20;
+        let mut out = Vec::with_capacity(files.len());
+        let mut i = 0;
+        while i < files.len() {
+            let size = std::fs::metadata(&files[i].1)?.len();
+            if size > BIG {
+                out.push(self.put(ns, &files[i].0, &mut File::open(&files[i].1)?, vec![])?);
+                i += 1;
+                continue;
+            }
+            let (mut j, mut bytes) = (i, 0u64);
+            while j < files.len() && bytes < window as u64 {
+                let sz = std::fs::metadata(&files[j].1)?.len();
+                if sz > BIG {
+                    break;
+                }
+                bytes += sz;
+                j += 1;
+            }
+            let datas: Vec<std::io::Result<Vec<u8>>> = files[i..j].par_iter().map(|(_, p)| std::fs::read(p)).collect();
+            let datas: Vec<Vec<u8>> = datas.into_iter().collect::<std::io::Result<_>>()?;
+            let items: Vec<BatchItem> = files[i..j].iter().zip(&datas).map(|((k, _), d)| BatchItem { key: k, data: d, meta: Vec::new() }).collect();
+            out.extend(self.put_batch(ns, &items)?);
+            i = j;
+        }
+        Ok(out)
     }
 
     pub fn put_bytes(&mut self, ns: &str, key: &str, data: &[u8], meta: Vec<(String, String)>) -> Result<PutStats> {
@@ -853,7 +1159,7 @@ impl<'a> Txn<'a> {
                 st.segs.push(Arc::from(segment::segment_key(id)));
             }
             for (id, p) in self.pending.drain() {
-                st.chunks.entry(id).or_insert(Loc { seg: first_seg + p.seg_local, off: p.off, clen: p.clen, ulen: p.ulen, codec: p.codec });
+                st.chunks.entry(id).or_insert(Loc { seg: first_seg + p.seg_local, off: p.off, clen: p.clen, ulen: p.ulen, codec: p.codec, inner: p.inner, flen: p.flen });
             }
             for r in std::mem::take(&mut self.records) {
                 st.apply_record(r, seq).expect("records of a committed txn are valid");

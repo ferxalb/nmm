@@ -25,4 +25,4 @@ pub mod store;
 
 pub use error::{Error, Result};
 pub use hash::Hash32;
-pub use store::{ObjectInfo, Store, StoreConfig};
+pub use store::{BatchItem, NsPolicy, ObjectInfo, Store, StoreConfig};

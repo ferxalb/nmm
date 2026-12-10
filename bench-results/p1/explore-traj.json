@@ -1,0 +1,43 @@
+{
+ "test_files": 12006,
+ "test_logical": 783902981,
+ "per_file_zstd3": {
+  "bytes": 119789948,
+  "ratio": 6.54
+ },
+ "per_file_dict16k_zstd3": {
+  "bytes": 81313950,
+  "ratio": 9.64,
+  "train_s": 1.8
+ },
+ "per_file_dict16k_zstd9": {
+  "bytes": 71477735,
+  "ratio": 10.97,
+  "train_s": 1.8
+ },
+ "per_file_dict112k_zstd3": {
+  "bytes": 72804994,
+  "ratio": 10.77,
+  "train_s": 2.4
+ },
+ "per_file_dict112k_zstd9": {
+  "bytes": 62382404,
+  "ratio": 12.57,
+  "train_s": 2.4
+ },
+ "per_file_dict1024k_zstd3": {
+  "bytes": 98391319,
+  "ratio": 7.97,
+  "train_s": 1.9
+ },
+ "per_file_dict1024k_zstd9": {
+  "bytes": 86639958,
+  "ratio": 9.05,
+  "train_s": 1.9
+ },
+ "delta_depth1_vs_similar_base_dict112k": {
+  "bytes": 51254087,
+  "ratio": 15.29,
+  "delta_files": 9560
+ }
+}
