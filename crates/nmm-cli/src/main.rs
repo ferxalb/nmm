@@ -73,6 +73,20 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Retention-aware version compaction and safe segment consolidation (preserves named snapshots and active pins).
+    Compact {
+        /// Keep at least the latest N versions per key (0 = keep all versions).
+        #[arg(long, default_value_t = 1)]
+        keep_versions: usize,
+        /// Drop tombstones for deleted keys not referenced by any snapshot or pin.
+        #[arg(long)]
+        prune_deleted: bool,
+        /// Conditional compaction threshold: skip dense data-only segments with dead fraction below this value.
+        #[arg(long, default_value_t = 0.25)]
+        min_sparsity: f64,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Read an object (full or byte range) to stdout or a file.
     Get {
         ns: String,
@@ -287,6 +301,17 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gc { grace_secs, keep_manifests, dry_run } => {
             let s = Store::open_local(&sd)?;
             let r = s.gc(&nmm_core::GcOptions { grace: std::time::Duration::from_secs(grace_secs), keep_manifests, keep_checkpoints: 2, dry_run })?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        }
+        Cmd::Compact { keep_versions, prune_deleted, min_sparsity, dry_run } => {
+            let s = Store::open_local_writer(&sd)?;
+            let r = s.compact(&nmm_core::CompactOptions {
+                keep_versions: if keep_versions == 0 { None } else { Some(keep_versions) },
+                keep_since_ms: None,
+                prune_deleted,
+                min_sparsity,
+                dry_run,
+            })?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Policy { ns, chunk_avg, zstd_level, group_bytes } => {

@@ -92,6 +92,12 @@ pub enum BenchCmd {
         seed: u64,
         #[arg(long)]
         fts5: bool,
+        /// Also compare against standalone Tantivy (stored text, equivalent BM25/tokenization/fragmentation).
+        #[arg(long)]
+        standalone_tantivy: bool,
+        /// Comma-separated concurrency levels to benchmark (e.g. 1,8,32,64,128).
+        #[arg(long)]
+        concurrency: Option<String>,
     },
     /// E6: LongMemEval retrieval quality and context cost (deterministic BM25, no LLM).
     Longmemeval {
@@ -185,7 +191,9 @@ pub fn run(cmd: BenchCmd) -> Result<()> {
         BenchCmd::Micro { mib } => micro(mib)?,
         BenchCmd::Chunking { input, bg4, quick } => chunking(&input, bg4, quick)?,
         BenchCmd::Ingest { input, store, versions, chunk_avg, zstd_level, raw_baseline, serial, group_bytes, window_mib } => ingest(&input, &store, versions, chunk_avg, zstd_level, raw_baseline, IngestOpts { serial, group_bytes, window: window_mib << 20 })?,
-        BenchCmd::Search { store, ns, queries, k, budget_bytes, seed, fts5 } => search(&store, &ns, queries, k, budget_bytes, seed, fts5)?,
+        BenchCmd::Search { store, ns, queries, k, budget_bytes, seed, fts5, standalone_tantivy, concurrency } => {
+            search(&store, &ns, queries, k, budget_bytes, seed, fts5, standalone_tantivy, concurrency.as_deref())?
+        }
         BenchCmd::Longmemeval { data, store, limit, budgets } => longmemeval(&data, &store, limit, &budgets)?,
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
@@ -743,10 +751,20 @@ fn words_of(t: &str) -> Vec<&str> {
     t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 4 && w.chars().all(|c| c.is_alphabetic())).collect()
 }
 
-fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: u64, fts5: bool) -> Result<Value> {
-    let s = Store::open_local(store_dir)?;
+fn search(
+    store_dir: &Path,
+    ns: &str,
+    nq: usize,
+    k: usize,
+    budget: usize,
+    seed: u64,
+    fts5: bool,
+    standalone_tantivy: bool,
+    concurrency: Option<&str>,
+) -> Result<Value> {
+    let s = std::sync::Arc::new(Store::open_local(store_dir)?);
     let ixdir = crate::index_dir(store_dir);
-    let ix = Index::open_or_create(&ixdir)?;
+    let ix = std::sync::Arc::new(Index::open_or_create(&ixdir)?);
     let tu = Instant::now();
     let upd = ix.update(&s)?;
     let update_s = tu.elapsed().as_secs_f64();
@@ -796,7 +814,6 @@ fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: 
                 success += 1;
             }
             delivered += resp.delivered_bytes;
-            // Cost of the alternative "download every hit object in full" (compressed frames).
             let mut keys_seen = HashSet::new();
             let mut full = 0u64;
             let mut full_c = 0u64;
@@ -814,9 +831,10 @@ fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: 
         Ok((lat, success, delivered, io_bytes, (full_object_bytes, full_object_stored)))
     };
     let mut out = json!({"experiment": "search", "store": store_dir.display().to_string(), "ns": ns, "queries": queries.len(), "k": k,
-        "index_update": upd, "index_update_s": update_s, "fragments": ix.fragments(), "occurrences": ix.occurrences(),
-        "index_disk_bytes": ix.disk_bytes(), "logical_bytes_all_versions": st.logical_bytes_all_versions, "unique_chunk_bytes": st.unique_chunk_bytes,
-        "physical_bytes": st.physical_bytes,
+        "index_update": upd, "index_update_s": update_s, "fragments": ix.fragments(), "ns_fragments": ix.namespace_fragments(ns),
+        "occurrences": ix.occurrences(), "index_disk_bytes": ix.disk_bytes(), "cache_stats": ix.cache_stats(),
+        "logical_bytes_all_versions": st.logical_bytes_all_versions, "unique_chunk_bytes": st.unique_chunk_bytes,
+        "physical_bytes": st.physical_bytes, "peak_rss_kib": peak_rss_kib(),
         "index_amplification_vs_logical": ix.disk_bytes() as f64 / st.logical_bytes_all_versions.max(1) as f64});
     // Cold: evict store + index pages, reopen index, first queries.
     drop_cache_tree(&store_dir.join("seg"));
@@ -848,14 +866,132 @@ fn search(store_dir: &Path, ns: &str, nq: usize, k: usize, budget: usize, seed: 
         "transfer_reduction_vs_full_objects_compressed": 1.0 - io as f64 / full_c_sum.max(1) as f64,
         "delivered_reduction_vs_full_objects": 1.0 - deliv as f64 / full_sum.max(1) as f64});
 
+    if let Some(cs) = concurrency {
+        let levels: Vec<usize> = cs.split(',').filter_map(|x| x.trim().parse().ok()).filter(|&n| n > 0).collect();
+        let mut sweep = serde_json::Map::new();
+        let qs_arc = std::sync::Arc::new(queries.iter().map(|(q, _, _)| q.clone()).collect::<Vec<_>>());
+        for c in levels {
+            let per_thread = (queries.len() / c).max(4).min(200);
+            let t0 = Instant::now();
+            let mut hs = Vec::with_capacity(c);
+            for tid in 0..c {
+                let s = s.clone();
+                let ix = ix.clone();
+                let qs = qs_arc.clone();
+                let ns_s = ns.to_string();
+                hs.push(std::thread::spawn(move || {
+                    let mut lats = Vec::with_capacity(per_thread);
+                    for i in 0..per_thread {
+                        let qt = &qs[(tid * 31 + i) % qs.len()];
+                        let mut q = Query::new(&ns_s, qt);
+                        q.k = k;
+                        q.budget_bytes = budget;
+                        let t = Instant::now();
+                        let _ = ix.search(&s, &q).unwrap();
+                        lats.push(t.elapsed().as_secs_f64() * 1e3);
+                    }
+                    lats
+                }));
+            }
+            let mut all_lats = Vec::with_capacity(c * per_thread);
+            for h in hs {
+                all_lats.extend(h.join().unwrap());
+            }
+            let elapsed = t0.elapsed().as_secs_f64();
+            let qps = all_lats.len() as f64 / elapsed;
+            sweep.insert(
+                format!("c{c}"),
+                json!({
+                    "threads": c,
+                    "total_queries": all_lats.len(),
+                    "elapsed_s": elapsed,
+                    "qps": qps,
+                    "peak_rss_kib": peak_rss_kib(),
+                    "latency": lat_summary(&all_lats),
+                }),
+            );
+        }
+        out["concurrency"] = Value::Object(sweep);
+    }
+
     if fts5 {
         out["fts5_baseline"] = fts5_baseline(&s, ns, &queries, k)?;
+    }
+    if standalone_tantivy {
+        out["standalone_tantivy_baseline"] = standalone_tantivy_baseline(&s, ns, &queries, k)?;
     }
     out["env"] = env_info();
     Ok(out)
 }
 
-/// SQLite FTS5 baseline over the same fragments (stored text inside SQLite, bm25 ranking).
+/// Standalone Tantivy baseline over the same fragments (stored text inside Tantivy doc store,
+/// equivalent default tokenizer and BM25 ranking). Separates Tantivy's BMW gain from NMM's CAS +
+/// fragment-dedup architecture.
+fn standalone_tantivy_baseline(s: &Store, ns: &str, queries: &[(String, String, u64)], k: usize) -> Result<Value> {
+    use tantivy::schema::{Schema, STORED, STRING, TEXT, Value as _};
+    let dir = tempfile::tempdir()?;
+    let mut sb = Schema::builder();
+    let f_key = sb.add_text_field("key", STRING | STORED);
+    let f_body = sb.add_text_field("body", TEXT | STORED);
+    let idx = tantivy::Index::create_in_dir(dir.path(), sb.build())?;
+    let t0 = Instant::now();
+    let mut w: tantivy::IndexWriter = idx.writer(64 << 20)?;
+    let objs = s.list(ns, "", Selector::Latest);
+    let mut n = 0u64;
+    for o in &objs {
+        let mut data = Vec::with_capacity(o.size as usize);
+        s.read_to(o, &mut data)?;
+        if !nmm_index::fragment::looks_like_text(&data) {
+            continue;
+        }
+        for fr in nmm_index::fragment::fragment(&data, Default::default()) {
+            let txt = String::from_utf8_lossy(&data[fr.off as usize..(fr.off + fr.len as u64) as usize]);
+            w.add_document(tantivy::doc!(f_key => o.key.as_str(), f_body => txt.as_ref()))?;
+            n += 1;
+        }
+    }
+    w.commit()?;
+    w.wait_merging_threads()?;
+    let build_s = t0.elapsed().as_secs_f64();
+    let disk_bytes: u64 = walk(dir.path()).iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len())).sum();
+    let reader = idx.reader()?;
+    let searcher = reader.searcher();
+    let parser = tantivy::query::QueryParser::for_index(&idx, vec![f_body]);
+    let mut lat = Vec::new();
+    let mut success = 0;
+    for pass in 0..2 {
+        for (qt, key, _) in queries {
+            let (tq, _) = parser.parse_query_lenient(qt);
+            let t = Instant::now();
+            let top = searcher.search(&tq, &tantivy::collector::TopDocs::with_limit(k).order_by_score())?;
+            let mut hit_key = false;
+            for (_, addr) in top {
+                let d: tantivy::TantivyDocument = searcher.doc(addr)?;
+                let _body = d.get_first(f_body).and_then(|v| v.as_str());
+                if d.get_first(f_key).and_then(|v| v.as_str()) == Some(key.as_str()) {
+                    hit_key = true;
+                }
+            }
+            if pass == 1 {
+                lat.push(t.elapsed().as_secs_f64() * 1e3);
+                if hit_key {
+                    success += 1;
+                }
+            }
+        }
+    }
+    Ok(json!({
+        "docs": n,
+        "build_s": build_s,
+        "disk_bytes": disk_bytes,
+        "warm_with_text": {"latency": lat_summary(&lat), "known_item_success_at_k": success as f64 / queries.len() as f64},
+        "note": "standalone Tantivy: latest versions only, no fragment dedup, text stored in Tantivy doc store",
+    }))
+}
+
+/// SQLite FTS5 baselines over the same fragments:
+/// 1) Default FTS5 (stores text inside FTS5 shadow tables),
+/// 2) External-content FTS5 (`content='raw', content_rowid='id'` — postings-only FTS5 joined to backing table).
 fn fts5_baseline(s: &Store, ns: &str, queries: &[(String, String, u64)], k: usize) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let dbp = dir.path().join("fts.db");
@@ -864,6 +1000,7 @@ fn fts5_baseline(s: &Store, ns: &str, queries: &[(String, String, u64)], k: usiz
     let t = Instant::now();
     let objs = s.list(ns, "", Selector::Latest);
     let mut n = 0u64;
+    let mut rows_cache: Vec<(String, i64, String)> = Vec::new();
     {
         let tx = db.unchecked_transaction()?;
         {
@@ -875,8 +1012,9 @@ fn fts5_baseline(s: &Store, ns: &str, queries: &[(String, String, u64)], k: usiz
                     continue;
                 }
                 for fr in nmm_index::fragment::fragment(&data, Default::default()) {
-                    let txt = String::from_utf8_lossy(&data[fr.off as usize..(fr.off + fr.len as u64) as usize]);
-                    ins.execute(rusqlite::params![o.key, fr.off as i64, txt])?;
+                    let txt = String::from_utf8_lossy(&data[fr.off as usize..(fr.off + fr.len as u64) as usize]).into_owned();
+                    ins.execute(rusqlite::params![o.key, fr.off as i64, &txt])?;
+                    rows_cache.push((o.key.clone(), fr.off as i64, txt));
                     n += 1;
                 }
             }
@@ -902,8 +1040,65 @@ fn fts5_baseline(s: &Store, ns: &str, queries: &[(String, String, u64)], k: usiz
             }
         }
     }
-    Ok(json!({"rows": n, "build_s": build_s, "db_bytes": size, "warm_with_text": {"latency": lat_summary(&lat), "known_item_success_at_k": success as f64 / queries.len() as f64},
-        "note": "latest versions only; text stored inside SQLite; OR-of-terms bm25 like NMM's default"}))
+
+    // External-content FTS5 baseline (`content='raw', content_rowid='id'`)
+    let dbp_ext = dir.path().join("fts_ext.db");
+    let db_ext = rusqlite::Connection::open(&dbp_ext)?;
+    db_ext.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+         CREATE TABLE raw(id INTEGER PRIMARY KEY, key TEXT, off INTEGER, body TEXT);
+         CREATE VIRTUAL TABLE fe USING fts5(body, content='raw', content_rowid='id');",
+    )?;
+    let t_ext = Instant::now();
+    {
+        let tx = db_ext.unchecked_transaction()?;
+        {
+            let mut ins_raw = tx.prepare("INSERT INTO raw(key, off, body) VALUES (?1, ?2, ?3)")?;
+            let mut ins_fts = tx.prepare("INSERT INTO fe(rowid, body) VALUES (?1, ?2)")?;
+            for (idx, (key, off, txt)) in rows_cache.iter().enumerate() {
+                let id = (idx + 1) as i64;
+                ins_raw.execute(rusqlite::params![key, off, txt])?;
+                ins_fts.execute(rusqlite::params![id, txt])?;
+            }
+        }
+        tx.commit()?;
+    }
+    db_ext.execute_batch("INSERT INTO fe(fe) VALUES('optimize'); PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let build_ext_s = t_ext.elapsed().as_secs_f64();
+    let size_ext = std::fs::metadata(&dbp_ext)?.len();
+    let mut stmt_ext = db_ext.prepare(
+        "SELECT r.key, r.off, r.body FROM fe JOIN raw r ON r.id = fe.rowid WHERE fe MATCH ?1 ORDER BY bm25(fe) LIMIT ?2",
+    )?;
+    let mut lat_ext = Vec::new();
+    let mut success_ext = 0;
+    for pass in 0..2 {
+        for (qt, key, _) in queries {
+            let fq = qt.split_whitespace().map(|w| format!("\"{}\"", w.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
+            let t = Instant::now();
+            let rows: Vec<(String, i64, String)> = stmt_ext.query_map(rusqlite::params![fq, k as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+            if pass == 1 {
+                lat_ext.push(t.elapsed().as_secs_f64() * 1e3);
+                if rows.iter().any(|r| &r.0 == key) {
+                    success_ext += 1;
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "rows": n,
+        "default_fts5": {
+            "build_s": build_s,
+            "db_bytes": size,
+            "warm_with_text": {"latency": lat_summary(&lat), "known_item_success_at_k": success as f64 / queries.len() as f64},
+        },
+        "external_content_fts5": {
+            "build_s": build_ext_s,
+            "db_bytes": size_ext,
+            "warm_with_text": {"latency": lat_summary(&lat_ext), "known_item_success_at_k": success_ext as f64 / queries.len() as f64},
+        },
+        "note": "latest versions only; OR-of-terms bm25 like NMM's default; external-content joins raw table on rowid",
+    }))
 }
 
 // ------------------------------------------------------------------------------------ longmemeval
@@ -966,9 +1161,11 @@ fn longmemeval(data: &Path, store_dir: &Path, limit: Option<usize>, budgets: &st
     let index_s = t.elapsed().as_secs_f64();
     let st = s.stats()?;
 
-    // Baseline: BM25 over whole sessions (one Tantivy document per session, per question).
+    // Baseline 1: BM25 over whole sessions (one Tantivy document per session, per question).
+    // Baseline 2: BM25 over the exact same fragments as NMM (standalone Tantivy, no CAS/dedup).
     let bdir = tempfile::tempdir()?;
-    let (b_index, b_ns, b_key, b_body) = {
+    let fdir = tempfile::tempdir()?;
+    let (b_index, b_ns, b_key, b_body, f_index, f_ns, f_key, f_off, f_len, f_body) = {
         use tantivy::schema::{Schema, STORED, STRING, TEXT};
         let mut sb = Schema::builder();
         let f_ns = sb.add_text_field("ns", STRING);
@@ -976,35 +1173,67 @@ fn longmemeval(data: &Path, store_dir: &Path, limit: Option<usize>, budgets: &st
         let f_body = sb.add_text_field("body", TEXT);
         let idx = tantivy::Index::create_in_dir(bdir.path(), sb.build())?;
         let mut w: tantivy::IndexWriter = idx.writer(256 << 20)?;
+
+        let mut fsb = Schema::builder();
+        let ff_ns = fsb.add_text_field("ns", STRING);
+        let ff_key = fsb.add_text_field("key", STRING | STORED);
+        let ff_off = fsb.add_u64_field("off", STORED);
+        let ff_len = fsb.add_u64_field("len", STORED);
+        let ff_body = fsb.add_text_field("body", TEXT);
+        let fidx = tantivy::Index::create_in_dir(fdir.path(), fsb.build())?;
+        let mut fw: tantivy::IndexWriter = fidx.writer(256 << 20)?;
+
         for (ns, _, _, ss, _) in &per_q {
             for sess in ss {
                 let o = s.head(ns, &sess.key, Selector::Latest)?;
                 let mut b = Vec::new();
                 s.read_to(&o, &mut b)?;
                 w.add_document(tantivy::doc!(f_ns => ns.as_str(), f_key => sess.key.as_str(), f_body => String::from_utf8_lossy(&b).into_owned()))?;
+                for fr in nmm_index::fragment::fragment(&b, Default::default()) {
+                    let slice = &b[fr.off as usize..(fr.off + fr.len as u64) as usize];
+                    fw.add_document(tantivy::doc!(
+                        ff_ns => ns.as_str(),
+                        ff_key => sess.key.as_str(),
+                        ff_off => fr.off,
+                        ff_len => fr.len as u64,
+                        ff_body => String::from_utf8_lossy(slice).into_owned()
+                    ))?;
+                }
             }
         }
         w.commit()?;
-        (idx, f_ns, f_key, f_body)
+        fw.commit()?;
+        (idx, f_ns, f_key, f_body, fidx, ff_ns, ff_key, ff_off, ff_len, ff_body)
     };
     let b_reader = b_index.reader()?;
     let b_searcher = b_reader.searcher();
     let b_parser = tantivy::query::QueryParser::for_index(&b_index, vec![b_body]);
 
+    let f_reader = f_index.reader()?;
+    let f_searcher = f_reader.searcher();
+    let f_parser = tantivy::query::QueryParser::for_index(&f_index, vec![f_body]);
+
     let ks = [1usize, 3, 5, 10];
     let mut nmm_any = vec![0f64; ks.len()];
     let mut nmm_all = vec![0f64; ks.len()];
+    let mut fbase_any = vec![0f64; ks.len()];
+    let mut fbase_all = vec![0f64; ks.len()];
     let mut base_any = vec![0f64; ks.len()];
     let mut base_all = vec![0f64; ks.len()];
     let mut cov_nmm = vec![0f64; budgets.len()];
+    let mut cov_fbase = vec![0f64; budgets.len()];
     let mut cov_base = vec![0f64; budgets.len()];
     let mut tok_nmm = vec![0f64; budgets.len()];
+    let mut tok_fbase = vec![0f64; budgets.len()];
     let mut tok_base = vec![0f64; budgets.len()];
     let mut haystack_tokens = 0f64;
     let mut nmm_lat = Vec::new();
+    let mut fbase_lat = Vec::new();
     let mut base_lat = Vec::new();
     let mut evaluated = 0usize;
     let mut cov_n = 0usize;
+    let mut citation_checked = 0u64;
+    let mut citation_exact = 0u64;
     for (ns, question, ans, ss, abst) in &per_q {
         if *abst || ans.is_empty() {
             continue;
@@ -1024,7 +1253,55 @@ fn longmemeval(data: &Path, store_dir: &Path, limit: Option<usize>, budgets: &st
                 ranked.push(h.key.clone());
             }
         }
-        // Baseline: session documents.
+        // Citation correctness check on fetched hits (2000-token budget).
+        {
+            let mut cq = Query::new(ns, question);
+            cq.k = 20;
+            cq.fetch = true;
+            cq.budget_bytes = 2000 * 4;
+            let cr = ix.search(&s, &cq)?;
+            let mut obj_cache: HashMap<String, Vec<u8>> = HashMap::new();
+            for h in &cr.hits {
+                if let Some(txt) = &h.text {
+                    citation_checked += 1;
+                    let full = match obj_cache.get(&h.key) {
+                        Some(v) => v,
+                        None => {
+                            let o = s.head(ns, &h.key, Selector::Version(h.version))?;
+                            let mut b = Vec::with_capacity(o.size as usize);
+                            s.read_to(&o, &mut b)?;
+                            obj_cache.entry(h.key.clone()).or_insert(b)
+                        }
+                    };
+                    let a = h.offset as usize;
+                    let b = (h.offset + h.len as u64) as usize;
+                    if b <= full.len() && txt.as_bytes() == &full[a..b] {
+                        citation_exact += 1;
+                    }
+                }
+            }
+        }
+        // Baseline 2: standalone fragment-level BM25.
+        let (ftq, _) = f_parser.parse_query_lenient(question);
+        let fnsq = tantivy::query::TermQuery::new(tantivy::Term::from_field_text(f_ns, ns), tantivy::schema::IndexRecordOption::Basic);
+        let fbq = tantivy::query::BooleanQuery::new(vec![(tantivy::query::Occur::Must, ftq), (tantivy::query::Occur::Must, Box::new(fnsq))]);
+        let t = Instant::now();
+        let ftop = f_searcher.search(&fbq, &tantivy::collector::TopDocs::with_limit(200).order_by_score())?;
+        fbase_lat.push(t.elapsed().as_secs_f64() * 1e3);
+        let mut fhits: Vec<(String, u64, u64)> = Vec::with_capacity(ftop.len());
+        let mut franked: Vec<String> = Vec::new();
+        for (_, a) in ftop {
+            use tantivy::schema::Value as _;
+            let d: tantivy::TantivyDocument = f_searcher.doc(a)?;
+            let k = d.get_first(f_key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let off = d.get_first(f_off).and_then(|v| v.as_u64()).unwrap_or(0);
+            let len = d.get_first(f_len).and_then(|v| v.as_u64()).unwrap_or(0);
+            if !franked.contains(&k) {
+                franked.push(k.clone());
+            }
+            fhits.push((k, off, len));
+        }
+        // Baseline 1: session documents.
         let (tq, _) = b_parser.parse_query_lenient(question);
         let nsq = tantivy::query::TermQuery::new(tantivy::Term::from_field_text(b_ns, ns), tantivy::schema::IndexRecordOption::Basic);
         let bq = tantivy::query::BooleanQuery::new(vec![(tantivy::query::Occur::Must, tq), (tantivy::query::Occur::Must, Box::new(nsq))]);
@@ -1048,6 +1325,9 @@ fn longmemeval(data: &Path, store_dir: &Path, limit: Option<usize>, budgets: &st
             let (a, b) = hit(&ranked);
             nmm_any[i] += a;
             nmm_all[i] += b;
+            let (a, b) = hit(&franked);
+            fbase_any[i] += a;
+            fbase_all[i] += b;
             let (a, b) = hit(&branked);
             base_any[i] += a;
             base_all[i] += b;
@@ -1077,7 +1357,26 @@ fn longmemeval(data: &Path, store_dir: &Path, limit: Option<usize>, budgets: &st
             }
             cov_nmm[bi] += covered as f64 / ev_total as f64;
             tok_nmm[bi] += r.delivered_bytes as f64 / 4.0;
-            // Baseline: whole sessions in rank order, the last one truncated to fit the budget.
+
+            // Baseline 2: standalone fragment BM25 under the same byte budget.
+            let mut fcov = 0u64;
+            let mut fused = 0u64;
+            for (fk, foff, flen) in &fhits {
+                if fused + *flen > bb as u64 && fused > 0 {
+                    break;
+                }
+                fused += *flen;
+                if let Some(ev) = evidence.get(fk.as_str()) {
+                    let (a0, a1) = (*foff, *foff + *flen);
+                    for (e0, e1) in ev.iter() {
+                        fcov += a1.min(*e1).saturating_sub(a0.max(*e0));
+                    }
+                }
+            }
+            cov_fbase[bi] += fcov as f64 / ev_total as f64;
+            tok_fbase[bi] += fused as f64 / 4.0;
+
+            // Baseline 1: whole sessions in rank order, the last one truncated to fit the budget.
             let mut left = bb as u64;
             let mut bcov = 0u64;
             let mut used = 0u64;
@@ -1111,11 +1410,23 @@ fn longmemeval(data: &Path, store_dir: &Path, limit: Option<usize>, budgets: &st
         "logical_bytes": logical, "store": {"physical_bytes": st.physical_bytes, "total_ratio": st.total_ratio, "dedup_ratio": st.dedup_ratio, "compression_ratio": st.compression_ratio},
         "index_disk_bytes": ix.disk_bytes(), "fragments": ix.fragments(), "occurrences": ix.occurrences(),
         "mean_haystack_tokens": haystack_tokens / n,
+        "citation_check": {
+            "checked_hits": citation_checked,
+            "exact_byte_matches": citation_exact,
+            "mismatches": citation_checked.saturating_sub(citation_exact),
+            "exact_rate": if citation_checked > 0 { citation_exact as f64 / citation_checked as f64 } else { 1.0 },
+        },
         "session_recall": {
             "nmm_fragments_bm25": {"recall_any": recall(&nmm_any), "recall_all": recall(&nmm_all), "latency": lat_summary(&nmm_lat)},
+            "baseline_fragment_bm25": {"recall_any": recall(&fbase_any), "recall_all": recall(&fbase_all), "latency": lat_summary(&fbase_lat)},
             "baseline_session_bm25": {"recall_any": recall(&base_any), "recall_all": recall(&base_all), "latency": lat_summary(&base_lat)},
         },
-        "context_budget": {"questions_with_turn_evidence": cov_n, "nmm_fragments": cov(&cov_nmm, &tok_nmm), "baseline_sessions_truncated": cov(&cov_base, &tok_base)},
+        "context_budget": {
+            "questions_with_turn_evidence": cov_n,
+            "nmm_fragments": cov(&cov_nmm, &tok_nmm),
+            "baseline_fragments": cov(&cov_fbase, &tok_fbase),
+            "baseline_sessions_truncated": cov(&cov_base, &tok_base),
+        },
         "env": env_info(),
     }))
 }
