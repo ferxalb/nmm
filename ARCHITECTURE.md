@@ -179,3 +179,15 @@ I/O failure, simulated ENOSPC). The S3/R2 backend is designed but **not implemen
   simulator) is untested.
 - **R5 No GC/compaction.** Deleted data and small segments are retained forever in Phase 0.
 - **R6 Index memory.** The side tables cost ≈60–100 B per fragment in RAM.
+
+
+## 10. Phase 1 additions (see PHASE1.md for evidence)
+- **Grouped frames** (`features: ["group-frames"]`): `Codec::ZstdGroup`; members of one zstd frame are consecutive segment entries sharing `(off, clen)`; the
+  member's inner offset and the frame's decoded length are derived at footer-parse time (segment byte layout unchanged). Reads decode the frame once per run.
+- **Namespace policies** in `NMM-CONFIG.json` (`policies`, `features`); unknown features refuse to open; Phase-0 configs open unchanged.
+- **Batch ingest**: `Txn::put_batch/put_files` (cross-object parallelism, deterministic output).
+- **Catalog checkpoint** `ckpt/<seq>.nck` (derived, optional) and **GC** with writer lease, grace period and a durable boundary `gc/boundary-<seq>`
+  that fences stale writers (SlateDB RFC 0026 hazard). Invariant: a segment is deleted only if absent from the newest manifest, older than `grace`, and
+  `grace > lease + clock skew`.
+- **S3 backend** (`s3.rs`): see D1–D3 semantics; acknowledgement means manifest and segments are readable remotely.
+- Risks R1/R2 (manifest growth, full in-RAM catalog) remain; R3 (real object storage) is implemented but unvalidated; R4 (power loss) and R5 (compaction) remain open.

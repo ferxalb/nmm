@@ -1,0 +1,7 @@
+trajectories  cb47d8ad967a92e1830927ea9623ebadf8d4579ce3d551105ff29b968202dd50
+docs/python  f90b4fcfa5fc1d973df74df02f4611ad55c1cf102edd5dc59d460e56c03f813b
+5a395e8c7bb8ddc4b8f4d268506b3a0e2cf9b5ec3922600117322fe788067a13  traj/train-00000.parquet
+fca106cce0f09891c2fadc032fb304da9ae5a7c31d2a39eb7ec70a7bdd4a9882  traj/train-00001.parquet
+nebius/SWE-agent-trajectories revision 68195a1450865274106246d0d0296a1d6807b88e
+tantivy history: git rev-range per bench/fetch-datasets.sh, 129 snapshots, first 68 used
+python docs: python-3.15-docs-text.tar.bz2 from docs.python.org/3/archives (unpinned, fetched 2026-12-10)

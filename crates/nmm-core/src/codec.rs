@@ -14,12 +14,16 @@ use std::cell::RefCell;
 pub enum Codec {
     Raw = 0,
     Zstd = 1,
+    /// One zstd frame holding several consecutive chunks (shared context). Members are separate
+    /// segment entries sharing `off`/`clen`; see `segment` docs. Format feature `group-frames`.
+    ZstdGroup = 2,
 }
 impl Codec {
     pub fn from_u8(v: u8) -> Result<Codec> {
         match v {
             0 => Ok(Codec::Raw),
             1 => Ok(Codec::Zstd),
+            2 => Ok(Codec::ZstdGroup),
             _ => Err(Error::corrupt(format!("unknown codec {v}"))),
         }
     }
@@ -92,6 +96,26 @@ pub fn compress(data: &[u8], level: i32, entropy_probe: bool, out: &mut Vec<u8>)
     }
 }
 
+/// Compress a pre-concatenated group of chunks as a single zstd frame. Returns false (and leaves
+/// `out` empty) if the frame does not save ≥ 3%, in which case members are stored individually.
+pub fn compress_group(data: &[u8], level: i32, out: &mut Vec<u8>) -> bool {
+    out.clear();
+    out.reserve(zstd::zstd_safe::compress_bound(data.len()));
+    let ok = CCTX.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().map(|(l, _)| *l != level).unwrap_or(true) {
+            *c = Some((level, zstd::bulk::Compressor::new(level).expect("zstd cctx")));
+        }
+        c.as_mut().unwrap().1.compress_to_buffer(data, out).is_ok()
+    });
+    if ok && out.len() + out.len() / 32 < data.len() {
+        true
+    } else {
+        out.clear();
+        false
+    }
+}
+
 /// Decode a frame into `dst`, which must be exactly the recorded decoded length.
 pub fn decompress_into(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()> {
     if dst.len() > MAX_FRAME {
@@ -105,7 +129,7 @@ pub fn decompress_into(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()> {
             dst.copy_from_slice(src);
             Ok(())
         }
-        Codec::Zstd => DCTX.with(|d| {
+        Codec::Zstd | Codec::ZstdGroup => DCTX.with(|d| {
             let mut d = d.borrow_mut();
             if d.is_none() {
                 *d = Some(zstd::bulk::Decompressor::new().map_err(Error::Io)?);

@@ -14,8 +14,12 @@ serde_json.workspace = true
 thiserror.workspace = true
 rand.workspace = true
 libc.workspace = true
+ureq = "3"
+sha2 = "0.11.3"
+hmac = "0.13.0"
 
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
 rand_chacha.workspace = true
+tiny_http.workspace = true

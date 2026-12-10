@@ -20,9 +20,10 @@ pub mod hash;
 pub mod keys;
 pub mod manifest;
 pub mod record;
+pub mod s3;
 pub mod segment;
 pub mod store;
 
 pub use error::{Error, Result};
 pub use hash::Hash32;
-pub use store::{ObjectInfo, Store, StoreConfig};
+pub use store::{BatchItem, GcOptions, GcReport, NsPolicy, ObjectInfo, Store, StoreConfig};

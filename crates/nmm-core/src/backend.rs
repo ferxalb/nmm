@@ -35,6 +35,11 @@ pub trait Backend: Send + Sync {
     /// Keys directly under a directory-like prefix such as `"manifest/"`, sorted.
     fn list(&self, prefix: &str) -> Result<Vec<String>>;
     fn delete(&self, key: &str) -> Result<()>;
+    /// Last-modified time (ms since epoch) of an object, if the backend can tell. GC treats `None`
+    /// as "unknown age" and never deletes such objects.
+    fn modified_ms(&self, _key: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
     /// Local directory for staging files before `put_file` (same filesystem when local).
     fn staging_dir(&self) -> PathBuf;
     /// Counters for observability/benchmarks.
@@ -80,7 +85,7 @@ fn fsync_dir(dir: &Path) -> Result<()> {
 impl LocalBackend {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        for d in ["seg", "manifest", "tmp"] {
+        for d in ["seg", "manifest", "ckpt", "gc", "tmp"] {
             fs::create_dir_all(root.join(d))?;
         }
         Ok(LocalBackend { root, handles: RwLock::new(HashMap::new()), c: Counters::default() })
@@ -214,6 +219,10 @@ impl Backend for LocalBackend {
     fn staging_dir(&self) -> PathBuf {
         self.root.join("tmp")
     }
+    fn modified_ms(&self, key: &str) -> Result<Option<u64>> {
+        let m = fs::metadata(self.path(key)?).map_err(|e| map_nf(e, key))?.modified()?;
+        Ok(m.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64))
+    }
     fn io_stats(&self) -> IoStats {
         IoStats {
             read_ops: self.c.read_ops.load(Ordering::Relaxed),
@@ -288,6 +297,9 @@ impl<B: Backend> Backend for FaultBackend<B> {
     fn staging_dir(&self) -> PathBuf {
         self.inner.staging_dir()
     }
+    fn modified_ms(&self, key: &str) -> Result<Option<u64>> {
+        self.inner.modified_ms(key)
+    }
     fn io_stats(&self) -> IoStats {
         self.inner.io_stats()
     }
@@ -303,6 +315,7 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     fn list(&self, prefix: &str) -> Result<Vec<String>> { (**self).list(prefix) }
     fn delete(&self, key: &str) -> Result<()> { (**self).delete(key) }
     fn staging_dir(&self) -> PathBuf { (**self).staging_dir() }
+    fn modified_ms(&self, key: &str) -> Result<Option<u64>> { (**self).modified_ms(key) }
     fn io_stats(&self) -> IoStats { (**self).io_stats() }
 }
 

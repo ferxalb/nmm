@@ -65,6 +65,15 @@ pub enum BenchCmd {
         /// Also measure a raw filesystem copy (write + fsync) baseline.
         #[arg(long)]
         raw_baseline: bool,
+        /// Legacy Phase-0 path: one `put` per file (serial across objects). Ablation baseline.
+        #[arg(long)]
+        serial: bool,
+        /// Namespace policy: compress runs of new chunks of one key directory in shared frames of up to this many bytes.
+        #[arg(long, default_value_t = 0)]
+        group_bytes: u32,
+        /// Batch window (MiB of file data in memory) for the pipelined path.
+        #[arg(long, default_value_t = 64)]
+        window_mib: usize,
     },
     /// E4/E5: search latency (warm/cold), known-item success, selective-transfer savings, index size,
     /// with SQLite FTS5 on the same fragments as baseline.
@@ -175,7 +184,7 @@ pub fn run(cmd: BenchCmd) -> Result<()> {
         BenchCmd::Gen { out, seed, mib, only } => gen(&out, seed, mib, only.as_deref())?,
         BenchCmd::Micro { mib } => micro(mib)?,
         BenchCmd::Chunking { input, bg4, quick } => chunking(&input, bg4, quick)?,
-        BenchCmd::Ingest { input, store, versions, chunk_avg, zstd_level, raw_baseline } => ingest(&input, &store, versions, chunk_avg, zstd_level, raw_baseline)?,
+        BenchCmd::Ingest { input, store, versions, chunk_avg, zstd_level, raw_baseline, serial, group_bytes, window_mib } => ingest(&input, &store, versions, chunk_avg, zstd_level, raw_baseline, IngestOpts { serial, group_bytes, window: window_mib << 20 })?,
         BenchCmd::Search { store, ns, queries, k, budget_bytes, seed, fts5 } => search(&store, &ns, queries, k, budget_bytes, seed, fts5)?,
         BenchCmd::Longmemeval { data, store, limit, budgets } => longmemeval(&data, &store, limit, &budgets)?,
     };
@@ -579,7 +588,13 @@ fn chunking(input: &Path, with_bg4: bool, quick: bool) -> Result<Value> {
 
 // ------------------------------------------------------------------------------------ ingest
 
-fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level: i32, raw_baseline: bool) -> Result<Value> {
+struct IngestOpts {
+    serial: bool,
+    group_bytes: u32,
+    window: usize,
+}
+
+fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level: i32, raw_baseline: bool, o: IngestOpts) -> Result<Value> {
     if store_dir.exists() {
         return Err(msg(format!("{} exists; use a fresh path", store_dir.display())));
     }
@@ -597,7 +612,8 @@ fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level:
     let total: u64 = groups.iter().flatten().map(|(_, p)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
     let nfiles: usize = groups.iter().map(|g| g.len()).sum();
     let mut res = json!({"experiment": "ingest", "input": input.display().to_string(), "versions_mode": versions, "commits": groups.len(),
-        "files": nfiles, "input_bytes": total, "chunk_avg": chunk_avg, "zstd_level": level});
+        "files": nfiles, "input_bytes": total, "chunk_avg": chunk_avg, "zstd_level": level,
+        "serial": o.serial, "group_bytes": o.group_bytes, "window_bytes": o.window});
 
     if raw_baseline {
         let dst = store_dir.with_extension("rawcopy");
@@ -617,7 +633,11 @@ fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level:
         let _ = std::fs::remove_dir_all(&dst);
     }
 
-    let cfg = StoreConfig { chunk: ChunkParams { min: chunk_avg / 4, avg: chunk_avg, max: chunk_avg * 4 }, zstd_level: level, ..Default::default() };
+    let mut cfg = StoreConfig { chunk: ChunkParams { min: chunk_avg / 4, avg: chunk_avg, max: chunk_avg * 4 }, zstd_level: level, ..Default::default() };
+    if o.group_bytes > 0 {
+        cfg.features.push("group-frames".into());
+        cfg.policies.insert("data".into(), nmm_core::NsPolicy { group_bytes: Some(o.group_bytes), ..Default::default() });
+    }
     Store::init_local(store_dir, cfg)?;
     let s = Store::open_local_writer(store_dir)?;
     drop_cache_tree(input);
@@ -626,8 +646,12 @@ fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level:
     for g in &groups {
         let tc = Instant::now();
         let mut tx = s.begin()?;
-        for (k, p) in g {
-            tx.put("data", k, &mut std::fs::File::open(p)?, vec![])?;
+        if o.serial {
+            for (k, p) in g {
+                tx.put("data", k, &mut std::fs::File::open(p)?, vec![])?;
+            }
+        } else {
+            tx.put_files("data", g, o.window)?;
         }
         tx.commit()?;
         commit_ms.push(tc.elapsed().as_secs_f64() * 1e3);
@@ -649,6 +673,26 @@ fn ingest(input: &Path, store_dir: &Path, versions: bool, chunk_avg: u32, level:
     let v = s.verify(true)?;
     res["verify"] = json!({"elapsed_s": t.elapsed().as_secs_f64(), "errors": v.errors.len(), "chunks": v.chunks_verified, "bytes": v.bytes_verified,
         "MBps": v.bytes_verified as f64 / t.elapsed().as_secs_f64() / 1e6});
+
+    // Random single-object reads (the agent access pattern): seeded sample, cold cache, verify on.
+    {
+        let all: Vec<_> = s.namespaces().iter().flat_map(|ns| s.all_versions_since(ns, 0)).filter(|o| !o.deleted).collect();
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let n = 2000.min(all.len());
+        drop_cache_tree(store_dir);
+        let before = s.backend().io_stats();
+        let (mut lat, mut got) = (Vec::with_capacity(n), 0u64);
+        for _ in 0..n {
+            let o = &all[rng.random_range(0..all.len())];
+            let t = Instant::now();
+            let b = s.read_range(o, 0, o.size)?;
+            lat.push(t.elapsed().as_secs_f64() * 1e3);
+            got += b.len() as u64;
+        }
+        let after = s.backend().io_stats();
+        res["random_object_read"] = json!({"n": n, "latency": lat_summary(&lat), "returned_bytes": got, "backend_read_bytes": after.read_bytes - before.read_bytes,
+            "backend_read_ops": after.read_ops - before.read_ops, "read_amplification_compressed": (after.read_bytes - before.read_bytes) as f64 / got as f64});
+    }
 
     // Reconstruction of every version: cold (page cache evicted) and warm, verify on/off.
     let all: Vec<_> = s.namespaces().iter().flat_map(|ns| s.all_versions_since(ns, 0)).filter(|o| !o.deleted).collect();

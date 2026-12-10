@@ -1,0 +1,96 @@
+{
+  "byte_for_byte": {
+    "elapsed_s": 0.405396006,
+    "files_checked": 13340,
+    "mismatches": 0
+  },
+  "chunk_avg": 4096,
+  "commits": 1,
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1478",
+    "mem": "MemTotal:       16473360 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 4,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "ingest",
+  "files": 13340,
+  "hypothesis_2GiB_to_120MiB": {
+    "input_GiB": 0.8118026526644826,
+    "input_over_physical": 4.085133239167162,
+    "physical_MiB": 203.49052715301514,
+    "required_ratio": 17.066666666666666
+  },
+  "ingest": {
+    "MBps": 183.56606257348952,
+    "commit_latency": {
+      "max_ms": 4748.515,
+      "mean_ms": 4748.515,
+      "n": 1,
+      "p50_ms": 4748.515,
+      "p95_ms": 4748.515,
+      "p99_ms": 4748.515
+    },
+    "elapsed_s": 4.748516413,
+    "peak_rss_kib": 79448
+  },
+  "input": "bench-data/trajectories",
+  "input_bytes": 871666461,
+  "reconstruct": {
+    "bytes": 871666461,
+    "runs": {
+      "cold_verify": {
+        "MBps": 2386.329769532861,
+        "elapsed_s": 0.365274939
+      },
+      "largest_object_stream": {
+        "MBps": 1447.4130669482377,
+        "bytes": 610005,
+        "elapsed_s": 0.000421445
+      },
+      "warm_noverify": {
+        "MBps": 3208.3086362522445,
+        "elapsed_s": 0.271690339
+      },
+      "warm_verify": {
+        "MBps": 2303.642264360756,
+        "elapsed_s": 0.378386208
+      }
+    }
+  },
+  "stats": {
+    "compression_ratio": 3.2553761556859127,
+    "dedup_ratio": 1.3218332273700515,
+    "logical_bytes_all_versions": 871666461,
+    "logical_bytes_latest": 871666461,
+    "manifest_bytes": 471,
+    "manifest_seq": 1,
+    "metadata_bytes": 10806512,
+    "namespaces": 1,
+    "objects": 13340,
+    "per_namespace": {
+      "data": 871666461
+    },
+    "physical_bytes": 213375283,
+    "segment_bytes": 213374537,
+    "segments": 4,
+    "stored_frame_bytes": 202568771,
+    "total_ratio": 4.085133239167162,
+    "unique_chunk_bytes": 659437547,
+    "unique_chunks": 123124,
+    "versions": 13340
+  },
+  "verify": {
+    "MBps": 1730.675160821719,
+    "bytes": 659437547,
+    "chunks": 123124,
+    "elapsed_s": 0.381027382,
+    "errors": 0
+  },
+  "versions_mode": false,
+  "zstd_level": 3
+}
