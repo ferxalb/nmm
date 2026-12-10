@@ -6,7 +6,6 @@ use nmm_core::s3::{S3Backend, S3Config};
 use nmm_core::store::{Selector, Store, StoreConfig};
 use nmm_core::{BatchItem, Error};
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -253,4 +252,28 @@ fn stale_manifest_writer_cannot_overwrite() {
     t.put_bytes("ns", "k", b"x", vec![]).unwrap();
     assert!(matches!(t.commit(), Err(Error::Conflict(_))));
     assert_eq!(b.get("manifest/00000000000000000001.json").unwrap(), b"squatter");
+}
+
+#[test]
+fn compaction_and_gc_over_s3_preserves_snapshots() {
+    let m = Arc::new(Mock::default());
+    let addr = serve(m.clone());
+    let b = backend(&addr, "cmp");
+    let s = Store::init(b.clone(), cfg()).unwrap();
+    let v1 = txt(1, 25_000);
+    let v2 = txt(3, 25_000);
+    let v3 = txt(5, 25_000);
+    for (i, v) in [&v1, &v2, &v3].iter().enumerate() {
+        let mut t = s.begin().unwrap();
+        if i == 1 { t.snapshot("s1").unwrap(); }
+        t.put_bytes("ns", "doc", v, vec![]).unwrap();
+        t.commit().unwrap();
+    }
+    let rep = s.compact(&nmm_core::CompactOptions { keep_versions: Some(1), prune_deleted: true, min_sparsity: 0.0, ..Default::default() }).unwrap();
+    assert!(rep.versions_pruned >= 1);
+    let s2 = Store::open(backend(&addr, "cmp")).unwrap();
+    assert_eq!(s2.get_bytes("ns", "doc", Selector::Latest).unwrap(), v3);
+    let s1 = s2.snapshot_seq("s1").unwrap();
+    assert_eq!(s2.get_bytes("ns", "doc", Selector::AsOfSeq(s1)).unwrap(), v1);
+    assert!(s2.verify(true).unwrap().errors.is_empty());
 }

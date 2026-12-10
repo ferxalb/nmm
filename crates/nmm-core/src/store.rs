@@ -177,13 +177,15 @@ impl State {
                     starts.push(acc);
                     acc += c.len as u64;
                 }
+                let eff_seq = p.orig_seq.unwrap_or(seq);
                 let info = ObjectInfo { ns: p.ns, key: p.key, version: p.version, ts_ms: p.ts_ms, size: p.size, root: p.root,
-                    deleted: false, chunks: p.chunks, starts: starts.into(), meta: p.meta, seq };
+                    deleted: false, chunks: p.chunks, starts: starts.into(), meta: p.meta, seq: eff_seq };
                 self.objects.entry(info.ns.clone()).or_default().entry(info.key.clone()).or_default().push(Arc::new(info));
             }
-            Record::Delete { ns, key, version, ts_ms } => {
+            Record::Delete { ns, key, version, ts_ms, orig_seq } => {
+                let eff_seq = orig_seq.unwrap_or(seq);
                 let info = ObjectInfo { ns: ns.clone(), key: key.clone(), version, ts_ms, size: 0, root: Hash32::default(), deleted: true,
-                    chunks: Arc::from(Vec::new()), starts: Arc::from(Vec::new()), meta: Vec::new(), seq };
+                    chunks: Arc::from(Vec::new()), starts: Arc::from(Vec::new()), meta: Vec::new(), seq: eff_seq };
                 self.objects.entry(ns).or_default().entry(key).or_default().push(Arc::new(info));
             }
             Record::Snapshot { name, seq: s, .. } => {
@@ -246,7 +248,72 @@ pub struct GcReport {
     pub unknown_age_kept: u64,
     pub manifests_deleted: u64,
     pub checkpoints_deleted: u64,
+    pub expired_pins_deleted: u64,
     pub errors: Vec<String>,
+}
+
+/// Durable reader/snapshot pin preventing GC from deleting segments or manifests reachable from `seq`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PinInfo {
+    pub id: String,
+    pub seq: u64,
+    /// Unix ms when this pin expires (0 = never expires until explicitly unpinned).
+    pub expires_ms: u64,
+    pub label: String,
+}
+
+fn pin_key(id: &str) -> String {
+    format!("pin/{id}.json")
+}
+
+/// Policy for retention-aware version compaction.
+///
+/// Safety invariants:
+/// - Any object version visible at any named snapshot or any active unexpired pin is ALWAYS retained.
+/// - Superseded segments are NOT deleted by compaction itself; they become unreferenced in the new
+///   manifest so concurrent readers finish safely, and `gc()` reclaims them after the grace period.
+#[derive(Clone, Debug)]
+pub struct CompactOptions {
+    /// Keep at least the latest N versions per `(ns, key)`. `None` keeps all versions.
+    pub keep_versions: Option<usize>,
+    /// Keep all versions with `ts_ms >= keep_since_ms`.
+    pub keep_since_ms: Option<u64>,
+    /// If true, drop tombstones for deleted keys that are not needed by any snapshot or active pin.
+    pub prune_deleted: bool,
+    /// Conditional compaction threshold (Borg-style): segments without pruned catalog records whose
+    /// dead-byte fraction is below `min_sparsity` are kept untouched (0.0 = rewrite all eligible).
+    pub min_sparsity: f64,
+    pub dry_run: bool,
+}
+
+impl Default for CompactOptions {
+    fn default() -> Self {
+        CompactOptions {
+            keep_versions: Some(1),
+            keep_since_ms: None,
+            prune_deleted: false,
+            min_sparsity: 0.25,
+            dry_run: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct CompactReport {
+    pub manifest_seq: u64,
+    pub segments_before: u64,
+    pub segments_after: u64,
+    pub segments_kept: u64,
+    pub segments_rewritten: u64,
+    pub versions_before: u64,
+    pub versions_after: u64,
+    pub versions_pruned: u64,
+    pub chunks_before: u64,
+    pub chunks_after: u64,
+    pub chunks_reclaimed: u64,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -400,40 +467,57 @@ impl Store {
         Ok(f)
     }
 
-    /// Load manifests newer than the current state (readers call this to observe new commits).
+    /// Load manifests newer than the current state (readers call this to observe new commits and
+    /// compactions). Append-only commits apply incrementally; compacted manifests rebuild state
+    /// cleanly (using a checkpoint when available) and swap atomically.
     pub fn refresh(&self) -> Result<bool> {
         let (m, skipped) = manifest::load_latest(&*self.backend)?;
-        let cur = self.state.read().unwrap().manifest.seq;
-        let have = self.state.read().unwrap().segs.len();
-        if m.seq == cur && have == m.segments.len() && cur != 0 {
+        let (cur, have, prefix_matches) = {
+            let st = self.state.read().unwrap();
+            let have = st.segs.len();
+            let matches = m.segments.len() >= have
+                && st.manifest.segments.iter().zip(&m.segments).all(|(a, b)| a.id == b.id);
+            (st.manifest.seq, have, matches)
+        };
+        if m.seq == cur && have == m.segments.len() && prefix_matches && cur != 0 {
             return Ok(false);
         }
-        if m.segments.len() < have {
-            return Err(Error::corrupt("manifest lost segments (compaction not supported in format 1)"));
-        }
+        let full_reload = have == 0 || !prefix_matches;
         let mut ckpt_note = None;
         let mut pre: Vec<(segment::Footer, u64)> = Vec::new();
-        if have == 0 && !m.segments.is_empty() {
+        if full_reload && !m.segments.is_empty() {
             match self.load_checkpoint(&m) {
                 Ok(v) => pre = v,
                 Err(e) => ckpt_note = Some(format!("checkpoint ignored, scanning segment footers: {e}")),
             }
         }
-        let start = have.max(pre.len());
+        let start = if full_reload { pre.len() } else { have };
         let new: Vec<&SegRef> = m.segments[start..].iter().collect();
         let mut footers: Vec<Result<(segment::Footer, u64)>> = pre.into_iter().map(Ok).collect();
         footers.extend(new.par_iter().map(|r| self.read_footer(&segment::segment_key(&r.id), &r.id).map(|f| (f, r.seq))).collect::<Vec<_>>());
-        let mut st = self.state.write().unwrap();
-        for f in footers {
-            let (f, seq) = f?;
-            st.apply_segment(f, seq)?;
+        let warnings: Vec<String> = skipped.into_iter().map(|s| format!("ignored invalid manifest {s}")).chain(ckpt_note).collect();
+        if full_reload {
+            let mut next = State::default();
+            for f in footers {
+                let (f, seq) = f?;
+                next.apply_segment(f, seq)?;
+            }
+            next.warnings = warnings;
+            next.manifest = m;
+            *self.state.write().unwrap() = next;
+        } else {
+            let mut st = self.state.write().unwrap();
+            for f in footers {
+                let (f, seq) = f?;
+                st.apply_segment(f, seq)?;
+            }
+            st.warnings = warnings;
+            st.manifest = m;
         }
-        st.warnings = skipped.into_iter().map(|s| format!("ignored invalid manifest {s}")).chain(ckpt_note).collect();
-        st.manifest = m;
         Ok(true)
     }
 
-    // ---------------------------------------------------------------- checkpoints and GC
+    // ---------------------------------------------------------------- checkpoints, pins, compaction and GC
 
     fn gc_boundary(&self) -> Result<Option<u64>> {
         Ok(self.backend.list("gc/")?.iter().filter_map(|k| k.strip_prefix("gc/boundary-")?.parse::<u64>().ok()).max())
@@ -441,6 +525,38 @@ impl Store {
 
     pub fn set_writer_lease(&mut self, lease: std::time::Duration) {
         self.lease = lease;
+    }
+
+    /// Pin the current manifest sequence so GC and compaction retain every segment and version
+    /// reachable at `seq` until `ttl` elapses (`None` = no expiry until `unpin`).
+    pub fn pin_snapshot(&self, label: &str, ttl: Option<std::time::Duration>) -> Result<PinInfo> {
+        let seq = self.seq();
+        let id = format!("{}-{:016x}", std::process::id(), rand::random::<u64>());
+        let expires_ms = ttl.map(|d| now_ms().saturating_add(d.as_millis() as u64)).unwrap_or(0);
+        let pin = PinInfo { id: id.clone(), seq, expires_ms, label: label.to_string() };
+        let bytes = serde_json::to_vec(&pin).unwrap();
+        self.backend.create_if_absent(&pin_key(&id), &bytes)?;
+        Ok(pin)
+    }
+
+    pub fn unpin(&self, id: &str) -> Result<()> {
+        self.backend.delete(&pin_key(id))
+    }
+
+    /// All currently active (unexpired) pins on the backend.
+    pub fn active_pins(&self) -> Result<Vec<PinInfo>> {
+        let now = now_ms();
+        let mut out = Vec::new();
+        for k in self.backend.list("pin/")? {
+            if let Ok(b) = self.backend.get(&k) {
+                if let Ok(p) = serde_json::from_slice::<PinInfo>(&b) {
+                    if p.expires_ms == 0 || p.expires_ms > now {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Write a catalog checkpoint for the current manifest: every segment footer in one object, so
@@ -507,20 +623,339 @@ impl Store {
         raw.into_par_iter().map(|(id, sseq, f)| segment::parse_footer(&f, Some(&id)).map(|ft| (ft, sseq))).collect()
     }
 
+    /// Retention-aware version compaction and safe segment consolidation.
+    ///
+    /// Retains every object version required by:
+    /// 1. Any named snapshot (`snapshots`) or active unexpired reader pin (`pin/`),
+    /// 2. `opts.keep_versions` (latest N versions per key),
+    /// 3. `opts.keep_since_ms` (versions newer than timestamp).
+    ///
+    /// Live chunks from sparse segments are copied verbatim (zero re-compression for Raw/Zstd and
+    /// fully-live ZstdGroup frames; partially-live ZstdGroup frames decode once and re-pack only
+    /// live members). Superseded segments are omitted from the new manifest and left for `gc()`
+    /// to delete after the grace period, so active readers are never disrupted.
+    pub fn compact(&self, opts: &CompactOptions) -> Result<CompactReport> {
+        use std::collections::HashSet;
+        self.refresh()?;
+        let pins = self.active_pins()?;
+        let (base_manifest, protected_seqs, retained_records, snapshots_list, live_chunks, versions_before, versions_after, chunks_before) = {
+            let st = self.state.read().unwrap();
+            let mut protected: Vec<u64> = st.snapshots.values().copied().collect();
+            for p in &pins {
+                protected.push(p.seq);
+            }
+            protected.sort_unstable();
+            protected.dedup();
+
+            let mut v_before = 0u64;
+            let mut v_after = 0u64;
+            let mut live_chunks: HashSet<Hash32> = HashSet::new();
+            let mut recs: Vec<Record> = Vec::new();
+
+            for m_ns in st.objects.values() {
+                for versions in m_ns.values() {
+                    v_before += versions.len() as u64;
+                    let mut keep_idx = vec![false; versions.len()];
+                    // 1. Protect every version visible at any named snapshot or active pin.
+                    for &s in &protected {
+                        if let Some(pos) = versions.iter().rposition(|o| o.seq <= s) {
+                            keep_idx[pos] = true;
+                        }
+                    }
+                    // 2. Apply keep_versions (latest N versions) and keep_since_ms.
+                    let n_keep = opts.keep_versions.unwrap_or(versions.len());
+                    let start = versions.len().saturating_sub(n_keep);
+                    for i in start..versions.len() {
+                        keep_idx[i] = true;
+                    }
+                    if let Some(since) = opts.keep_since_ms {
+                        for (i, o) in versions.iter().enumerate() {
+                            if o.ts_ms >= since {
+                                keep_idx[i] = true;
+                            }
+                        }
+                    }
+                    // 3. Optionally prune trailing tombstone if no snapshot/pin needs it.
+                    if opts.prune_deleted && versions.last().is_some_and(|o| o.deleted) {
+                        let last = versions.len() - 1;
+                        let pinned_last = protected.iter().any(|&s| versions.iter().rposition(|o| o.seq <= s) == Some(last));
+                        if !pinned_last {
+                            keep_idx[last] = false;
+                        }
+                    }
+                    for (i, o) in versions.iter().enumerate() {
+                        if !keep_idx[i] {
+                            continue;
+                        }
+                        v_after += 1;
+                        if o.deleted {
+                            recs.push(Record::Delete {
+                                ns: o.ns.clone(),
+                                key: o.key.clone(),
+                                version: o.version,
+                                ts_ms: o.ts_ms,
+                                orig_seq: Some(o.seq),
+                            });
+                        } else {
+                            for c in o.chunks.iter() {
+                                live_chunks.insert(c.id);
+                            }
+                            recs.push(Record::Put(PutRecord {
+                                ns: o.ns.clone(),
+                                key: o.key.clone(),
+                                version: o.version,
+                                ts_ms: o.ts_ms,
+                                size: o.size,
+                                root: o.root,
+                                chunks: o.chunks.clone(),
+                                meta: o.meta.clone(),
+                                orig_seq: Some(o.seq),
+                            }));
+                        }
+                    }
+                }
+            }
+            let snaps: Vec<(String, u64)> = st.snapshots.iter().map(|(a, b)| (a.clone(), *b)).collect();
+            (st.manifest.clone(), protected, recs, snaps, live_chunks, v_before, v_after, st.chunks.len() as u64)
+        };
+        let _ = protected_seqs;
+        let mut all_recs = retained_records;
+        for (name, s) in snapshots_list {
+            all_recs.push(Record::Snapshot { name, seq: s, ts_ms: now_ms() });
+        }
+
+        // Inspect existing segments in parallel to decide which dense data-only segments can be kept verbatim.
+        let footers: Vec<segment::Footer> = base_manifest
+            .segments
+            .par_iter()
+            .map(|r| self.read_footer(&segment::segment_key(&r.id), &r.id))
+            .collect::<Result<Vec<_>>>()?;
+
+        let bytes_before: u64 = base_manifest.segments.iter().map(|s| s.bytes).sum();
+        let mut kept_segs: Vec<SegRef> = Vec::new();
+        let mut rewrite_idxs: Vec<usize> = Vec::new();
+        let mut covered: HashSet<Hash32> = HashSet::new();
+
+        for (idx, (sref, ft)) in base_manifest.segments.iter().zip(&footers).enumerate() {
+            let mut total_b = 0u64;
+            let mut live_b = 0u64;
+            for e in &ft.entries {
+                total_b += e.ulen as u64;
+                if live_chunks.contains(&e.id) && !covered.contains(&e.id) {
+                    live_b += e.ulen as u64;
+                }
+            }
+            let dead_frac = if total_b == 0 { 1.0 } else { 1.0 - (live_b as f64 / total_b as f64) };
+            // Keep untouched only if it carries no catalog records (so pruned records never resurface)
+            // and its sparsity is below min_sparsity.
+            if ft.records.is_empty() && dead_frac < opts.min_sparsity && live_b > 0 {
+                kept_segs.push(sref.clone());
+                for e in &ft.entries {
+                    if live_chunks.contains(&e.id) {
+                        covered.insert(e.id);
+                    }
+                }
+            } else {
+                rewrite_idxs.push(idx);
+            }
+        }
+
+        let mut rep = CompactReport {
+            manifest_seq: base_manifest.seq,
+            segments_before: base_manifest.segments.len() as u64,
+            segments_kept: kept_segs.len() as u64,
+            segments_rewritten: rewrite_idxs.len() as u64,
+            versions_before,
+            versions_after,
+            versions_pruned: versions_before.saturating_sub(versions_after),
+            chunks_before,
+            chunks_after: live_chunks.len() as u64,
+            chunks_reclaimed: chunks_before.saturating_sub(live_chunks.len() as u64),
+            bytes_before,
+            bytes_after: bytes_before,
+            dry_run: opts.dry_run,
+            ..Default::default()
+        };
+
+        if opts.dry_run {
+            rep.segments_after = kept_segs.len() as u64 + if rewrite_idxs.is_empty() { 0 } else { 1 };
+            return Ok(rep);
+        }
+
+        let first_upload: Option<std::time::Instant>;
+        let mut first_up: Option<std::time::Instant> = None;
+        let mut new_segs: Vec<SegRef> = kept_segs;
+        let new_seq = base_manifest.seq + 1;
+
+        let mut cur_writer: Option<(SegmentWriter, PathBuf)> = None;
+        fn open_writer<'a>(w: &'a mut Option<(SegmentWriter, PathBuf)>, staging: &Path, wid: &str) -> Result<&'a mut SegmentWriter> {
+            if w.is_none() {
+                let p = staging.join(format!("cmp-{wid}-{}.nseg.tmp", rand::random::<u64>()));
+                *w = Some((SegmentWriter::create(&p)?, p));
+            }
+            Ok(&mut w.as_mut().unwrap().0)
+        }
+        let staging = self.backend.staging_dir();
+        let wid = &self.writer_id;
+        let seal_cur = |w: &mut Option<(SegmentWriter, PathBuf)>, records: &[u8], out_segs: &mut Vec<SegRef>, first_up: &mut Option<std::time::Instant>| -> Result<()> {
+            if w.is_none() {
+                let p = self.backend.staging_dir().join(format!("cmp-{}-{}.nseg.tmp", self.writer_id, rand::random::<u64>()));
+                *w = Some((SegmentWriter::create(&p)?, p));
+            }
+            let (sw, _) = w.take().unwrap();
+            let n = sw.len() as u64;
+            let (path, id, len) = sw.finish(records)?;
+            if let Err(e) = self.backend.put_file(&segment::segment_key(&id), &path) {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+            first_up.get_or_insert_with(std::time::Instant::now);
+            out_segs.push(SegRef { id, bytes: len, chunks: n, seq: new_seq });
+            Ok(())
+        };
+
+        // Copy live chunks from rewritten segments into new compacted segments.
+        for idx in rewrite_idxs {
+            let sref = &base_manifest.segments[idx];
+            let skey = segment::segment_key(&sref.id);
+            let ft = &footers[idx];
+            let mut i = 0usize;
+            while i < ft.entries.len() {
+                let e = ft.entries[i];
+                if e.codec == Codec::ZstdGroup {
+                    let mut j = i + 1;
+                    while j < ft.entries.len() && ft.entries[j].codec == Codec::ZstdGroup && ft.entries[j].off == e.off && ft.entries[j].clen == e.clen {
+                        j += 1;
+                    }
+                    let group = &ft.entries[i..j];
+                    let live_members: Vec<&segment::Entry> = group.iter().filter(|m| live_chunks.contains(&m.id) && !covered.contains(&m.id)).collect();
+                    if !live_members.is_empty() {
+                        let mut raw = vec![0u8; e.clen as usize];
+                        self.backend.read_at(&skey, e.off, &mut raw)?;
+                        if live_members.len() == group.len() {
+                            // All members live: copy compressed group frame verbatim (zero re-compression).
+                            let members: Vec<(Hash32, u32)> = group.iter().map(|m| (m.id, m.ulen)).collect();
+                            let w = open_writer(&mut cur_writer, &staging, wid)?;
+                            w.append_group(&members, &raw)?;
+                            for m in group {
+                                covered.insert(m.id);
+                            }
+                        } else {
+                            // Partially live group: decode once, re-pack only live members.
+                            let mut frame = vec![0u8; e.flen as usize];
+                            codec::decompress_into(Codec::ZstdGroup, &raw, &mut frame)?;
+                            if live_members.len() > 1 {
+                                let mut cat = Vec::with_capacity(live_members.iter().map(|m| m.ulen as usize).sum());
+                                let mut members = Vec::with_capacity(live_members.len());
+                                for m in &live_members {
+                                    cat.extend_from_slice(&frame[m.inner as usize..(m.inner + m.ulen) as usize]);
+                                    members.push((m.id, m.ulen));
+                                }
+                                let mut out = Vec::new();
+                                if codec::compress_group(&cat, self.cfg.zstd_level, &mut out) {
+                                    let w = open_writer(&mut cur_writer, &staging, wid)?;
+                                    w.append_group(&members, &out)?;
+                                } else {
+                                    let w = open_writer(&mut cur_writer, &staging, wid)?;
+                                    for m in &live_members {
+                                        let sl = &frame[m.inner as usize..(m.inner + m.ulen) as usize];
+                                        let mut o = Vec::new();
+                                        let c = codec::compress(sl, self.cfg.zstd_level, self.cfg.entropy_probe, &mut o);
+                                        let payload = if c == Codec::Raw { sl } else { &o };
+                                        w.append(m.id, c, payload, m.ulen)?;
+                                    }
+                                }
+                            } else {
+                                let m = live_members[0];
+                                let sl = &frame[m.inner as usize..(m.inner + m.ulen) as usize];
+                                let mut o = Vec::new();
+                                let c = codec::compress(sl, self.cfg.zstd_level, self.cfg.entropy_probe, &mut o);
+                                let payload = if c == Codec::Raw { sl } else { &o };
+                                let w = open_writer(&mut cur_writer, &staging, wid)?;
+                                w.append(m.id, c, payload, m.ulen)?;
+                            }
+                            for m in live_members {
+                                covered.insert(m.id);
+                            }
+                        }
+                        if cur_writer.as_ref().is_some_and(|(w, _)| w.frame_bytes() >= self.cfg.segment_target) {
+                            seal_cur(&mut cur_writer, &[], &mut new_segs, &mut first_up)?;
+                        }
+                    }
+                    i = j;
+                } else {
+                    if live_chunks.contains(&e.id) && !covered.contains(&e.id) {
+                        let mut raw = vec![0u8; e.clen as usize];
+                        self.backend.read_at(&skey, e.off, &mut raw)?;
+                        let w = open_writer(&mut cur_writer, &staging, wid)?;
+                        w.append(e.id, e.codec, &raw, e.ulen)?;
+                        covered.insert(e.id);
+                        if w.frame_bytes() >= self.cfg.segment_target {
+                            seal_cur(&mut cur_writer, &[], &mut new_segs, &mut first_up)?;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+
+        // Seal final segment carrying all retained catalog records (with orig_seq preserved).
+        let encoded_recs = record::encode(&all_recs);
+        seal_cur(&mut cur_writer, &encoded_recs, &mut new_segs, &mut first_up)?;
+        first_upload = first_up;
+
+        if first_upload.map(|t| t.elapsed() > self.lease).unwrap_or(false) {
+            return Err(Error::Conflict("writer lease expired during compaction; retry".into()));
+        }
+
+        let m = Manifest {
+            format: manifest::FORMAT,
+            seq: new_seq,
+            ts_ms: now_ms(),
+            writer: self.writer_id.clone(),
+            segments: new_segs,
+        };
+        if !self.backend.create_if_absent(&manifest::manifest_key(new_seq), &manifest::encode(&m))? {
+            return Err(Error::Conflict(format!("manifest {new_seq} already exists: concurrent commit during compaction")));
+        }
+        if let Some(b) = self.gc_boundary()? {
+            if new_seq <= b {
+                return Err(Error::Conflict(format!("manifest {new_seq} is at or behind GC boundary {b}: stale compactor")));
+            }
+        }
+
+        rep.manifest_seq = new_seq;
+        rep.segments_after = m.segments.len() as u64;
+        rep.bytes_after = m.segments.iter().map(|s| s.bytes).sum();
+        self.refresh()?;
+        Ok(rep)
+    }
+
     /// Reclaim storage that no retained state can reference.
     ///
-    /// Reachability: every committed segment is listed by the newest manifest (manifests are
-    /// cumulative), so every snapshot and every retained version is reachable from it. Only
-    /// *orphans* — segments absent from the newest manifest — are candidates, and an orphan is
-    /// deleted only if (a) its age is known and exceeds `grace`, and (b) a fresh manifest read
-    /// immediately before the delete still does not list it. Writers refuse to commit more than
-    /// `lease` after their first upload, and `grace` must exceed `lease` plus clock skew, so an
-    /// orphan older than `grace` can never become referenced. Deleting is idempotent, so an
-    /// interrupted run is simply resumed by the next one.
+    /// Reachability: every segment listed by the newest manifest OR by any manifest referenced by
+    /// an active unexpired reader pin (`pin/`) is considered live. Unreferenced segments are
+    /// deleted only if (a) their age is known and exceeds `grace`, and (b) a fresh manifest +
+    /// active-pin check immediately before deletion confirms they are still unreferenced.
     pub fn gc(&self, o: &GcOptions) -> Result<GcReport> {
         let mut rep = GcReport::default();
-        let (m, _) = manifest::load_latest(&*self.backend)?;
-        let mut live: std::collections::HashSet<String> = m.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
+        let collect_live = || -> Result<(Manifest, std::collections::HashSet<String>, std::collections::HashSet<u64>)> {
+            let (m, _) = manifest::load_latest(&*self.backend)?;
+            let mut live: std::collections::HashSet<String> = m.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
+            let mut pinned_seqs = std::collections::HashSet::new();
+            for p in self.active_pins()? {
+                pinned_seqs.insert(p.seq);
+                if let Ok(mb) = self.backend.get(&manifest::manifest_key(p.seq)) {
+                    if let Ok(pm) = manifest::decode(&mb) {
+                        for r in pm.segments {
+                            live.insert(segment::segment_key(&r.id));
+                        }
+                    }
+                }
+            }
+            Ok((m, live, pinned_seqs))
+        };
+        let (m, mut live, mut pinned_seqs) = collect_live()?;
         let now = now_ms();
         for k in self.backend.list("seg/")? {
             if live.contains(&k) {
@@ -536,9 +971,10 @@ impl Store {
                 rep.young_orphans_kept += 1;
                 continue;
             }
-            // re-validate against the newest manifest right before deleting
-            let (m2, _) = manifest::load_latest(&*self.backend)?;
-            live = m2.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
+            // re-validate against newest manifest + active pins right before deleting
+            let (_, live2, p2) = collect_live()?;
+            live = live2;
+            pinned_seqs = p2;
             if live.contains(&k) {
                 continue;
             }
@@ -552,11 +988,24 @@ impl Store {
             rep.orphan_segments_deleted += 1;
             rep.orphan_bytes += bytes;
         }
-        // Old manifests and checkpoints are derived/superseded: keep the newest few.
+        // Clean up expired pin files.
+        for k in self.backend.list("pin/")? {
+            if let Ok(b) = self.backend.get(&k) {
+                if let Ok(p) = serde_json::from_slice::<PinInfo>(&b) {
+                    if p.expires_ms != 0 && p.expires_ms <= now {
+                        if !o.dry_run {
+                            let _ = self.backend.delete(&k);
+                        }
+                        rep.expired_pins_deleted += 1;
+                    }
+                }
+            }
+        }
+        // Old manifests and checkpoints are derived/superseded: keep the newest few and any pinned manifests.
         let mut seqs: Vec<u64> = self.backend.list("manifest/")?.iter().filter_map(|k| manifest::parse_seq(k)).collect();
         seqs.sort();
         let cutoff = m.seq.saturating_sub(o.keep_manifests.max(2) as u64 - 1);
-        let doomed: Vec<u64> = seqs.into_iter().filter(|&s| s < cutoff).collect();
+        let doomed: Vec<u64> = seqs.into_iter().filter(|&s| s < cutoff && !pinned_seqs.contains(&s)).collect();
         if let (Some(&hi), false) = (doomed.last(), o.dry_run) {
             // Fence first: stale writers that later re-create a deleted sequence number are rejected.
             self.backend.create_if_absent(&format!("gc/boundary-{hi:020}"), b"boundary")?;
@@ -1112,7 +1561,7 @@ impl<'a> Txn<'a> {
             }
         }
         st.version = self.version_for(ns, key);
-        self.records.push(Record::Put(PutRecord { ns: ns.into(), key: key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta }));
+        self.records.push(Record::Put(PutRecord { ns: ns.into(), key: key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta, orig_seq: None }));
         Ok(st)
     }
 
@@ -1276,7 +1725,7 @@ impl<'a> Txn<'a> {
                 }
             }
             st.version = self.version_for(ns, it.key);
-            self.records.push(Record::Put(PutRecord { ns: ns.into(), key: it.key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta: it.meta.clone() }));
+            self.records.push(Record::Put(PutRecord { ns: ns.into(), key: it.key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta: it.meta.clone(), orig_seq: None }));
             out.push(st);
         }
         Ok(out)
@@ -1321,7 +1770,7 @@ impl<'a> Txn<'a> {
         keys::validate_ns(ns)?;
         keys::validate_key(key)?;
         let v = self.version_for(ns, key);
-        self.records.push(Record::Delete { ns: ns.into(), key: key.into(), version: v, ts_ms: now_ms() });
+        self.records.push(Record::Delete { ns: ns.into(), key: key.into(), version: v, ts_ms: now_ms(), orig_seq: None });
         Ok(v)
     }
 

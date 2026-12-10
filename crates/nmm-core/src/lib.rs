@@ -24,6 +24,7 @@ pub mod s3;
 pub mod segment;
 pub mod store;
 
+pub use backend::PowerLossBackend;
 pub use error::{Error, Result};
 pub use hash::Hash32;
-pub use store::{BatchItem, GcOptions, GcReport, NsPolicy, ObjectInfo, Store, StoreConfig};
+pub use store::{BatchItem, CompactOptions, CompactReport, GcOptions, GcReport, NsPolicy, ObjectInfo, PinInfo, Store, StoreConfig};

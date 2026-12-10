@@ -517,3 +517,87 @@ fn stale_writer_cannot_recreate_a_garbage_collected_manifest() {
     assert_eq!(s.seq(), 20);
     assert!(s.verify(true).unwrap().errors.is_empty());
 }
+
+// ---------------------------------------------------------------- Phase 1.1: compaction and reader pins
+
+#[test]
+fn compaction_reclaims_old_versions_while_preserving_snapshots_and_pins() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = small_cfg();
+    cfg.features.push("group-frames".into());
+    cfg.policies.insert("g".into(), nmm_core::NsPolicy { group_bytes: Some(64 << 10), ..Default::default() });
+    Store::init_local(d.path(), cfg).unwrap();
+    let w = Store::open_local_writer(d.path()).unwrap();
+
+    // Write 5 versions of "doc", snapshot after v2, delete "ephemeral", write grouped frames.
+    let v1 = data(1, 50_000);
+    let v2 = data(2, 50_000);
+    let v3 = data(3, 50_000);
+    let v4 = data(4, 50_000);
+    let v5 = data(5, 50_000);
+    let g1 = data(20, 25_000);
+    let g2 = data(21, 25_000);
+    let g2_new = data(22, 25_000);
+
+    for (i, buf) in [&v1, &v2, &v3, &v4, &v5].iter().enumerate() {
+        let mut t = w.begin().unwrap();
+        t.put_bytes("ns", "doc", buf, vec![]).unwrap();
+        if i == 0 {
+            t.put_bytes("ns", "ephemeral", &data(99, 30_000), vec![]).unwrap();
+            t.put_batch("g", &[
+                nmm_core::BatchItem { key: "dir/a", data: &g1, meta: vec![] },
+                nmm_core::BatchItem { key: "dir/b", data: &g2, meta: vec![] },
+            ]).unwrap();
+        }
+        if i == 2 {
+            t.snapshot("after-v2").unwrap(); // snapshot captures seq before this commit (= v2)
+            t.delete("ns", "ephemeral").unwrap();
+            t.put_batch("g", &[nmm_core::BatchItem { key: "dir/b", data: &g2_new, meta: vec![] }]).unwrap();
+        }
+        t.commit().unwrap();
+    }
+
+    // Open an active reader and pin its current manifest seq before compaction.
+    let reader = Store::open_local(d.path()).unwrap();
+    let pin = reader.pin_snapshot("active-reader", Some(Duration::from_secs(60))).unwrap();
+
+    // Dry-run compaction must not modify manifest seq or bytes.
+    let seq_before = w.seq();
+    let dry = w.compact(&nmm_core::CompactOptions { keep_versions: Some(1), prune_deleted: true, min_sparsity: 0.0, dry_run: true, ..Default::default() }).unwrap();
+    assert!(dry.versions_pruned > 0);
+    assert_eq!(w.seq(), seq_before);
+
+    // Real compaction: keep latest 1 version + anything reachable from snapshots/pins.
+    let rep = w.compact(&nmm_core::CompactOptions { keep_versions: Some(1), prune_deleted: true, min_sparsity: 0.0, dry_run: false, ..Default::default() }).unwrap();
+    assert!(rep.versions_pruned >= 2, "expected old unpinned versions pruned: {rep:?}");
+    assert!(rep.chunks_reclaimed > 0, "expected dead chunks reclaimed: {rep:?}");
+    assert_eq!(rep.manifest_seq, seq_before + 1);
+
+    // GC while reader pin is active MUST NOT delete segments referenced by the pinned manifest!
+    let gc1 = w.gc(&nmm_core::GcOptions { grace: Duration::ZERO, keep_manifests: 2, ..Default::default() }).unwrap();
+    let _ = gc1;
+    // Active reader still reads old v3 cleanly without refreshing because its pinned segments are intact!
+    assert_eq!(reader.get_bytes("ns", "doc", Selector::Version(3)).unwrap(), v3);
+    // And reader can refresh across compaction cleanly!
+    assert!(reader.refresh().unwrap());
+    assert_eq!(reader.get_bytes("ns", "doc", Selector::Latest).unwrap(), v5);
+
+    // Unpin, then GC reclaims superseded segments cleanly.
+    reader.unpin(&pin.id).unwrap();
+    let gc2 = w.gc(&nmm_core::GcOptions { grace: Duration::ZERO, keep_manifests: 2, ..Default::default() }).unwrap();
+    assert!(gc2.orphan_segments_deleted > 0, "expected superseded segments reclaimed after unpin: {gc2:?}");
+
+    // Fresh open verifies 0 errors, latest versions intact, AND named snapshot "after-v2" still resolves to v2!
+    let fresh = Store::open_local(d.path()).unwrap();
+    let vr = fresh.verify(true).unwrap();
+    assert!(vr.errors.is_empty() && vr.orphans.is_empty(), "{vr:?}");
+    assert_eq!(fresh.get_bytes("ns", "doc", Selector::Latest).unwrap(), v5);
+    assert_eq!(fresh.get_bytes("g", "dir/a", Selector::Latest).unwrap(), g1);
+    assert_eq!(fresh.get_bytes("g", "dir/b", Selector::Latest).unwrap(), g2_new);
+    let snap_seq = fresh.snapshot_seq("after-v2").unwrap();
+    assert_eq!(fresh.get_bytes("ns", "doc", Selector::AsOfSeq(snap_seq)).unwrap(), v2);
+    // Unpinned intermediate versions (v1, v3, v4) were pruned.
+    assert!(fresh.head("ns", "doc", Selector::Version(1)).is_err());
+    assert!(fresh.head("ns", "doc", Selector::Version(4)).is_err());
+}
+

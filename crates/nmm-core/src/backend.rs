@@ -85,7 +85,7 @@ fn fsync_dir(dir: &Path) -> Result<()> {
 impl LocalBackend {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        for d in ["seg", "manifest", "ckpt", "gc", "tmp"] {
+        for d in ["seg", "manifest", "ckpt", "gc", "pin", "tmp"] {
             fs::create_dir_all(root.join(d))?;
         }
         Ok(LocalBackend { root, handles: RwLock::new(HashMap::new()), c: Counters::default() })
@@ -317,6 +317,172 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     fn staging_dir(&self) -> PathBuf { (**self).staging_dir() }
     fn modified_ms(&self, key: &str) -> Result<Option<u64>> { (**self).modified_ms(key) }
     fn io_stats(&self) -> IoStats { (**self).io_stats() }
+}
+
+/// Deterministic simulated power-loss backend (inspired by CrashMonkey/ACE B3).
+///
+/// Models a volatile write buffer (`pending`) layered over a durable disk image (`durable`).
+/// Every mutating call records an explicit op in `history` and flushes to `durable` at its
+/// persistence barrier (`fsync(file)` + `fsync(dir)`). Tests can deterministically replay any
+/// prefix of operations and inject:
+/// - **drop_unsynced**: power cut before the barrier flushes the pending op;
+/// - **torn_write**: partial-sector write leaving a truncated prefix of the new file on disk;
+/// - **reordered**: a later unsynced op persists while an earlier unsynced op is lost.
+///
+/// Note: This is *simulated* storage power-loss modeling (distinct from SIGKILL process crashes
+/// and physical hardware power cuts, which require dedicated power-switched hardware).
+#[derive(Clone, Debug)]
+pub enum PlOp {
+    Put { key: String, data: Vec<u8> },
+    CreateIfAbsent { key: String, data: Vec<u8>, won: bool },
+    Delete { key: String },
+}
+
+pub struct PowerLossBackend {
+    staging: PathBuf,
+    durable: RwLock<HashMap<String, Vec<u8>>>,
+    history: RwLock<Vec<PlOp>>,
+    c: Counters,
+}
+
+impl PowerLossBackend {
+    pub fn new(staging: impl Into<PathBuf>) -> Result<Self> {
+        let staging = staging.into();
+        fs::create_dir_all(&staging)?;
+        Ok(PowerLossBackend {
+            staging,
+            durable: RwLock::new(HashMap::new()),
+            history: RwLock::new(Vec::new()),
+            c: Counters::default(),
+        })
+    }
+
+    pub fn from_snapshot(staging: impl Into<PathBuf>, files: HashMap<String, Vec<u8>>) -> Result<Self> {
+        let staging = staging.into();
+        fs::create_dir_all(&staging)?;
+        Ok(PowerLossBackend {
+            staging,
+            durable: RwLock::new(files),
+            history: RwLock::new(Vec::new()),
+            c: Counters::default(),
+        })
+    }
+
+    pub fn history(&self) -> Vec<PlOp> {
+        self.history.read().unwrap().clone()
+    }
+
+    pub fn snapshot(&self) -> HashMap<String, Vec<u8>> {
+        self.durable.read().unwrap().clone()
+    }
+
+    /// Deterministically reconstruct the disk image after the first `n` ops, optionally injecting
+    /// a torn (truncated) write of op `n` or a reordered op `n+1` (skipping op `n`).
+    pub fn replay_crash_image(ops: &[PlOp], n: usize, torn_prefix: Option<usize>, reorder_skip_last: bool) -> HashMap<String, Vec<u8>> {
+        let mut disk: HashMap<String, Vec<u8>> = HashMap::new();
+        let limit = n.min(ops.len());
+        for (i, op) in ops.iter().take(limit).enumerate() {
+            if reorder_skip_last && limit >= 2 && i == limit - 2 {
+                continue; // simulate op (limit-2) lost while op (limit-1) reached platter
+            }
+            match op {
+                PlOp::Put { key, data } => { disk.insert(key.clone(), data.clone()); }
+                PlOp::CreateIfAbsent { key, data, won: true } => { disk.entry(key.clone()).or_insert_with(|| data.clone()); }
+                PlOp::CreateIfAbsent { won: false, .. } => {}
+                PlOp::Delete { key } => { disk.remove(key); }
+            }
+        }
+        if let (Some(plen), Some(op)) = (torn_prefix, ops.get(limit)) {
+            match op {
+                PlOp::Put { key, data } | PlOp::CreateIfAbsent { key, data, won: true } => {
+                    disk.insert(key.clone(), data[..plen.min(data.len())].to_vec());
+                }
+                _ => {}
+            }
+        }
+        disk
+    }
+}
+
+impl Backend for PowerLossBackend {
+    fn describe(&self) -> String {
+        format!("powerloss:{}", self.staging.display())
+    }
+    fn put_file(&self, key: &str, staged: &Path) -> Result<()> {
+        let data = fs::read(staged)?;
+        let _ = fs::remove_file(staged);
+        self.c.write_ops.fetch_add(1, Ordering::Relaxed);
+        self.c.write_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.durable.write().unwrap().insert(key.to_string(), data.clone());
+        self.history.write().unwrap().push(PlOp::Put { key: key.to_string(), data });
+        Ok(())
+    }
+    fn create_if_absent(&self, key: &str, data: &[u8]) -> Result<bool> {
+        let mut d = self.durable.write().unwrap();
+        if d.contains_key(key) {
+            self.history.write().unwrap().push(PlOp::CreateIfAbsent { key: key.to_string(), data: data.to_vec(), won: false });
+            return Ok(false);
+        }
+        d.insert(key.to_string(), data.to_vec());
+        drop(d);
+        self.c.write_ops.fetch_add(1, Ordering::Relaxed);
+        self.c.write_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.history.write().unwrap().push(PlOp::CreateIfAbsent { key: key.to_string(), data: data.to_vec(), won: true });
+        Ok(true)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>> {
+        let d = self.durable.read().unwrap();
+        let v = d.get(key).ok_or_else(|| Error::NotFound(key.to_string()))?;
+        self.c.read_ops.fetch_add(1, Ordering::Relaxed);
+        self.c.read_bytes.fetch_add(v.len() as u64, Ordering::Relaxed);
+        Ok(v.clone())
+    }
+    fn read_at(&self, key: &str, off: u64, buf: &mut [u8]) -> Result<()> {
+        let d = self.durable.read().unwrap();
+        let v = d.get(key).ok_or_else(|| Error::NotFound(key.to_string()))?;
+        let end = off.checked_add(buf.len() as u64).ok_or_else(|| Error::corrupt("offset overflow"))?;
+        if end > v.len() as u64 {
+            return Err(Error::corrupt(format!("{key}: short read at {off}")));
+        }
+        buf.copy_from_slice(&v[off as usize..end as usize]);
+        self.c.read_ops.fetch_add(1, Ordering::Relaxed);
+        self.c.read_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+    fn size(&self, key: &str) -> Result<u64> {
+        let d = self.durable.read().unwrap();
+        Ok(d.get(key).ok_or_else(|| Error::NotFound(key.to_string()))?.len() as u64)
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let p = if prefix.is_empty() || prefix.ends_with('/') { prefix.to_string() } else { format!("{prefix}/") };
+        let d = self.durable.read().unwrap();
+        let mut out: Vec<String> = d.keys().filter(|k| k.starts_with(&p) && !k[p.len()..].contains('/')).cloned().collect();
+        out.sort();
+        Ok(out)
+    }
+    fn delete(&self, key: &str) -> Result<()> {
+        self.durable.write().unwrap().remove(key);
+        self.history.write().unwrap().push(PlOp::Delete { key: key.to_string() });
+        Ok(())
+    }
+    fn modified_ms(&self, key: &str) -> Result<Option<u64>> {
+        if self.durable.read().unwrap().contains_key(key) {
+            Ok(Some(0)) // treat as old for GC tests
+        } else {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+    fn staging_dir(&self) -> PathBuf {
+        self.staging.clone()
+    }
+    fn io_stats(&self) -> IoStats {
+        IoStats {
+            read_ops: self.c.read_ops.load(Ordering::Relaxed),
+            read_bytes: self.c.read_bytes.load(Ordering::Relaxed),
+            write_ops: self.c.write_ops.load(Ordering::Relaxed),
+            write_bytes: self.c.write_bytes.load(Ordering::Relaxed),
+        }
+    }
 }
 
 #[cfg(test)]

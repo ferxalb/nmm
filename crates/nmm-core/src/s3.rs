@@ -230,7 +230,8 @@ impl S3Backend {
         Error::Io(std::io::Error::other(format!("s3 {what}: http {} {}", r.status, String::from_utf8_lossy(&r.body).chars().take(300).collect::<String>())))
     }
 
-    fn multipart(&self, key: &str, data: &[u8]) -> Result<()> {
+    fn multipart_file(&self, key: &str, staged: &Path, total_len: u64) -> Result<()> {
+        use std::io::Read;
         let path = self.obj_path(key);
         let (r, _) = self.call("POST", &path, &[("uploads", String::new())], &[], &[])?;
         if r.status != 200 {
@@ -239,13 +240,28 @@ impl S3Backend {
         let xml = String::from_utf8_lossy(&r.body).to_string();
         let upload_id = between(&xml, "<UploadId>", "</UploadId>").ok_or_else(|| Error::corrupt("no UploadId"))?.to_string();
         let res: Result<Vec<String>> = (|| {
+            let mut f = std::fs::File::open(staged)?;
+            let mut buf = vec![0u8; self.cfg.part_size.max(1)];
             let mut etags = Vec::new();
-            for (i, part) in data.chunks(self.cfg.part_size).enumerate() {
-                let (r, _) = self.call("PUT", &path, &[("partNumber", (i + 1).to_string()), ("uploadId", upload_id.clone())], &[], part)?;
+            let mut part_no = 1usize;
+            loop {
+                let mut filled = 0usize;
+                while filled < buf.len() {
+                    let n = f.read(&mut buf[filled..])?;
+                    if n == 0 {
+                        break;
+                    }
+                    filled += n;
+                }
+                if filled == 0 {
+                    break;
+                }
+                let (r, _) = self.call("PUT", &path, &[("partNumber", part_no.to_string()), ("uploadId", upload_id.clone())], &[], &buf[..filled])?;
                 if r.status != 200 {
                     return Err(self.http_err("UploadPart", &r));
                 }
                 etags.push(r.etag.ok_or_else(|| Error::corrupt("UploadPart without ETag"))?);
+                part_no += 1;
             }
             Ok(etags)
         })();
@@ -256,9 +272,19 @@ impl S3Backend {
                     x.push_str(&format!("<Part><PartNumber>{}</PartNumber><ETag>\"{e}\"</ETag></Part>", i + 1));
                 }
                 x.push_str("</CompleteMultipartUpload>");
-                let (r, _) = self.call("POST", &path, &[("uploadId", upload_id.clone())], &[], x.as_bytes())?;
+                let (r, ambiguous) = self.call("POST", &path, &[("uploadId", upload_id.clone())], &[], x.as_bytes())?;
+                let body_s = String::from_utf8_lossy(&r.body);
+                // R2/S3 spec: if a prior attempt timed out (ambiguous) and actually committed, a retry of
+                // CompleteMultipartUpload returns 404 NoSuchUpload. Reconcile via HeadObject size check.
+                if r.status == 404 && ambiguous && body_s.contains("NoSuchUpload") {
+                    if let Ok(sz) = self.size(key) {
+                        if sz == total_len {
+                            return Ok(());
+                        }
+                    }
+                }
                 // S3 may return 200 with an <Error> body.
-                if r.status != 200 || String::from_utf8_lossy(&r.body).contains("<Error>") {
+                if r.status != 200 || body_s.contains("<Error>") {
                     let _ = self.call("DELETE", &path, &[("uploadId", upload_id)], &[], &[]);
                     return Err(self.http_err("CompleteMultipartUpload", &r));
                 }
@@ -306,21 +332,22 @@ impl Backend for S3Backend {
     }
 
     fn put_file(&self, key: &str, staged: &Path) -> Result<()> {
-        let data = std::fs::read(staged)?;
+        let len = std::fs::metadata(staged)?.len();
         let path = self.obj_path(key);
-        if data.len() > self.cfg.multipart_threshold {
-            self.multipart(key, &data)?;
+        if len > self.cfg.multipart_threshold as u64 {
+            self.multipart_file(key, staged, len)?;
         } else {
+            let data = std::fs::read(staged)?;
             let (r, _) = self.call("PUT", &path, &[], &[], &data)?;
             if r.status != 200 {
                 return Err(self.http_err("PutObject", &r));
             }
         }
-        self.account(false, data.len());
+        self.account(false, len as usize);
         // Durable remotely only once it reads back with the right size.
         let sz = self.size(key)?;
-        if sz != data.len() as u64 {
-            return Err(Error::corrupt(format!("{key}: uploaded {} bytes, remote reports {sz}", data.len())));
+        if sz != len {
+            return Err(Error::corrupt(format!("{key}: uploaded {len} bytes, remote reports {sz}")));
         }
         let _ = std::fs::remove_file(staged);
         Ok(())
@@ -328,18 +355,41 @@ impl Backend for S3Backend {
 
     fn create_if_absent(&self, key: &str, data: &[u8]) -> Result<bool> {
         let path = self.obj_path(key);
-        let (r, ambiguous) = self.call("PUT", &path, &[], &[("if-none-match", "*".into())], data)?;
+        let write_id = format!("{}-{:016x}", std::process::id(), rand::random::<u64>());
+        let headers = [("if-none-match", "*".into()), ("x-amz-meta-write-id", write_id)];
+        let (r, ambiguous) = self.call("PUT", &path, &[], &headers, data)?;
         let injected = self.drop_response_for_next.load(Ordering::Relaxed) > 0 && self.drop_response_for_next.fetch_sub(1, Ordering::Relaxed) > 0;
         match r.status {
             200 if !injected => {
                 self.account(false, data.len());
                 Ok(true)
             }
-            200 | 412 | 409 => {
-                // 412/409: exists. If any attempt was ambiguous (or the response was lost), the winner may be us.
-                if r.status == 200 || ambiguous || injected {
-                    let cur = self.get(key)?;
-                    return Ok(r.status == 200 || cur == data);
+            409 => {
+                let body_s = String::from_utf8_lossy(&r.body);
+                // Cloudflare R2 returns 409 ObjectLockedByBucketPolicy when a bucket lock rule blocks the write;
+                // that is NOT a precondition failure from a competing writer.
+                if body_s.contains("ObjectLockedByBucketPolicy") {
+                    return Err(self.http_err("PutObject If-None-Match (bucket lock)", &r));
+                }
+                // AWS S3 returns 409 ConditionalRequestConflict when two conditional writes race.
+                if ambiguous {
+                    match self.get(key) {
+                        Ok(cur) => return Ok(cur == data),
+                        Err(Error::NotFound(_)) => return Err(Error::Io(std::io::Error::other(format!("s3 {key}: ambiguous 409 and object absent on read-back")))),
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(false)
+            }
+            200 | 412 => {
+                // 412 PreconditionFailed: key exists. If any attempt was ambiguous (or lost response was injected),
+                // reconcile by reading back the object and comparing exact bytes (manifests embed unique writer_id).
+                if ambiguous || injected {
+                    match self.get(key) {
+                        Ok(cur) => return Ok(cur == data),
+                        Err(Error::NotFound(_)) => return Err(Error::Io(std::io::Error::other(format!("s3 {key}: ambiguous write and object absent on read-back")))),
+                        Err(e) => return Err(e),
+                    }
                 }
                 Ok(false)
             }
