@@ -1,0 +1,40 @@
+# systemd unit for a single-node NMM server (Phase 0).
+# Install: cp target/release/nmm /usr/local/bin/ && cp deploy/nmm.service /etc/systemd/system/
+#          useradd --system --home /var/lib/nmm nmm && install -d -o nmm -g nmm -m 0700 /var/lib/nmm
+#          sudo -u nmm nmm --store /var/lib/nmm/store init && systemctl enable --now nmm
+[Unit]
+Description=NMM agent-native storage and retrieval
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nmm
+Group=nmm
+Environment=NMM_STORE=/var/lib/nmm/store
+ExecStart=/usr/local/bin/nmm serve --listen 127.0.0.1:7700 --threads 16 --max-body 268435456
+# SIGTERM: stop accepting, finish in-flight requests, commit queued writes, exit 0.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/nmm
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

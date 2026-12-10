@@ -1,0 +1,18 @@
+[package]
+name = "nmm-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nmm-core = { path = "../nmm-core" }
+tantivy.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+memchr.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

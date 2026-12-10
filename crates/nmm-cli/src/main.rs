@@ -1,0 +1,474 @@
+//! `nmm` — single native executable for the NMM storage and retrieval engine.
+
+mod bench;
+mod serve;
+
+use clap::{Parser, Subcommand};
+use nmm_core::chunker::ChunkParams;
+use nmm_core::store::{Selector, Store, StoreConfig};
+use nmm_index::{Index, Query};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Parser)]
+#[command(name = "nmm", version, about = "Agent-native storage and retrieval engine")]
+struct Cli {
+    /// Store directory (or set NMM_STORE).
+    #[arg(long, global = true, env = "NMM_STORE", default_value = ".nmm")]
+    store: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a new store.
+    Init {
+        #[arg(long, default_value_t = 65536)]
+        chunk_avg: u32,
+        #[arg(long, default_value_t = 3)]
+        zstd_level: i32,
+        /// Disable the entropy probe that skips compression of high-entropy chunks.
+        #[arg(long)]
+        no_entropy_probe: bool,
+    },
+    /// Store files or directories (recursively) as new object versions, in one atomic commit.
+    Put {
+        ns: String,
+        /// Files/directories, or `-` for stdin (requires --key).
+        paths: Vec<PathBuf>,
+        /// Key for a single file or stdin.
+        #[arg(long)]
+        key: Option<String>,
+        /// Prefix prepended to keys derived from paths.
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// Skip updating the search index after commit.
+        #[arg(long)]
+        no_index: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read an object (full or byte range) to stdout or a file.
+    Get {
+        ns: String,
+        key: String,
+        #[command(flatten)]
+        sel: SelArgs,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Byte range `start-end` (end exclusive).
+        #[arg(long)]
+        range: Option<String>,
+    },
+    /// Delete an object (tombstone; history and snapshots keep older versions).
+    Rm { ns: String, keys: Vec<String> },
+    /// List objects (metadata/temporal listing).
+    Ls {
+        ns: Option<String>,
+        #[arg(long, default_value = "")]
+        prefix: String,
+        #[command(flatten)]
+        sel: SelArgs,
+        /// Show every version.
+        #[arg(long)]
+        versions: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a named O(1) snapshot of the current state.
+    Snapshot { name: String },
+    /// Search a namespace (BM25 lexical, or --exact literal), delivering fragments within a budget.
+    Search {
+        ns: String,
+        query: String,
+        #[arg(short, default_value_t = 10)]
+        k: usize,
+        /// Maximum bytes of text to deliver.
+        #[arg(long)]
+        budget_bytes: Option<usize>,
+        /// Maximum tokens to deliver (estimated as bytes/4).
+        #[arg(long)]
+        budget_tokens: Option<usize>,
+        #[arg(long)]
+        exact: bool,
+        /// Brute-force scan instead of the index (exact only; baseline).
+        #[arg(long)]
+        scan: bool,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[command(flatten)]
+        sel: SelArgs,
+        /// Only versions written at/after this unix-ms time.
+        #[arg(long)]
+        since_ms: Option<u64>,
+        #[arg(long)]
+        until_ms: Option<u64>,
+        /// References only, no text.
+        #[arg(long)]
+        refs_only: bool,
+        /// Do not catch the index up before searching (report staleness instead).
+        #[arg(long)]
+        no_refresh: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update (or rebuild) the derived search index.
+    Index {
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// Verify integrity: segment footers, every frame's content hash, object roots, orphans.
+    Verify {
+        /// Footers and object invariants only (skip decoding every frame).
+        #[arg(long)]
+        shallow: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Storage statistics (logical vs physical, dedup, compression, overhead).
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Benchmarks and dataset generation (see EXPERIMENTS.md).
+    Bench {
+        #[command(subcommand)]
+        cmd: bench::BenchCmd,
+    },
+    /// HTTP server (health, metrics, objects, search) with group commit and graceful shutdown.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:7700")]
+        listen: String,
+        #[arg(long, default_value_t = 8)]
+        threads: usize,
+        /// Max request body bytes.
+        #[arg(long, default_value_t = 1 << 30)]
+        max_body: u64,
+    },
+}
+
+#[derive(clap::Args, Clone, Default)]
+pub struct SelArgs {
+    #[arg(long)]
+    version: Option<u64>,
+    #[arg(long)]
+    snapshot: Option<String>,
+    #[arg(long)]
+    as_of_seq: Option<u64>,
+    /// Unix milliseconds.
+    #[arg(long)]
+    as_of_time: Option<u64>,
+}
+
+impl SelArgs {
+    fn resolve(&self, s: &Store) -> anyhow_lite::Result<Selector> {
+        Ok(if let Some(v) = self.version {
+            Selector::Version(v)
+        } else if let Some(n) = &self.snapshot {
+            Selector::AsOfSeq(s.snapshot_seq(n).ok_or_else(|| anyhow_lite::msg(format!("no snapshot {n:?}")))?)
+        } else if let Some(q) = self.as_of_seq {
+            Selector::AsOfSeq(q)
+        } else if let Some(t) = self.as_of_time {
+            Selector::AsOfTime(t)
+        } else {
+            Selector::Latest
+        })
+    }
+}
+
+/// Minimal error plumbing for the binary (no extra dependency).
+pub mod anyhow_lite {
+    pub type Error = Box<dyn std::error::Error + Send + Sync>;
+    pub type Result<T> = std::result::Result<T, Error>;
+    pub fn msg(s: String) -> Error {
+        s.into()
+    }
+}
+use anyhow_lite::Result;
+
+pub fn index_dir(store: &Path) -> PathBuf {
+    store.join("index")
+}
+
+fn main() {
+    // Behave like a normal Unix tool when stdout is closed early (`nmm ls | head`).
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    let cli = Cli::parse();
+    if let Err(e) = run(cli) {
+        eprintln!("nmm: error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn human(n: u64) -> String {
+    let u = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < u.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.2} {}", u[i]) }
+}
+
+fn collect_files(root: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let md = std::fs::symlink_metadata(root)?;
+    if md.file_type().is_symlink() {
+        return Ok(()); // never follow symlinks (no escaping the requested tree)
+    }
+    if md.is_file() {
+        out.push(root.to_owned());
+    } else if md.is_dir() {
+        let mut entries: Vec<_> = std::fs::read_dir(root)?.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            collect_files(&p, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn update_index(store_dir: &Path, s: &Store) -> Result<nmm_index::UpdateStats> {
+    let ix = Index::open_or_create(&index_dir(store_dir))?;
+    Ok(ix.update(s)?)
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let sd = cli.store.clone();
+    match cli.cmd {
+        Cmd::Init { chunk_avg, zstd_level, no_entropy_probe } => {
+            let cfg = StoreConfig {
+                chunk: ChunkParams { min: (chunk_avg / 4).max(64), avg: chunk_avg, max: chunk_avg * 4 },
+                zstd_level,
+                entropy_probe: !no_entropy_probe,
+                ..Default::default()
+            };
+            Store::init_local(&sd, cfg)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // The config holds the tenant key.
+                std::fs::set_permissions(sd.join(nmm_core::store::CONFIG_KEY), std::fs::Permissions::from_mode(0o600))?;
+            }
+            println!("initialized nmm store at {}", sd.display());
+        }
+        Cmd::Put { ns, paths, key, prefix, no_index, json } => {
+            let s = Store::open_local_writer(&sd)?;
+            let t0 = Instant::now();
+            let mut tx = s.begin()?;
+            let mut results = Vec::new();
+            let (mut logical, mut new_bytes, mut stored) = (0u64, 0u64, 0u64);
+            if paths.len() == 1 && paths[0].as_os_str() == "-" {
+                let k = key.ok_or_else(|| anyhow_lite::msg("stdin requires --key".into()))?;
+                let st = tx.put(&ns, &k, &mut std::io::stdin().lock(), vec![])?;
+                logical += st.size;
+                new_bytes += st.new_bytes;
+                stored += st.stored_bytes;
+                results.push((k, st));
+            } else {
+                for p in &paths {
+                    let mut files = Vec::new();
+                    collect_files(p, &mut files)?;
+                    let single = files.len() == 1 && p.is_file();
+                    for f in files {
+                        let k = if single && key.is_some() {
+                            key.clone().unwrap()
+                        } else {
+                            let rel = if single { Path::new(f.file_name().unwrap()).to_owned() } else { f.strip_prefix(p).unwrap().to_owned() };
+                            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                            format!("{prefix}{}", rel.join("/"))
+                        };
+                        let mut file = std::fs::File::open(&f)?;
+                        match tx.put(&ns, &k, &mut file, vec![]) {
+                            Ok(st) => {
+                                logical += st.size;
+                                new_bytes += st.new_bytes;
+                                stored += st.stored_bytes;
+                                results.push((k, st));
+                            }
+                            Err(nmm_core::Error::Invalid(m)) => eprintln!("skipping {}: {m}", f.display()),
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                }
+            }
+            let c = tx.commit()?;
+            let el = t0.elapsed().as_secs_f64();
+            let ix = if no_index { None } else { Some(update_index(&sd, &s)?) };
+            if json {
+                println!("{}", serde_json::json!({"commit": c, "objects": results.iter().map(|(k, st)| serde_json::json!({"key": k, "put": st})).collect::<Vec<_>>(),
+                    "logical_bytes": logical, "new_bytes": new_bytes, "stored_bytes": stored, "elapsed_s": el, "index": ix}));
+            } else {
+                println!("committed seq {} — {} objects, {} logical, {} new after dedup, {} stored ({:.1} MB/s)",
+                    c.seq, results.len(), human(logical), human(new_bytes), human(stored), logical as f64 / el / 1e6);
+                if let Some(ix) = ix {
+                    println!("index: {} versions, {} new fragments in {} ms", ix.versions_indexed, ix.fragments_new, ix.elapsed_ms);
+                }
+            }
+        }
+        Cmd::Get { ns, key, sel, out, range } => {
+            let s = Store::open_local(&sd)?;
+            let o = s.head(&ns, &key, sel.resolve(&s)?)?;
+            let mut w: Box<dyn Write> = match &out {
+                Some(p) => Box::new(BufWriter::new(std::fs::File::create(p)?)),
+                None => Box::new(BufWriter::new(std::io::stdout().lock())),
+            };
+            if let Some(r) = range {
+                let (a, b) = r.split_once('-').ok_or_else(|| anyhow_lite::msg("range must be start-end".into()))?;
+                let (a, b): (u64, u64) = (a.parse()?, b.parse()?);
+                w.write_all(&s.read_range(&o, a, b.saturating_sub(a))?)?;
+            } else {
+                s.read_to(&o, &mut w)?;
+            }
+            w.flush()?;
+        }
+        Cmd::Rm { ns, keys } => {
+            let s = Store::open_local_writer(&sd)?;
+            let mut tx = s.begin()?;
+            for k in &keys {
+                s.head(&ns, k, Selector::Latest)?;
+                tx.delete(&ns, k)?;
+            }
+            println!("committed seq {}", tx.commit()?.seq);
+        }
+        Cmd::Ls { ns, prefix, sel, versions, json } => {
+            let s = Store::open_local(&sd)?;
+            let nss = match ns { Some(n) => vec![n], None => s.namespaces() };
+            let sel = sel.resolve(&s)?;
+            let mut rows = Vec::new();
+            for ns in nss {
+                for o in s.list(&ns, &prefix, sel) {
+                    if versions {
+                        for v in s.versions(&ns, &o.key) {
+                            rows.push(v);
+                        }
+                    } else {
+                        rows.push(o);
+                    }
+                }
+            }
+            for o in rows {
+                if json {
+                    println!("{}", serde_json::json!({"ns": o.ns, "key": o.key, "version": o.version, "size": o.size, "ts_ms": o.ts_ms, "deleted": o.deleted, "root": o.root.to_hex(), "seq": o.seq}));
+                } else {
+                    println!("{}\t{}\tv{}\t{}\t{}{}", o.ns, o.key, o.version, o.size, o.root.short(), if o.deleted { "\t(deleted)" } else { "" });
+                }
+            }
+        }
+        Cmd::Snapshot { name } => {
+            let s = Store::open_local_writer(&sd)?;
+            let seq = s.seq();
+            let mut tx = s.begin()?;
+            tx.snapshot(&name)?;
+            tx.commit()?;
+            println!("snapshot {name:?} = seq {seq}");
+        }
+        Cmd::Search { ns, query, k, budget_bytes, budget_tokens, exact, scan, prefix, sel, since_ms, until_ms, refs_only, no_refresh, json } => {
+            let s = Store::open_local(&sd)?;
+            let sel = sel.resolve(&s)?;
+            if scan {
+                let t0 = Instant::now();
+                let r = nmm_index::scan_exact(&s, &ns, &query, k, sel)?;
+                let us = t0.elapsed().as_micros();
+                for (key, v, off) in &r {
+                    println!("nmm://{ns}/{key}?v={v}#bytes={off}-{}", off + query.len() as u64);
+                }
+                eprintln!("{} matches by full scan in {us} µs", r.len());
+                return Ok(());
+            }
+            let ix = Index::open_or_create(&index_dir(&sd))?;
+            if !no_refresh && ix.indexed_seq() < s.seq() {
+                ix.update(&s)?;
+            }
+            let mut q = Query::new(&ns, &query);
+            q.k = k;
+            q.budget_bytes = budget_bytes.or(budget_tokens.map(|t| t * 4)).unwrap_or(0);
+            q.exact = exact;
+            q.prefix = prefix;
+            q.sel = sel;
+            q.since_ms = since_ms;
+            q.until_ms = until_ms;
+            q.fetch = !refs_only;
+            let r = ix.search(&s, &q)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                for h in &r.hits {
+                    println!("── {} (score {:.2}, line {}{})", h.reference, h.score, h.line,
+                        if h.also_in > 0 { format!(", +{} identical", h.also_in) } else { String::new() });
+                    if let Some(t) = &h.text {
+                        println!("{}", t.trim_end());
+                    }
+                }
+                eprintln!("{} hits, {} delivered{}, index seq {}/{}{}, {} µs",
+                    r.hits.len(), human(r.delivered_bytes),
+                    if r.budget_bytes > 0 { format!(" of {} budget", human(r.budget_bytes)) } else { String::new() },
+                    r.index_seq, r.store_seq, if r.stale { " (STALE)" } else { "" }, r.timings.total_us);
+            }
+        }
+        Cmd::Index { rebuild } => {
+            let s = Store::open_local(&sd)?;
+            if rebuild {
+                let _ = std::fs::remove_dir_all(index_dir(&sd));
+            }
+            let u = update_index(&sd, &s)?;
+            println!("{}", serde_json::to_string_pretty(&u)?);
+        }
+        Cmd::Verify { shallow, json } => {
+            let s = Store::open_local(&sd)?;
+            let t0 = Instant::now();
+            let r = s.verify(!shallow)?;
+            let el = t0.elapsed().as_secs_f64();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                println!("manifest seq {}: {} segments, {} object versions, {} chunks ({}) decoded and re-hashed in {:.2}s",
+                    r.manifest_seq, r.segments, r.object_versions, r.chunks_verified, human(r.bytes_verified), el);
+                for w in &r.warnings {
+                    println!("warning: {w}");
+                }
+                if !r.orphans.is_empty() {
+                    println!("{} orphan segments (from interrupted commits; safe to garbage-collect)", r.orphans.len());
+                }
+                for e in &r.errors {
+                    println!("ERROR: {e}");
+                }
+                println!("{}", if r.errors.is_empty() { "OK" } else { "FAILED" });
+            }
+            if !r.errors.is_empty() {
+                std::process::exit(2);
+            }
+        }
+        Cmd::Stats { json } => {
+            let s = Store::open_local(&sd)?;
+            let st = s.stats()?;
+            let ix = Index::open_or_create(&index_dir(&sd)).ok();
+            let ixj = ix.as_ref().map(|i| serde_json::json!({"indexed_seq": i.indexed_seq(), "fragments": i.fragments(), "occurrences": i.occurrences(), "disk_bytes": i.disk_bytes()}));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({"store": st, "index": ixj}))?);
+            } else {
+                println!("manifest seq        {}", st.manifest_seq);
+                println!("namespaces/objects  {} / {} ({} versions)", st.namespaces, st.objects, st.versions);
+                println!("logical (latest)    {}", human(st.logical_bytes_latest));
+                println!("logical (all vers.) {}", human(st.logical_bytes_all_versions));
+                println!("unique chunks       {} ({})", st.unique_chunks, human(st.unique_chunk_bytes));
+                println!("compressed frames   {}", human(st.stored_frame_bytes));
+                println!("physical total      {} (metadata {})", human(st.physical_bytes), human(st.metadata_bytes));
+                println!("dedup × compression {:.2}x × {:.2}x = {:.2}x overall (all overhead included)", st.dedup_ratio, st.compression_ratio, st.total_ratio);
+                if let Some(i) = ix {
+                    println!("index               seq {}, {} fragments, {} occurrences, {} on disk ({:.1}% of logical)",
+                        i.indexed_seq(), i.fragments(), i.occurrences(), human(i.disk_bytes()),
+                        100.0 * i.disk_bytes() as f64 / st.logical_bytes_all_versions.max(1) as f64);
+                }
+            }
+        }
+        Cmd::Bench { cmd } => bench::run(cmd)?,
+        Cmd::Serve { listen, threads, max_body } => serve::run(&sd, &listen, threads, max_body)?,
+    }
+    Ok(())
+}
