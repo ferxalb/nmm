@@ -31,5 +31,6 @@ export NMM_STORE=./.nmm
 | [EXPERIMENTS.md](EXPERIMENTS.md) | pre-registered hypotheses, datasets (pinned), methodology |
 | [BENCHMARKS.md](BENCHMARKS.md) | measured results vs baselines, ablations, GO/NO-GO |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Linux deployment, endpoints, operations, Phase 1 topology |
+| [HISTORY_TRACKER.md](HISTORY_TRACKER.md) | investigation history: decisions, errors, dead ends, limitations, handoff (not a changelog) |
 
 License: AGPL-3.0.
