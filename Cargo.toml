@@ -20,12 +20,13 @@ rand = "0.9"
 rand_chacha = "0.9"
 memchr = "2"
 tantivy = "0.27"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 tiny_http = "0.12"
 signal-hook = "0.3"
 proptest = "1"
 tempfile = "3"
 libc = "0.2"
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [profile.release]
 opt-level = 3

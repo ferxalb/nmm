@@ -192,6 +192,9 @@ pub struct Store {
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct PutStats {
     pub version: u64,
+    /// True if the content and metadata equal the latest version: no new version was created
+    /// (puts are idempotent, so client retries are safe).
+    pub unchanged: bool,
     pub size: u64,
     pub chunks: u64,
     pub new_chunks: u64,
@@ -775,9 +778,18 @@ impl<'a> Txn<'a> {
         }
         self.scratch = batch;
         st.chunks = refs.len() as u64;
-        st.version = self.version_for(ns, key);
         let root = root.finish();
         st.root = root.to_hex();
+        if !self.next_version.contains_key(&(ns.to_string(), key.to_string())) {
+            if let Ok(cur) = store.head(ns, key, Selector::Latest) {
+                if cur.root == root && cur.meta == meta {
+                    st.version = cur.version;
+                    st.unchanged = true;
+                    return Ok(st);
+                }
+            }
+        }
+        st.version = self.version_for(ns, key);
         self.records.push(Record::Put(PutRecord { ns: ns.into(), key: key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta }));
         Ok(st)
     }

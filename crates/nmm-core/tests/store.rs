@@ -37,6 +37,10 @@ fn roundtrip_versions_dedup_ranges() {
     let p2 = t.put_bytes("ns", "f.txt", &b, vec![("content-type".into(), "text/plain".into())]).unwrap();
     t.commit().unwrap();
     assert_eq!((p1.version, p2.version), (1, 2));
+    let mut t = s.begin().unwrap();
+    let again = t.put_bytes("ns", "f.txt", &b, vec![("content-type".into(), "text/plain".into())]).unwrap();
+    assert!(again.unchanged && again.version == 2, "identical re-put is idempotent");
+    t.commit().unwrap();
     assert!(p2.new_bytes < 3 * 16384, "edit should store only a few chunks, stored {}", p2.new_bytes);
     // reopen from disk and read everything back
     drop(s);

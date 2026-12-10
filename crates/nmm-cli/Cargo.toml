@@ -24,6 +24,7 @@ rand.workspace = true
 rand_chacha.workspace = true
 libc.workspace = true
 memchr.workspace = true
-
-[dev-dependencies]
+tantivy.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
+
