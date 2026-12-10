@@ -1,21 +1,24 @@
-//! NMM retrieval: lexical (BM25), exact, metadata and temporal search over content-defined
-//! fragments, with budget-aware delivery of verifiable references.
+//! NMM retrieval: per-namespace partitioned lexical (BM25), exact, metadata and temporal search
+//! over content-defined fragments, with bounded LRU partition caching, lazy loading, and
+//! budget-aware delivery of verifiable references.
 //!
-//! # Derived state
-//! The index is *derived* from the store and can be deleted and rebuilt at any time. It consists
-//! of a Tantivy index (postings only — fragment text is never stored in the index, it is read
-//! back from the compressed CAS) and a side log mapping fragment numbers to occurrences
-//! `(namespace, key, version, byte range, line)`.
+//! # Architecture (Phase 1.1: per-namespace partitioning)
+//! Each namespace `<ns>` owns an independent Tantivy index (`ns/<ns>/tantivy/`) and side log
+//! (`ns/<ns>/frags.log`). Because every partition holds a single namespace:
+//! - There is **no** `ns` boolean filter clause on queries, so Tantivy's Block-Max WAND pruning
+//!   operates at full efficiency regardless of how many namespaces exist in the store.
+//! - Partitions are loaded **lazily** on first query and held in a bounded LRU cache
+//!   (`max_open_ns`, default 64, configurable via `NMM_INDEX_CACHE_NS`), keeping open file
+//!   descriptors and RAM bounded even with hundreds or thousands of namespaces.
+//! - Searches acquire an `Arc<NsPartition>` under a brief cache lock and execute fully
+//!   concurrently without blocking writers or other readers.
 //!
-//! Consistency between the two: the side log is appended and fsynced first; then Tantivy commits
-//! with a payload `{seq, log_len}`. On open, the side log is truncated to `log_len`, discarding
-//! entries from an interrupted update. `seq` is the store manifest sequence the index reflects
-//! (its freshness watermark), exposed in every search response.
-//!
-//! # Fragment dedup
-//! Fragments are identified by BLAKE3 of their bytes within a namespace. A fragment that appears
-//! in many versions/files is indexed once and carries many occurrences, so indexing N similar
-//! versions costs postings for the *changed* fragments only.
+//! # Derived state & crash consistency
+//! The index is *derived* from the store and can be deleted and rebuilt at any time.
+//! Within each partition, the side log is appended and fsynced first, then Tantivy commits with
+//! payload `{format: 2, seq, log_len}`. On open, the side log is truncated to `log_len`,
+//! discarding any entries from an interrupted update. Global freshness (`index_seq`) is stored
+//! atomically in `meta.json`.
 
 pub mod fragment;
 
@@ -23,7 +26,7 @@ use fragment::{fragment, looks_like_text, FragParams};
 use nmm_core::enc::{Dec, Enc};
 use nmm_core::store::{ObjectInfo, Selector, Store};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
@@ -31,9 +34,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
-use tantivy::schema::{Field, IndexRecordOption, Schema, FAST, INDEXED, STRING, TEXT};
-use tantivy::{Index as TIndex, IndexReader, ReloadPolicy, TantivyDocument, Term};
+use tantivy::query::QueryParser;
+use tantivy::schema::{Field, Schema, FAST, INDEXED, TEXT};
+use tantivy::{Index as TIndex, IndexReader, ReloadPolicy, TantivyDocument};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -51,6 +54,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Objects larger than this are stored but not indexed (reported in update stats).
 pub const MAX_INDEX_OBJECT: u64 = 256 << 20;
 
+const INDEX_FORMAT: u32 = 2;
+const DEFAULT_MAX_OPEN_NS: usize = 64;
+
 #[derive(Clone, Copy)]
 struct Occ {
     key: u32,
@@ -62,45 +68,28 @@ struct Occ {
 }
 
 #[derive(Default)]
-struct Side {
-    ns_names: Vec<String>,
-    ns_ids: HashMap<String, u32>,
+struct NsSide {
     key_names: Vec<String>,
     key_ids: HashMap<String, u32>,
-    frag_ns: Vec<u32>,
     frag_hash: Vec<[u8; 16]>,
     frag_head: Vec<u32>,
-    by_hash: HashMap<(u32, [u8; 16]), u32>,
+    by_hash: HashMap<[u8; 16], u32>,
     occs: Vec<Occ>,
 }
 
-const T_NS: u8 = 1;
 const T_KEY: u8 = 2;
 const T_FRAG: u8 = 3;
 const T_OCC: u8 = 4;
 
-impl Side {
-    fn intern_ns(&mut self, ns: &str, log: &mut Enc) -> u32 {
-        if let Some(&i) = self.ns_ids.get(ns) {
-            return i;
-        }
-        let i = self.ns_names.len() as u32;
-        self.ns_names.push(ns.to_string());
-        self.ns_ids.insert(ns.to_string(), i);
-        log.u8(T_NS);
-        log.str(ns);
-        i
-    }
-    fn intern_key(&mut self, nsid: u32, key: &str, log: &mut Enc) -> u32 {
-        let full = format!("{nsid}\u{0}{key}");
-        if let Some(&i) = self.key_ids.get(&full) {
+impl NsSide {
+    fn intern_key(&mut self, key: &str, log: &mut Enc) -> u32 {
+        if let Some(&i) = self.key_ids.get(key) {
             return i;
         }
         let i = self.key_names.len() as u32;
         self.key_names.push(key.to_string());
-        self.key_ids.insert(full, i);
+        self.key_ids.insert(key.to_string(), i);
         log.u8(T_KEY);
-        log.varint(nsid as u64);
         log.str(key);
         i
     }
@@ -113,29 +102,20 @@ impl Side {
     }
     fn replay(&mut self, b: &[u8]) -> std::result::Result<(), nmm_core::Error> {
         let mut d = Dec::new(b);
-        let mut key_ns: Vec<u32> = Vec::new();
         while !d.is_empty() {
             match d.u8()? {
-                T_NS => {
-                    let s = d.string()?;
-                    self.ns_ids.insert(s.clone(), self.ns_names.len() as u32);
-                    self.ns_names.push(s);
-                }
                 T_KEY => {
-                    let nsid = d.varint()? as u32;
                     let s = d.string()?;
-                    self.key_ids.insert(format!("{nsid}\u{0}{s}"), self.key_names.len() as u32);
+                    let i = self.key_names.len() as u32;
+                    self.key_ids.insert(s.clone(), i);
                     self.key_names.push(s);
-                    key_ns.push(nsid);
                 }
                 T_FRAG => {
-                    let nsid = d.varint()? as u32;
                     let h: [u8; 16] = d.take(16)?.try_into().unwrap();
-                    let fno = self.frag_ns.len() as u32;
-                    self.frag_ns.push(nsid);
+                    let fno = self.frag_hash.len() as u32;
                     self.frag_hash.push(h);
                     self.frag_head.push(u32::MAX);
-                    self.by_hash.insert((nsid, h), fno);
+                    self.by_hash.insert(h, fno);
                 }
                 T_OCC => {
                     let fno = d.varint()? as u32;
@@ -156,23 +136,139 @@ impl Side {
     }
 }
 
-#[derive(Serialize, serde::Deserialize, Default, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
 struct Payload {
     format: u32,
     seq: u64,
     log_len: u64,
 }
 
-pub struct Index {
-    dir: PathBuf,
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+struct IndexMeta {
+    format: u32,
+    seq: u64,
+    /// Per-namespace `(fragments, occurrences)` summary so stats work without loading all partitions.
+    ns_stats: HashMap<String, (u64, u64)>,
+}
+
+struct NsPartition {
     index: TIndex,
     reader: IndexReader,
     f_fno: Field,
-    f_ns: Field,
     f_body: Field,
-    side: RwLock<Side>,
+    side: RwLock<NsSide>,
     log: Mutex<File>,
-    state: Mutex<Payload>,
+    payload: Mutex<Payload>,
+}
+
+impl NsPartition {
+    fn open_or_create(dir: &Path) -> Result<Self> {
+        let tdir = dir.join("tantivy");
+        fs::create_dir_all(&tdir)?;
+        let mut sb = Schema::builder();
+        sb.add_u64_field("fno", FAST | INDEXED);
+        sb.add_text_field("body", TEXT);
+        let schema = sb.build();
+        let index = if tdir.join("meta.json").exists() {
+            TIndex::open_in_dir(&tdir)?
+        } else {
+            TIndex::create_in_dir(&tdir, schema)?
+        };
+        let f_fno = index.schema().get_field("fno")?;
+        let f_body = index.schema().get_field("body")?;
+        let metas = index.load_metas()?;
+        let payload: Payload = metas
+            .payload
+            .as_deref()
+            .and_then(|p| serde_json::from_str(p).ok())
+            .unwrap_or_default();
+        let log_path = dir.join("frags.log");
+        let mut log = File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?;
+        let len = log.metadata()?.len();
+        if len < payload.log_len {
+            return Err(Error::Corrupt(format!("side log shorter ({len}) than committed ({})", payload.log_len)));
+        }
+        if len > payload.log_len {
+            log.set_len(payload.log_len)?;
+            log.sync_all()?;
+        }
+        let mut side = NsSide::default();
+        if payload.log_len > 0 {
+            let bytes = fs::read(&log_path)?;
+            side.replay(&bytes[..payload.log_len as usize])?;
+        }
+        log.seek(SeekFrom::End(0))?;
+        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
+        Ok(NsPartition {
+            index,
+            reader,
+            f_fno,
+            f_body,
+            side: RwLock::new(side),
+            log: Mutex::new(log),
+            payload: Mutex::new(payload),
+        })
+    }
+}
+
+struct NsCache {
+    max_open: usize,
+    tick: u64,
+    entries: HashMap<String, (u64, Arc<NsPartition>)>,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+impl NsCache {
+    fn new(max_open: usize) -> Self {
+        NsCache {
+            max_open: max_open.max(1),
+            tick: 0,
+            entries: HashMap::new(),
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
+    }
+    fn get(&mut self, ns: &str) -> Option<Arc<NsPartition>> {
+        if let Some((t, p)) = self.entries.get_mut(ns) {
+            self.tick += 1;
+            *t = self.tick;
+            self.hits += 1;
+            return Some(p.clone());
+        }
+        self.misses += 1;
+        None
+    }
+    fn insert(&mut self, ns: String, p: Arc<NsPartition>) {
+        self.tick += 1;
+        self.entries.insert(ns, (self.tick, p));
+        while self.entries.len() > self.max_open {
+            if let Some(victim) = self.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
+                self.entries.remove(&victim);
+                self.evictions += 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct CacheStats {
+    pub open_partitions: usize,
+    pub max_open: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
+pub struct Index {
+    dir: PathBuf,
+    meta: RwLock<IndexMeta>,
+    cache: Mutex<NsCache>,
+    update_lock: Mutex<()>,
     pub params: FragParams,
     pub threads: usize,
 }
@@ -189,6 +285,7 @@ pub struct UpdateStats {
     pub fragments_total: u64,
     pub fragments_new: u64,
     pub fragment_bytes_new: u64,
+    pub namespaces_updated: u64,
     pub elapsed_ms: u64,
 }
 
@@ -211,8 +308,18 @@ pub struct Query {
 
 impl Query {
     pub fn new(ns: &str, text: &str) -> Self {
-        Query { ns: ns.into(), text: text.into(), k: 10, budget_bytes: 0, exact: false, prefix: None, sel: Selector::Latest,
-            since_ms: None, until_ms: None, fetch: true }
+        Query {
+            ns: ns.into(),
+            text: text.into(),
+            k: 10,
+            budget_bytes: 0,
+            exact: false,
+            prefix: None,
+            sel: Selector::Latest,
+            since_ms: None,
+            until_ms: None,
+            fetch: true,
+        }
     }
 }
 
@@ -260,189 +367,310 @@ pub struct SearchResponse {
 
 impl Index {
     pub fn open_or_create(dir: &Path) -> Result<Index> {
-        fs::create_dir_all(dir.join("tantivy"))?;
-        let mut sb = Schema::builder();
-        sb.add_u64_field("fno", FAST | INDEXED);
-        sb.add_text_field("ns", STRING);
-        sb.add_text_field("body", TEXT);
-        let schema = sb.build();
-        let tdir = dir.join("tantivy");
-        let index = if tdir.join("meta.json").exists() { TIndex::open_in_dir(&tdir)? } else { TIndex::create_in_dir(&tdir, schema)? };
-        let f_fno = index.schema().get_field("fno")?;
-        let f_ns = index.schema().get_field("ns")?;
-        let f_body = index.schema().get_field("body")?;
-        let metas = index.load_metas()?;
-        let payload: Payload = metas.payload.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or_default();
-        // Truncate the side log to what the last Tantivy commit covers.
-        let mut log = File::options().read(true).write(true).create(true).truncate(false).open(dir.join("frags.log"))?;
-        let len = log.metadata()?.len();
-        if len < payload.log_len {
-            return Err(Error::Corrupt(format!("side log shorter ({len}) than committed ({})", payload.log_len)));
+        fs::create_dir_all(dir.join("ns"))?;
+        let meta_path = dir.join("meta.json");
+        let meta: IndexMeta = if meta_path.exists() {
+            let b = fs::read(&meta_path)?;
+            let m: IndexMeta = serde_json::from_slice(&b).map_err(|e| Error::Corrupt(format!("index meta: {e}")))?;
+            if m.format != INDEX_FORMAT {
+                return Err(Error::Corrupt(format!("unsupported index format {}", m.format)));
+            }
+            m
+        } else {
+            IndexMeta { format: INDEX_FORMAT, seq: 0, ns_stats: HashMap::new() }
+        };
+        let max_open = std::env::var("NMM_INDEX_CACHE_NS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_MAX_OPEN_NS);
+        Ok(Index {
+            dir: dir.to_owned(),
+            meta: RwLock::new(meta),
+            cache: Mutex::new(NsCache::new(max_open)),
+            update_lock: Mutex::new(()),
+            params: FragParams::default(),
+            threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8),
+        })
+    }
+
+    pub fn set_max_open_ns(&self, max_open: usize) {
+        let mut c = self.cache.lock().unwrap();
+        c.max_open = max_open.max(1);
+        while c.entries.len() > c.max_open {
+            if let Some(victim) = c.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
+                c.entries.remove(&victim);
+                c.evictions += 1;
+            } else {
+                break;
+            }
         }
-        if len > payload.log_len {
-            log.set_len(payload.log_len)?;
-            log.sync_all()?;
+    }
+
+    pub fn cache_stats(&self) -> CacheStats {
+        let c = self.cache.lock().unwrap();
+        CacheStats {
+            open_partitions: c.entries.len(),
+            max_open: c.max_open,
+            hits: c.hits,
+            misses: c.misses,
+            evictions: c.evictions,
         }
-        let mut side = Side::default();
-        let bytes = fs::read(dir.join("frags.log"))?;
-        side.replay(&bytes[..payload.log_len as usize])?;
-        log.seek(SeekFrom::End(0))?;
-        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        Ok(Index { dir: dir.to_owned(), index, reader, f_fno, f_ns, f_body, side: RwLock::new(side), log: Mutex::new(log),
-            state: Mutex::new(payload), params: FragParams::default(), threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8) })
+    }
+
+    fn ns_dir(&self, ns: &str) -> PathBuf {
+        self.dir.join("ns").join(ns)
+    }
+
+    fn get_or_open_ns(&self, ns: &str, create: bool) -> Result<Option<Arc<NsPartition>>> {
+        {
+            let mut c = self.cache.lock().unwrap();
+            if let Some(p) = c.get(ns) {
+                return Ok(Some(p));
+            }
+        }
+        let d = self.ns_dir(ns);
+        if !create && !d.join("tantivy").join("meta.json").exists() {
+            return Ok(None);
+        }
+        let part = Arc::new(NsPartition::open_or_create(&d)?);
+        let mut c = self.cache.lock().unwrap();
+        c.insert(ns.to_string(), part.clone());
+        Ok(Some(part))
+    }
+
+    fn save_meta(&self, meta: &IndexMeta) -> Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+        let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.dir.join(format!("meta-{}-{n}.json.tmp", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(meta).unwrap();
+        {
+            let mut f = File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, self.dir.join("meta.json"))?;
+        Ok(())
     }
 
     pub fn indexed_seq(&self) -> u64 {
-        self.state.lock().unwrap().seq
+        self.meta.read().unwrap().seq
     }
+
     pub fn fragments(&self) -> u64 {
-        self.side.read().unwrap().frag_ns.len() as u64
+        self.meta.read().unwrap().ns_stats.values().map(|(f, _)| *f).sum()
     }
+
     pub fn occurrences(&self) -> u64 {
-        self.side.read().unwrap().occs.len() as u64
+        self.meta.read().unwrap().ns_stats.values().map(|(_, o)| *o).sum()
     }
+
+    pub fn namespace_fragments(&self, ns: &str) -> u64 {
+        self.meta.read().unwrap().ns_stats.get(ns).map(|(f, _)| *f).unwrap_or(0)
+    }
+
     pub fn disk_bytes(&self) -> u64 {
         fn walk(p: &Path) -> u64 {
-            fs::read_dir(p).map(|rd| rd.flatten().map(|e| {
-                let m = e.metadata().unwrap();
-                if m.is_dir() { walk(&e.path()) } else { m.len() }
-            }).sum()).unwrap_or(0)
+            fs::read_dir(p)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| {
+                            let m = e.metadata().unwrap();
+                            if m.is_dir() { walk(&e.path()) } else { m.len() }
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
         }
         walk(&self.dir)
     }
 
-    /// Bring the index up to the store's current manifest sequence.
+    /// Bring per-namespace index partitions up to the store's current manifest sequence.
+    /// Only namespaces with new object versions since `indexed_seq()` are opened and updated.
     pub fn update(&self, store: &Store) -> Result<UpdateStats> {
         let t0 = Instant::now();
-        let mut st = self.state.lock().unwrap(); // serialises updates
+        let _guard = self.update_lock.lock().unwrap();
+        let from_seq = self.meta.read().unwrap().seq;
         let to = store.seq();
-        let mut stats = UpdateStats { from_seq: st.seq, to_seq: to, ..Default::default() };
-        if to <= st.seq {
+        let mut stats = UpdateStats { from_seq, to_seq: to, ..Default::default() };
+        if to <= from_seq {
             return Ok(stats);
         }
-        let mut todo: Vec<Arc<ObjectInfo>> = store.namespaces().iter().flat_map(|ns| store.all_versions_since(ns, st.seq)).filter(|o| o.seq <= to).collect();
-        todo.sort_by_key(|o| (o.seq, o.ns.clone(), o.key.clone(), o.version));
-        stats.versions_seen = todo.len() as u64;
-        let mut writer: tantivy::IndexWriter<TantivyDocument> = self.index.writer_with_num_threads(self.threads, 64 << 20)?;
-        let mut log = Enc::new();
-        // Process in bounded batches: read + fragment + hash in parallel, then apply in order.
-        let mut i = 0;
-        while i < todo.len() {
-            let mut j = i;
-            let mut bytes = 0u64;
-            while j < todo.len() && (bytes < (128 << 20) || j == i) {
-                bytes += todo[j].size.min(MAX_INDEX_OBJECT);
-                j += 1;
-            }
-            type Prepared = Option<(Vec<u8>, Vec<(fragment::Frag, [u8; 16])>)>;
-            let prepared: Vec<std::result::Result<Prepared, nmm_core::Error>> = todo[i..j]
-                .par_iter()
-                .map(|o| {
-                    if o.deleted || o.size > MAX_INDEX_OBJECT {
-                        return Ok(None);
-                    }
-                    let head = store.read_range(o, 0, 8192)?;
-                    if !looks_like_text(&head) {
-                        return Ok(None);
-                    }
-                    let mut data = Vec::with_capacity(o.size as usize);
-                    store.read_to(o, &mut data)?;
-                    let frags = fragment(&data, self.params)
-                        .into_iter()
-                        .map(|f| {
-                            let h = blake3::hash(&data[f.off as usize..(f.off + f.len as u64) as usize]);
-                            (f, h.as_bytes()[..16].try_into().unwrap())
-                        })
-                        .collect();
-                    Ok(Some((data, frags)))
-                })
+
+        // Group pending object versions by namespace so each partition updates independently.
+        let mut by_ns: HashMap<String, Vec<Arc<ObjectInfo>>> = HashMap::new();
+        for ns in store.namespaces() {
+            let mut vs: Vec<Arc<ObjectInfo>> = store
+                .all_versions_since(&ns, from_seq)
+                .into_iter()
+                .filter(|o| o.seq <= to)
                 .collect();
-            let mut side = self.side.write().unwrap();
-            for (o, p) in todo[i..j].iter().zip(prepared) {
-                let Some((data, frags)) = p? else {
-                    if !o.deleted {
-                        if o.size > MAX_INDEX_OBJECT { stats.skipped_large += 1 } else { stats.skipped_binary += 1 }
-                    }
-                    continue;
-                };
-                stats.versions_indexed += 1;
-                stats.bytes_scanned += data.len() as u64;
-                let nsid = side.intern_ns(&o.ns, &mut log);
-                let kid = side.intern_key(nsid, &o.key, &mut log);
-                for (f, h) in frags {
-                    stats.fragments_total += 1;
-                    let fno = match side.by_hash.get(&(nsid, h)) {
-                        Some(&n) => n,
-                        None => {
-                            let fno = side.frag_ns.len() as u32;
-                            side.frag_ns.push(nsid);
-                            side.frag_hash.push(h);
-                            side.frag_head.push(u32::MAX);
-                            side.by_hash.insert((nsid, h), fno);
-                            log.u8(T_FRAG);
-                            log.varint(nsid as u64);
-                            log.buf.extend_from_slice(&h);
-                            let text = String::from_utf8_lossy(&data[f.off as usize..(f.off + f.len as u64) as usize]);
-                            let mut doc = TantivyDocument::default();
-                            doc.add_u64(self.f_fno, fno as u64);
-                            doc.add_text(self.f_ns, &o.ns);
-                            doc.add_text(self.f_body, &text);
-                            writer.add_document(doc)?;
-                            stats.fragments_new += 1;
-                            stats.fragment_bytes_new += f.len as u64;
-                            fno
-                        }
-                    };
-                    side.add_occ(fno, Occ { key: kid, version: o.version, off: f.off, len: f.len, line: f.line, next: 0 });
-                    log.u8(T_OCC);
-                    log.varint(fno as u64);
-                    log.varint(kid as u64);
-                    log.varint(o.version);
-                    log.varint(f.off);
-                    log.varint(f.len as u64);
-                    log.varint(f.line as u64);
-                }
+            if !vs.is_empty() {
+                vs.sort_by_key(|o| (o.seq, o.key.clone(), o.version));
+                stats.versions_seen += vs.len() as u64;
+                by_ns.insert(ns, vs);
             }
-            i = j;
         }
-        // Durability order: side log first, then the Tantivy commit that references its length.
-        let new_len = {
-            let mut lf = self.log.lock().unwrap();
-            lf.write_all(&log.buf)?;
-            lf.sync_all()?;
-            lf.stream_position()?
-        };
-        let payload = Payload { format: 1, seq: to, log_len: new_len };
-        let mut pc = writer.prepare_commit()?;
-        pc.set_payload(&serde_json::to_string(&payload).unwrap());
-        pc.commit()?;
-        writer.wait_merging_threads()?;
-        self.reader.reload()?;
-        *st = payload;
+
+        let mut ns_list: Vec<String> = by_ns.keys().cloned().collect();
+        ns_list.sort();
+
+        let mut updated_counts: Vec<(String, u64, u64)> = Vec::new();
+        for ns in ns_list {
+            let todo = by_ns.remove(&ns).unwrap();
+            let part = self.get_or_open_ns(&ns, true)?.unwrap();
+            let mut writer: tantivy::IndexWriter<TantivyDocument> =
+                part.index.writer_with_num_threads(self.threads, 32 << 20)?;
+            let mut log = Enc::new();
+
+            let mut i = 0;
+            while i < todo.len() {
+                let mut j = i;
+                let mut bytes = 0u64;
+                while j < todo.len() && (bytes < (128 << 20) || j == i) {
+                    bytes += todo[j].size.min(MAX_INDEX_OBJECT);
+                    j += 1;
+                }
+                type Prepared = Option<(Vec<u8>, Vec<(fragment::Frag, [u8; 16])>)>;
+                let prepared: Vec<std::result::Result<Prepared, nmm_core::Error>> = todo[i..j]
+                    .par_iter()
+                    .map(|o| {
+                        if o.deleted || o.size > MAX_INDEX_OBJECT {
+                            return Ok(None);
+                        }
+                        let head = store.read_range(o, 0, 8192)?;
+                        if !looks_like_text(&head) {
+                            return Ok(None);
+                        }
+                        let mut data = Vec::with_capacity(o.size as usize);
+                        store.read_to(o, &mut data)?;
+                        let frags = fragment(&data, self.params)
+                            .into_iter()
+                            .map(|f| {
+                                let h = blake3::hash(&data[f.off as usize..(f.off + f.len as u64) as usize]);
+                                (f, h.as_bytes()[..16].try_into().unwrap())
+                            })
+                            .collect();
+                        Ok(Some((data, frags)))
+                    })
+                    .collect();
+
+                let mut side = part.side.write().unwrap();
+                for (o, p) in todo[i..j].iter().zip(prepared) {
+                    let Some((data, frags)) = p? else {
+                        if !o.deleted {
+                            if o.size > MAX_INDEX_OBJECT {
+                                stats.skipped_large += 1;
+                            } else {
+                                stats.skipped_binary += 1;
+                            }
+                        }
+                        continue;
+                    };
+                    stats.versions_indexed += 1;
+                    stats.bytes_scanned += data.len() as u64;
+                    let kid = side.intern_key(&o.key, &mut log);
+                    for (f, h) in frags {
+                        stats.fragments_total += 1;
+                        let fno = match side.by_hash.get(&h) {
+                            Some(&n) => n,
+                            None => {
+                                let fno = side.frag_hash.len() as u32;
+                                side.frag_hash.push(h);
+                                side.frag_head.push(u32::MAX);
+                                side.by_hash.insert(h, fno);
+                                log.u8(T_FRAG);
+                                log.buf.extend_from_slice(&h);
+                                let text = String::from_utf8_lossy(&data[f.off as usize..(f.off + f.len as u64) as usize]);
+                                let mut doc = TantivyDocument::default();
+                                doc.add_u64(part.f_fno, fno as u64);
+                                doc.add_text(part.f_body, &text);
+                                writer.add_document(doc)?;
+                                stats.fragments_new += 1;
+                                stats.fragment_bytes_new += f.len as u64;
+                                fno
+                            }
+                        };
+                        side.add_occ(fno, Occ { key: kid, version: o.version, off: f.off, len: f.len, line: f.line, next: 0 });
+                        log.u8(T_OCC);
+                        log.varint(fno as u64);
+                        log.varint(kid as u64);
+                        log.varint(o.version);
+                        log.varint(f.off);
+                        log.varint(f.len as u64);
+                        log.varint(f.line as u64);
+                    }
+                }
+                i = j;
+            }
+
+            // Durability order: side log first, then Tantivy commit referencing its exact length.
+            let new_len = {
+                let mut lf = part.log.lock().unwrap();
+                lf.write_all(&log.buf)?;
+                lf.sync_all()?;
+                lf.stream_position()?
+            };
+            let payload = Payload { format: INDEX_FORMAT, seq: to, log_len: new_len };
+            let mut pc = writer.prepare_commit()?;
+            pc.set_payload(&serde_json::to_string(&payload).unwrap());
+            pc.commit()?;
+            writer.wait_merging_threads()?;
+            part.reader.reload()?;
+            *part.payload.lock().unwrap() = payload;
+
+            let (nf, no) = {
+                let side = part.side.read().unwrap();
+                (side.frag_hash.len() as u64, side.occs.len() as u64)
+            };
+            updated_counts.push((ns, nf, no));
+            stats.namespaces_updated += 1;
+        }
+
+        {
+            let mut meta = self.meta.write().unwrap();
+            meta.seq = to;
+            for (ns, nf, no) in updated_counts {
+                meta.ns_stats.insert(ns, (nf, no));
+            }
+            self.save_meta(&meta)?;
+        }
         stats.elapsed_ms = t0.elapsed().as_millis() as u64;
         Ok(stats)
     }
 
-    /// Lexical (BM25) / exact search with metadata + temporal filters and budget-aware delivery.
+    /// Lexical (BM25) / exact search over a single namespace partition with pure Block-Max WAND
+    /// pruning, metadata + temporal filters, and budget-aware delivery.
     pub fn search(&self, store: &Store, q: &Query) -> Result<SearchResponse> {
         let t0 = Instant::now();
-        let searcher = self.reader.searcher();
-        let mut parser = QueryParser::for_index(&self.index, vec![self.f_body]);
+        let store_seq = store.seq();
+        let index_seq = self.indexed_seq();
+
+        let Some(part) = self.get_or_open_ns(&q.ns, false)? else {
+            return Ok(SearchResponse {
+                query: q.text.clone(),
+                ns: q.ns.clone(),
+                store_seq,
+                index_seq,
+                stale: index_seq < store_seq,
+                hits: Vec::new(),
+                delivered_bytes: 0,
+                budget_bytes: q.budget_bytes as u64,
+                truncated_by_budget: false,
+                candidates_examined: 0,
+                timings: Timings { total_us: t0.elapsed().as_micros() as u64, ..Default::default() },
+            });
+        };
+
+        let searcher = part.reader.searcher();
+        let mut parser = QueryParser::for_index(&part.index, vec![part.f_body]);
         if q.exact {
             parser.set_conjunction_by_default();
         }
-        let (text_q, _errs) = parser.parse_query_lenient(&q.text);
-        let side = self.side.read().unwrap();
-        // The namespace clause is a dense posting list; intersecting with it defeats block-max
-        // WAND pruning (E4 ablation). Fragments are namespace-tagged in the side table, so when a
-        // single namespace is indexed the clause is redundant and is dropped.
-        let query: Box<dyn tantivy::query::Query> = if side.ns_names.len() <= 1 && !std::env::var("NMM_FORCE_NS_CLAUSE").is_ok_and(|v| v == "1") {
-            text_q
-        } else {
-            let ns_q = TermQuery::new(Term::from_field_text(self.f_ns, &q.ns), IndexRecordOption::Basic);
-            Box::new(BooleanQuery::new(vec![(Occur::Must, text_q), (Occur::Must, Box::new(ns_q))]))
-        };
-        let nsid = side.ns_ids.get(&q.ns).copied();
+        // Pure text query — no namespace clause, so Block-Max WAND prunes at full speed!
+        let (query, _errs) = parser.parse_query_lenient(&q.text);
+        let side = part.side.read().unwrap();
+
         let mut hits: Vec<Hit> = Vec::new();
         let mut delivered = 0u64;
         let mut truncated = false;
@@ -452,6 +680,7 @@ impl Index {
         let mut limit = (q.k * 4).max(16);
         let mut budget_skips = 0usize;
         let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
+
         'outer: loop {
             let ti = Instant::now();
             let top = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
@@ -470,11 +699,7 @@ impl Index {
                     continue;
                 }
                 examined += 1;
-                if Some(side.frag_ns[fno as usize]) != nsid {
-                    continue;
-                }
                 let tr = Instant::now();
-                // Visible occurrences of this fragment under the selector and filters.
                 let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
                 let mut also = 0u32;
                 let mut oi = side.frag_head[fno as usize];
@@ -494,7 +719,6 @@ impl Index {
                     {
                         continue;
                     }
-                    // Deterministic primary occurrence: smallest (key, offset); the rest count as duplicates.
                     match &first {
                         None => first = Some((o, info)),
                         Some((f, _)) => {
@@ -509,8 +733,6 @@ impl Index {
                 let Some((o, info)) = first else { continue };
                 if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
                     truncated = true;
-                    // A smaller, lower-ranked fragment may still fit, but stop looking once the
-                    // remainder is tiny or after 2k misses (bounded work; found by E4 p95 regression).
                     budget_skips += 1;
                     if q.budget_bytes as u64 - delivered < 256 || budget_skips >= 2 * q.k.max(4) {
                         break 'outer;
@@ -533,7 +755,15 @@ impl Index {
                     score,
                     key: info.key.clone(),
                     version: o.version,
-                    reference: format!("nmm://{}/{}?v={}#bytes={}-{}&root={}", q.ns, info.key, o.version, o.off, o.off + o.len as u64, info.root.short()),
+                    reference: format!(
+                        "nmm://{}/{}?v={}#bytes={}-{}&root={}",
+                        q.ns,
+                        info.key,
+                        o.version,
+                        o.off,
+                        o.off + o.len as u64,
+                        info.root.short()
+                    ),
                     offset: o.off,
                     len: o.len,
                     line: o.line,
@@ -552,8 +782,6 @@ impl Index {
             limit *= 4;
         }
         timings.total_us = t0.elapsed().as_micros() as u64;
-        let store_seq = store.seq();
-        let index_seq = self.indexed_seq();
         Ok(SearchResponse {
             query: q.text.clone(),
             ns: q.ns.clone(),
