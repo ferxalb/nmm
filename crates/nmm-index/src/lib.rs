@@ -432,9 +432,16 @@ impl Index {
             parser.set_conjunction_by_default();
         }
         let (text_q, _errs) = parser.parse_query_lenient(&q.text);
-        let ns_q = TermQuery::new(Term::from_field_text(self.f_ns, &q.ns), IndexRecordOption::Basic);
-        let query = BooleanQuery::new(vec![(Occur::Must, text_q), (Occur::Must, Box::new(ns_q))]);
         let side = self.side.read().unwrap();
+        // The namespace clause is a dense posting list; intersecting with it defeats block-max
+        // WAND pruning (E4 ablation). Fragments are namespace-tagged in the side table, so when a
+        // single namespace is indexed the clause is redundant and is dropped.
+        let query: Box<dyn tantivy::query::Query> = if side.ns_names.len() <= 1 && !std::env::var("NMM_FORCE_NS_CLAUSE").is_ok_and(|v| v == "1") {
+            text_q
+        } else {
+            let ns_q = TermQuery::new(Term::from_field_text(self.f_ns, &q.ns), IndexRecordOption::Basic);
+            Box::new(BooleanQuery::new(vec![(Occur::Must, text_q), (Occur::Must, Box::new(ns_q))]))
+        };
         let nsid = side.ns_ids.get(&q.ns).copied();
         let mut hits: Vec<Hit> = Vec::new();
         let mut delivered = 0u64;

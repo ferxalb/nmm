@@ -208,3 +208,49 @@ fn torn_newest_manifest_falls_back() {
     assert_eq!(s.get_bytes("ns", "a", Selector::Latest).unwrap(), b"hello");
     assert!(!s.warnings().is_empty());
 }
+
+/// Readers in other "processes" (separate Store instances) refresh while a writer commits:
+/// every observed state must be a complete prefix of the commit sequence, and every read must
+/// return exactly the bytes that commit wrote.
+#[test]
+fn concurrent_readers_see_only_complete_commits() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), small_cfg()).unwrap();
+    let root = d.path().to_owned();
+    let writer = std::thread::spawn({
+        let root = root.clone();
+        move || {
+            let s = Store::open_local_writer(&root).unwrap();
+            for i in 0..40u64 {
+                let mut t = s.begin().unwrap();
+                // Each commit writes a pair of objects that must always be observed together.
+                t.put_bytes("ns", "a", &data(i, 50_000 + i as usize * 1000), vec![]).unwrap();
+                t.put_bytes("ns", "b", &data(i + 1000, 30_000), vec![]).unwrap();
+                t.commit().unwrap();
+            }
+        }
+    });
+    let readers: Vec<_> = (0..3).map(|_| {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            let s = Store::open_local(&root).unwrap();
+            let mut seen = 0;
+            for _ in 0..200 {
+                s.refresh().unwrap();
+                if let (Ok(a), Ok(b)) = (s.head("ns", "a", Selector::Latest), s.head("ns", "b", Selector::Latest)) {
+                    assert_eq!(a.version, b.version, "torn view across a commit");
+                    let i = a.version - 1;
+                    assert_eq!(s.get_bytes("ns", "a", Selector::Version(a.version)).unwrap(), data(i, 50_000 + i as usize * 1000));
+                    seen = seen.max(a.version);
+                }
+            }
+            seen
+        })
+    }).collect();
+    writer.join().unwrap();
+    for r in readers {
+        r.join().unwrap();
+    }
+    let s = Store::open_local(&root).unwrap();
+    assert_eq!(s.head("ns", "a", Selector::Latest).unwrap().version, 40);
+}

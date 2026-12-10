@@ -150,3 +150,19 @@ unless marked [measured].
 3. Can a content-defined *fragment* layer (line-level CDC) make the search index deduplicate across
    versions the way chunk storage does?
 4. How much of "warm retrieval latency" is index vs. range-read + decompress?
+
+## 10. Findings reproduced or refuted by NMM's own measurements [measured]
+
+See BENCHMARKS.md for raw numbers; this section links claims above to what we observed.
+
+| claim / assumption | source | our measurement (4 vCPU Xeon 2.3 GHz) |
+|---|---|---|
+| FastCDC is fast enough not to matter | FastCDC paper | 1.7 GB/s/core (v2020, `fastcdc` crate). Not negligible: it is the next serial limit after compression (B1) |
+| BLAKE3 ≫ SHA-2 | BLAKE3 README | 3.4–5.8 GB/s/core keyed per 64 KiB chunk / contiguous; 15–16 GB/s on 4 threads. Hashing is ≤ 10% of ingest CPU |
+| zstd -1 ≈ 510 MB/s, ratio 2.9 on Silesia | zstd README | 760 MB/s on 4 threads per 64 KiB chunk (text-like), level 3 697 MB/s. Decode 1.1 GB/s/core, 5.3 GB/s on 4 threads |
+| dictionaries help small data | zstd README | +43% ratio at 16 KiB chunks of agent trajectories; ~0% at 64 KiB on JSON/logs. Confirmed |
+| Xet: 64 KiB chunks, LZ4, BG4 for tensors | Xet spec | 64 KiB is a good default for files/history but 3.7x worse than 4 KiB on agent trajectories; BG4 gives +4% on bf16 (1.276 → 1.328x) |
+| a fine-tune shares little with its base | (common knowledge) | SmolLM2-135M base vs Instruct: 1.00x dedup. Confirmed |
+| text need not be stored in the index | NMM design | index = 15% of logical vs FTS5 = 92% (text inside) on source |
+| object-store manifest CAS gives single-writer fencing | turbopuffer/SlateDB docs | confirmed locally (exclusive `link()`); **not yet on R2/S3** |
+| LongMemEval: fine-grained retrieval keys help | LongMemEval README/paper | fragment granularity ≈ session BM25 on session recall, +44% evidence at 1k tokens |

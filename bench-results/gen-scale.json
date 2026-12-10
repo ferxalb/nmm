@@ -1,0 +1,20 @@
+{
+  "datasets": {
+    "zipf-text": "42113 synthetic Zipf documents"
+  },
+  "elapsed_s": 8.273003586,
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1478",
+    "mem": "MemTotal:       16473360 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 4,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "gen",
+  "mib_each": 1400,
+  "seed": 43
+}

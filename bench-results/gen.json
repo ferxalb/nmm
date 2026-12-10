@@ -1,0 +1,25 @@
+{
+  "datasets": {
+    "compressed": "zstd -19 archives of generated text",
+    "json": "API event records, 64 JSONL files",
+    "logs": "service logs, 32 files",
+    "random": "ChaCha8 bytes, 8 files",
+    "trajectories": "313 trajectories, one full-history file per step",
+    "zipf-text": "7643 synthetic Zipf documents"
+  },
+  "elapsed_s": 815.931254514,
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1478",
+    "mem": "MemTotal:       16473360 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 4,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "gen",
+  "mib_each": 256,
+  "seed": 42
+}
