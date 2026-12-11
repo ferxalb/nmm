@@ -91,3 +91,25 @@ real services; measure PUT latency for group commit sizing; implement manifest c
   ```
 - **Remote S3/R2 status:** `S3Backend` (`s3.rs`) is implemented and spec-hardened (streaming multipart, `If-None-Match: *`, `x-amz-meta-write-id`, R2 vs AWS `409` handling) and verified against an in-process fault-injecting emulator (`tests/s3_emulated.rs`). **Real Cloudflare R2 / AWS S3 integration (`tests/s3_real.rs`) remains UNVERIFIED** until executed against a dedicated test bucket with authorized credentials.
 
+
+## Phase 1.2 Operational Updates
+
+- **Upgrade:** no on-disk format change; Phase 1.1 stores open unchanged and Phase 1.2 stores are
+  readable by Phase 1.1 binaries. Upgrade strongly recommended: Phase 1.1 compaction could resurrect
+  deleted keys and reuse version numbers, a commit concurrent with in-process compaction could leave
+  the store unopenable, GC could delete segments under readers within the grace window, and
+  indexing failed on hosts with more than 2 cores (AUDIT.md).
+- **HTTP latency:** `nmm serve` now sets `TCP_NODELAY`; keep-alive clients no longer see a ~40 ms
+  delayed-ACK stall per response.
+- **Cross-namespace search:** `GET /v1/search?ns=a,b,c&q=…` (and `nmm search a,b,c …`) ranks the
+  union with global BM25; each hit carries `ns`. Partitions are searched in parallel.
+- **`NMM_INDEX_CACHE_NS`:** size it to the working set of namespaces. A miss reopens the partition
+  and replays its side log (~0.4 s per miss on a 1.45M-fragment namespace); results are unaffected.
+- **Compaction / GC:** `compact --prune-deleted` keeps the tombstone of a deleted key (versions stay
+  monotonic). GC grace now counts from the moment a manifest was superseded, so space from
+  compaction is reclaimed up to one grace period later. Compaction re-encodes partially-live groups
+  at the namespace's zstd level.
+- **Footprint (rustc 1.97, x86_64 Linux):** 11.23 MB stripped; idle `nmm serve` RSS 7.1 MiB on this
+  host. Index build at 4.08M fragments: 63.9 s, 1.31 GB peak RSS; index on disk ≈ 21 % of logical.
+- **Platforms:** x86_64 Linux tested natively; aarch64 Linux tested under qemu-user; Windows
+  compiles (not executed); macOS not built. Real S3/R2 still UNVERIFIED.
