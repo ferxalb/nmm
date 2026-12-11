@@ -77,3 +77,17 @@ Write ack = segments uploaded (PUT, multipart > 64 MiB) **then** `manifest/<seq+
 `If-None-Match: *`. Reads served from NVMe cache with ranged GETs on miss. Prerequisites before
 building it: verify R2/S3 conditional-PUT semantics and list-after-write consistency against the
 real services; measure PUT latency for group commit sizing; implement manifest checkpoints (R1/R2).
+
+## Phase 1.1 Operational Updates
+
+- **Binary & footprint (`x86_64-unknown-linux-gnu`):** `11.13 MB` stripped (`86.98 MB` with debuginfo), dynamic deps limited to `libc`, `libm`, `libgcc_s`; CLI startup `3.89 ms` p50; idle `nmm serve` RSS `5.23 MiB`. macOS and Windows native builds remain untested in this environment.
+- **Per-namespace index cache:** Set `NMM_INDEX_CACHE_NS` (default `64`) to cap open namespace Tantivy partitions in RAM under multi-tenant/multi-namespace workloads. Deleting `$NMM_STORE/index` and running `nmm index --rebuild` cleanly migrates format-v1 indexes to format-v2.
+- **Compaction & GC:**
+  ```bash
+  nmm compact --keep-versions 3 --prune-deleted --dry-run   # preview version/chunk reclamation
+  nmm compact --keep-versions 3 --prune-deleted             # rewrite sparse segments, preserving named snapshots & active pins
+  nmm checkpoint                                            # persist catalog checkpoint for O(1) open
+  nmm gc --grace-secs 3600                                  # reclaim unreferenced segments older than grace window
+  ```
+- **Remote S3/R2 status:** `S3Backend` (`s3.rs`) is implemented and spec-hardened (streaming multipart, `If-None-Match: *`, `x-amz-meta-write-id`, R2 vs AWS `409` handling) and verified against an in-process fault-injecting emulator (`tests/s3_emulated.rs`). **Real Cloudflare R2 / AWS S3 integration (`tests/s3_real.rs`) remains UNVERIFIED** until executed against a dedicated test bucket with authorized credentials.
+

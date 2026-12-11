@@ -191,3 +191,13 @@ I/O failure, simulated ENOSPC). The S3/R2 backend is designed but **not implemen
   `grace > lease + clock skew`.
 - **S3 backend** (`s3.rs`): see D1–D3 semantics; acknowledgement means manifest and segments are readable remotely.
 - Risks R1/R2 (manifest growth, full in-RAM catalog) remain; R3 (real object storage) is implemented but unvalidated; R4 (power loss) and R5 (compaction) remain open.
+
+## 11. Phase 1.1 additions (see PHASE1.1.md and RESEARCH.md)
+- **Per-namespace index partitioning (format v2, `nmm-index`):** `index/meta.json` tracks global `seq` and namespace partition inventory; each namespace lives in `index/ns/<ns>/{tantivy,frags.log}`. Queries execute pure Block-Max WAND with no cross-namespace `ns` filter clause (**1.84×–2.92× faster warm p95** on 1.83M real occurrences). Open partitions are managed by a bounded LRU cache (`NMM_INDEX_CACHE_NS`, default `64`) with lazy loading on first access.
+- **Retention-aware compaction & snapshot pins (`nmm-core`, `nmm compact`):**
+  - Backward-compatible `orig_seq: Option<u64>` (`TAG_PUT_SEQ = 4`, `TAG_DEL_SEQ = 5`) preserves exact `Selector::AsOfSeq` visibility when retained versions are rewritten into a newer compacted segment.
+  - Reader/snapshot pins (`pin/<id>.json`, optional TTL) via `pin_snapshot`/`unpin`/`active_pins` are honored by both `Store::gc()` and `Store::compact()`.
+  - `Store::compact()` copies fully-live `Raw`/`Zstd`/`ZstdGroup` frames verbatim (zero re-compression) and repacks only partially-live group frames; `Store::refresh()` atomically reloads state across non-append compacted manifests.
+- **S3/R2 spec hardening (`s3.rs`):** Adds `x-amz-meta-write-id` on conditional `PUT`s, distinguishes R2 `409 ObjectLockedByBucketPolicy` (retryable) from AWS S3 `409 ConditionalRequestConflict` (precondition failure), streams multipart uploads from disk in `part_size` buffers, and reconciles `404 NoSuchUpload` on ambiguous `CompleteMultipartUpload`. Real-service R2/S3 testing remains **UNVERIFIED** pending dedicated credentials/bucket.
+- **Simulated power-loss testing (`PowerLossBackend`, `tests/power_loss.rs`):** Records every write/sync/link/delete barrier and replays crash images with unsynced drops, torn writes, and reordered manifests (distinguishing SIGKILL, simulated power loss, physical power loss, and remote durability).
+
