@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/nmm-core", "crates/nmm-index", "crates/nmm-cli"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"

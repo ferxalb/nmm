@@ -9,8 +9,16 @@
 //! - versions are strictly increasing per key and never reused,
 //! - deep verify is clean; reopen (with and without checkpoint) preserves all of the above.
 //! Seeds are deterministic; `NMM_MODEL_SEEDS` raises the number of sequences (default 64).
+//!
+//! Phase 1.4 (P0-C) adds fault-injected commits. About 1 in 6 transactions runs with an I/O
+//! error (EIO or ENOSPC) injected at one named commit boundary (`nmm_core::fault`). The error
+//! may come before or after the manifest is published. The test then reopens the store, as a
+//! crashed or confused writer would, and treats the outcome as ambiguous: the commit either
+//! happened completely (`seq` advanced; the model applies it) or not at all. `check` then proves
+//! atomicity and that no acknowledged write was lost.
 
 use nmm_core::chunker::ChunkParams;
+use nmm_core::fault::{self, Action, Rule};
 use nmm_core::store::{Selector, Store, StoreConfig};
 use nmm_core::{CompactOptions, Error, GcOptions, NsPolicy};
 use rand::{Rng, SeedableRng};
@@ -38,28 +46,57 @@ impl Model {
         self.keys.get(k)?.last()?.data.as_ref()
     }
     fn as_of(&self, k: &str, s: u64) -> Option<&Vec<u8>> {
-        self.keys.get(k)?.iter().rev().find(|v| v.seq <= s)?.data.as_ref()
+        self.keys
+            .get(k)?
+            .iter()
+            .rev()
+            .find(|v| v.seq <= s)?
+            .data
+            .as_ref()
     }
     fn protected(&self) -> Vec<u64> {
-        self.snaps.values().copied().chain(self.pins.iter().map(|p| p.1)).collect()
+        self.snaps
+            .values()
+            .copied()
+            .chain(self.pins.iter().map(|p| p.1))
+            .collect()
     }
 }
 
 fn blob(r: &mut ChaCha8Rng, pool: &mut Vec<Vec<u8>>) -> Vec<u8> {
     // Mix of fresh text, exact repeats (dedup) and edited repeats (partial dedup).
-    let words = ["alpha ", "beta ", "agent ", "memory ", "tool_call ", "{\"step\": 3}\n", "error\n", "diff --git\n"];
+    let words = [
+        "alpha ",
+        "beta ",
+        "agent ",
+        "memory ",
+        "tool_call ",
+        "{\"step\": 3}\n",
+        "error\n",
+        "diff --git\n",
+    ];
     match r.random_range(0..10) {
         0..=3 if !pool.is_empty() => pool[r.random_range(0..pool.len())].clone(),
         4..=5 if !pool.is_empty() => {
             let mut b = pool[r.random_range(0..pool.len())].clone();
             if !b.is_empty() {
                 let at = r.random_range(0..b.len());
-                b.splice(at..at, b"EDIT-".iter().copied().chain(r.random::<u32>().to_le_bytes()));
+                b.splice(
+                    at..at,
+                    b"EDIT-"
+                        .iter()
+                        .copied()
+                        .chain(r.random::<u32>().to_le_bytes()),
+                );
             }
             b
         }
         _ => {
-            let n = if r.random_bool(0.1) { r.random_range(0..64) } else { r.random_range(1_000..60_000) };
+            let n = if r.random_bool(0.1) {
+                r.random_range(0..64)
+            } else {
+                r.random_range(1_000..60_000)
+            };
             let mut v = Vec::with_capacity(n);
             while v.len() < n {
                 v.extend_from_slice(words[r.random_range(0..words.len())].as_bytes());
@@ -80,14 +117,22 @@ fn check(s: &Store, m: &Model, ctx: &str) {
         match (m.latest(k), &got) {
             (Some(want), Ok(g)) => assert!(want == g, "{ctx}: Latest {k} differs"),
             (None, Err(Error::NotFound(_))) => {}
-            (w, g) => panic!("{ctx}: Latest {k}: model {:?} store {:?}", w.map(|x| x.len()), g.as_ref().map(|x| x.len())),
+            (w, g) => panic!(
+                "{ctx}: Latest {k}: model {:?} store {:?}",
+                w.map(|x| x.len()),
+                g.as_ref().map(|x| x.len())
+            ),
         }
         for sq in m.protected() {
             let got = s.get_bytes("ns", k, Selector::AsOfSeq(sq));
             match (m.as_of(k, sq), &got) {
                 (Some(want), Ok(g)) => assert!(want == g, "{ctx}: AsOfSeq({sq}) {k} differs"),
                 (None, Err(Error::NotFound(_))) => {}
-                (w, g) => panic!("{ctx}: AsOfSeq({sq}) {k}: model {:?} store {:?}", w.map(|x| x.len()), g.as_ref().map(|x| x.len())),
+                (w, g) => panic!(
+                    "{ctx}: AsOfSeq({sq}) {k}: model {:?} store {:?}",
+                    w.map(|x| x.len()),
+                    g.as_ref().map(|x| x.len())
+                ),
             }
         }
         // Every version the store still has must be the model's exact bytes; versions increase.
@@ -96,11 +141,23 @@ fn check(s: &Store, m: &Model, ctx: &str) {
         for o in &sv {
             assert!(o.version > last, "{ctx}: {k} versions not increasing");
             last = o.version;
-            let mv = vs.iter().find(|v| v.version == o.version).unwrap_or_else(|| panic!("{ctx}: {k} v{} unknown to model", o.version));
-            assert_eq!(o.deleted, mv.data.is_none(), "{ctx}: {k} v{} deleted flag", o.version);
+            let mv = vs
+                .iter()
+                .find(|v| v.version == o.version)
+                .unwrap_or_else(|| panic!("{ctx}: {k} v{} unknown to model", o.version));
+            assert_eq!(
+                o.deleted,
+                mv.data.is_none(),
+                "{ctx}: {k} v{} deleted flag",
+                o.version
+            );
             assert_eq!(o.seq, mv.seq, "{ctx}: {k} v{} seq", o.version);
             if let Some(d) = &mv.data {
-                assert!(&s.get_bytes("ns", k, Selector::Version(o.version)).unwrap() == d, "{ctx}: {k} v{} bytes", o.version);
+                assert!(
+                    &s.get_bytes("ns", k, Selector::Version(o.version)).unwrap() == d,
+                    "{ctx}: {k} v{} bytes",
+                    o.version
+                );
             }
         }
     }
@@ -113,13 +170,25 @@ fn run(seed: u64) {
     let d = tempfile::tempdir().unwrap();
     let mut r = ChaCha8Rng::seed_from_u64(seed);
     let cfg = StoreConfig {
-        chunk: ChunkParams { min: 512, avg: 2048, max: 8192 },
+        chunk: ChunkParams {
+            min: 512,
+            avg: 2048,
+            max: 8192,
+        },
         segment_target: [16 << 10, 256 << 10, 64 << 20][r.random_range(0..3)],
         ..Default::default()
     };
     Store::init_local(d.path(), cfg).unwrap();
     if r.random_bool(0.5) {
-        Store::set_policy(d.path(), "ns", NsPolicy { group_bytes: Some([8 << 10, 64 << 10][r.random_range(0..2)]), ..Default::default() }).unwrap();
+        Store::set_policy(
+            d.path(),
+            "ns",
+            NsPolicy {
+                group_bytes: Some([8 << 10, 64 << 10][r.random_range(0..2)]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     }
     let mut s = Store::open_local_writer(d.path()).unwrap();
     let mut m = Model::default();
@@ -150,7 +219,11 @@ fn run(seed: u64) {
                             staged.push((k, Some(b)));
                         }
                         7..=8 => {
-                            let exists_in_txn = staged.iter().rev().find(|(sk, _)| sk == &k).map(|x| x.1.is_some());
+                            let exists_in_txn = staged
+                                .iter()
+                                .rev()
+                                .find(|(sk, _)| sk == &k)
+                                .map(|x| x.1.is_some());
                             let exists = exists_in_txn.unwrap_or_else(|| m.latest(&k).is_some());
                             if exists && !use_batch {
                                 t.delete("ns", &k).unwrap();
@@ -168,14 +241,70 @@ fn run(seed: u64) {
                     }
                 }
                 if use_batch && !batch.is_empty() {
-                    let items: Vec<nmm_core::BatchItem> = batch.iter().map(|(k, b)| nmm_core::BatchItem { key: k, data: b, meta: vec![] }).collect();
+                    let items: Vec<nmm_core::BatchItem> = batch
+                        .iter()
+                        .map(|(k, b)| nmm_core::BatchItem {
+                            key: k,
+                            data: b,
+                            meta: vec![],
+                        })
+                        .collect();
                     t.put_batch("ns", &items).unwrap();
                     staged.retain(|(_, v)| v.is_some());
-                    staged = batch.iter().map(|(k, b)| (k.clone(), Some(b.clone()))).collect();
+                    staged = batch
+                        .iter()
+                        .map(|(k, b)| (k.clone(), Some(b.clone())))
+                        .collect();
                 }
                 let was_empty = t.is_empty();
                 let prev_seq = m.seq;
-                let ci = t.commit().unwrap();
+                const POINTS: [&str; 7] = [
+                    "store.commit.before_manifest",
+                    "backend.create_if_absent.before_sync",
+                    "backend.create_if_absent.before_link",
+                    "backend.create_if_absent.after_link",
+                    "store.commit.after_manifest",
+                    "backend.put_file.before_rename",
+                    "backend.put_file.after_rename",
+                ];
+                let faulty = !was_empty && r.random_range(0..6) == 0;
+                let ci_seq = if faulty {
+                    let point = POINTS[r.random_range(0..POINTS.len())];
+                    let action = if r.random_bool(0.5) {
+                        Action::Eio
+                    } else {
+                        Action::NoSpace
+                    };
+                    let res = fault::scoped(
+                        vec![Rule {
+                            point: point.into(),
+                            nth: 1,
+                            action,
+                        }],
+                        || t.commit(),
+                    );
+                    match res {
+                        Ok(ci) => ci.seq, // the boundary was not on this commit's path
+                        Err(_) => {
+                            // Ambiguous outcome: reopen and read back what is durable.
+                            drop(s);
+                            s = Store::open_local_writer(d.path()).unwrap();
+                            let now = s.seq();
+                            assert!(
+                                now == prev_seq || now == prev_seq + 1,
+                                "{ctx}: seq {now} after a failed commit from {prev_seq} ({point})"
+                            );
+                            if now == prev_seq {
+                                // not published: nothing of the transaction may be visible
+                                check(&s, &m, &format!("{ctx} after failed commit at {point}"));
+                                continue;
+                            }
+                            now
+                        }
+                    }
+                } else {
+                    t.commit().unwrap().seq
+                };
                 if was_empty {
                     continue;
                 }
@@ -185,13 +314,33 @@ fn run(seed: u64) {
                 let mut next: BTreeMap<String, u64> = BTreeMap::new();
                 let mut changes = Vec::new();
                 for (k, v) in staged {
-                    let cur_latest = changes.iter().rev().find(|(ck, _): &&(String, Option<Vec<u8>>)| ck == &k).map(|(_, v)| v.clone())
-                        .unwrap_or_else(|| m.keys.get(&k).and_then(|x| x.last()).map(|x| x.data.clone()).unwrap_or(None));
+                    let cur_latest = changes
+                        .iter()
+                        .rev()
+                        .find(|(ck, _): &&(String, Option<Vec<u8>>)| ck == &k)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_else(|| {
+                            m.keys
+                                .get(&k)
+                                .and_then(|x| x.last())
+                                .map(|x| x.data.clone())
+                                .unwrap_or(None)
+                        });
                     let first_in_txn = !next.contains_key(&k);
-                    if first_in_txn && v.is_some() && cur_latest.as_ref() == v.as_ref() && m.keys.get(&k).and_then(|x| x.last()).is_some() {
+                    if first_in_txn
+                        && v.is_some()
+                        && cur_latest.as_ref() == v.as_ref()
+                        && m.keys.get(&k).and_then(|x| x.last()).is_some()
+                    {
                         continue; // unchanged
                     }
-                    let base = *next.get(&k).unwrap_or(&m.keys.get(&k).and_then(|x| x.last()).map(|x| x.version).unwrap_or(0));
+                    let base = *next.get(&k).unwrap_or(
+                        &m.keys
+                            .get(&k)
+                            .and_then(|x| x.last())
+                            .map(|x| x.version)
+                            .unwrap_or(0),
+                    );
                     next.insert(k.clone(), base + 1);
                     changes.push((k, v));
                     any = true;
@@ -199,17 +348,23 @@ fn run(seed: u64) {
                 if !any {
                     // Nothing visible changed, but the store may still have published a (no-op)
                     // manifest if it staged segments; follow its sequence number.
-                    m.seq = ci.seq;
+                    m.seq = ci_seq;
                     continue;
                 }
-                assert_eq!(ci.seq, prev_seq + 1, "{ctx}: commit seq");
-                m.seq = ci.seq;
+                assert_eq!(ci_seq, prev_seq + 1, "{ctx}: commit seq");
+                m.seq = ci_seq;
                 let mut ver: BTreeMap<String, u64> = BTreeMap::new();
                 for (k, v) in changes {
                     let e = m.keys.entry(k.clone()).or_default();
-                    let base = *ver.get(&k).unwrap_or(&e.last().map(|x| x.version).unwrap_or(0));
+                    let base = *ver
+                        .get(&k)
+                        .unwrap_or(&e.last().map(|x| x.version).unwrap_or(0));
                     ver.insert(k.clone(), base + 1);
-                    e.push(V { version: base + 1, data: v, seq: ci.seq });
+                    e.push(V {
+                        version: base + 1,
+                        data: v,
+                        seq: ci_seq,
+                    });
                 }
                 if let Some(n) = snap_name {
                     m.snaps.insert(n, prev_seq);
@@ -231,7 +386,12 @@ fn run(seed: u64) {
                 // asserts contract observables plus "whatever the store kept is exact".
             }
             70..=77 => {
-                s.gc(&GcOptions { grace: Duration::ZERO, keep_manifests: 2, ..Default::default() }).unwrap();
+                s.gc(&GcOptions {
+                    grace: Duration::ZERO,
+                    keep_manifests: 2,
+                    ..Default::default()
+                })
+                .unwrap();
             }
             78..=83 => {
                 if r.random_bool(0.5) {
@@ -264,8 +424,15 @@ fn run(seed: u64) {
 
 #[test]
 fn random_operation_sequences_match_reference_model() {
-    let n: u64 = std::env::var("NMM_MODEL_SEEDS").ok().and_then(|x| x.parse().ok()).unwrap_or(64);
-    for seed in 0..n {
+    let n: u64 = std::env::var("NMM_MODEL_SEEDS")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(64);
+    let first: u64 = std::env::var("NMM_MODEL_FIRST_SEED")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(0);
+    for seed in first..first + n {
         run(seed);
     }
 }

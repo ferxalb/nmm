@@ -29,3 +29,5 @@ rustc-ice-*.txt
 /bench-results/raw-tmp/
 *.nmm-store/
 __pycache__/
+/fuzz/artifacts/
+/fuzz/corpus/

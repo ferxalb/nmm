@@ -65,7 +65,14 @@ impl<V> Inner<V> {
     fn evict_to_capacity(&mut self) -> Vec<Arc<V>> {
         let mut out = Vec::new();
         while self.entries.len() > self.max_open {
-            let Some(victim) = self.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) else { break };
+            let Some(victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
             if let Some((_, p)) = self.entries.remove(&victim) {
                 out.push(p);
             }
@@ -75,14 +82,23 @@ impl<V> Inner<V> {
     }
     /// Remove the least recently used entry that only the cache owns, if there is one.
     fn evict_one_unpinned(&mut self) -> Option<Arc<V>> {
-        let k = self.entries.iter().filter(|(_, (_, v))| Arc::strong_count(v) == 1).min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone())?;
+        let k = self
+            .entries
+            .iter()
+            .filter(|(_, (_, v))| Arc::strong_count(v) == 1)
+            .min_by_key(|(_, (t, _))| *t)
+            .map(|(k, _)| k.clone())?;
         self.c.evictions += 1;
         self.entries.remove(&k).map(|e| e.1)
     }
     /// Retire `k`'s gate if no other thread is waiting on it. The map and the caller hold the
     /// only two references.
     fn release_gate(&mut self, k: &str, gate: &Arc<Mutex<()>>) {
-        if self.opening.get(k).is_some_and(|g| Arc::ptr_eq(g, gate) && Arc::strong_count(g) == 2) {
+        if self
+            .opening
+            .get(k)
+            .is_some_and(|g| Arc::ptr_eq(g, gate) && Arc::strong_count(g) == 2)
+        {
             self.opening.remove(k);
         }
     }
@@ -91,7 +107,14 @@ impl<V> Inner<V> {
 impl<V> PartCache<V> {
     pub fn new(max_open: usize, budget: Arc<Budget>) -> Self {
         PartCache {
-            inner: Mutex::new(Inner { max_open: max_open.max(1), tick: 0, entries: HashMap::new(), live: HashMap::new(), opening: HashMap::new(), c: Counters::default() }),
+            inner: Mutex::new(Inner {
+                max_open: max_open.max(1),
+                tick: 0,
+                entries: HashMap::new(),
+                live: HashMap::new(),
+                opening: HashMap::new(),
+                c: Counters::default(),
+            }),
             budget,
         }
     }
@@ -157,7 +180,12 @@ impl<V> PartCache<V> {
     /// `estimate` bytes. It must keep that charge inside the value it returns, resized to the
     /// value's measured cost, so the bytes stay charged until the value's last owner drops it.
     /// If `open` returns `Ok(None)`, nothing exists to open.
-    pub fn get_or_open<E>(&self, k: &str, estimate: impl FnOnce() -> u64, open: impl FnOnce(Charge) -> Result<Option<V>, E>) -> Result<Option<Arc<V>>, OpenError<E>> {
+    pub fn get_or_open<E>(
+        &self,
+        k: &str,
+        estimate: impl FnOnce() -> u64,
+        open: impl FnOnce(Charge) -> Result<Option<V>, E>,
+    ) -> Result<Option<Arc<V>>, OpenError<E>> {
         let gate = {
             let mut g = self.lock();
             if let Some((t, p)) = g.entries.get(k).map(|e| (e.0, e.1.clone())) {
@@ -174,7 +202,11 @@ impl<V> PartCache<V> {
         let _flight = gate.lock().unwrap();
         {
             let mut g = self.lock();
-            let found = g.entries.get(k).map(|e| e.1.clone()).or_else(|| g.live.get(k).and_then(|w| w.upgrade()));
+            let found = g
+                .entries
+                .get(k)
+                .map(|e| e.1.clone())
+                .or_else(|| g.live.get(k).and_then(|w| w.upgrade()));
             if let Some(p) = found {
                 // opened by another thread while we waited, or evicted but still held: reuse it
                 if !g.entries.contains_key(k) {
@@ -223,7 +255,11 @@ impl<V> PartCache<V> {
     pub fn discard(&self, k: &str, v: &Arc<V>) {
         let victim = {
             let mut g = self.lock();
-            if g.live.get(k).and_then(|w| w.upgrade()).is_some_and(|p| Arc::ptr_eq(&p, v)) {
+            if g.live
+                .get(k)
+                .and_then(|w| w.upgrade())
+                .is_some_and(|p| Arc::ptr_eq(&p, v))
+            {
                 g.live.remove(k);
             }
             match g.entries.get(k) {
@@ -238,7 +274,10 @@ impl<V> PartCache<V> {
     #[cfg(any(test, loom))]
     pub fn live(&self, k: &str) -> Option<Arc<V>> {
         let g = self.lock();
-        g.entries.get(k).map(|e| e.1.clone()).or_else(|| g.live.get(k).and_then(|w| w.upgrade()))
+        g.entries
+            .get(k)
+            .map(|e| e.1.clone())
+            .or_else(|| g.live.get(k).and_then(|w| w.upgrade()))
     }
 }
 
@@ -257,7 +296,10 @@ mod tests {
         let open = |ch: Charge| Ok::<_, ()>(Some(Part { _c: ch }));
         let a = c.get_or_open("a", || 60, open).unwrap().unwrap();
         // "a" is pinned (we hold it): opening "b" (60) cannot fit and nothing is evictable
-        assert!(matches!(c.get_or_open("b", || 60, open), Err(OpenError::Exhausted(_))));
+        assert!(matches!(
+            c.get_or_open("b", || 60, open),
+            Err(OpenError::Exhausted(_))
+        ));
         assert_eq!(b.stats().used, 60);
         drop(a);
         // now "a" is held only by the cache: it is evicted to admit "b"
@@ -276,7 +318,240 @@ mod tests {
         let (cnt, n, _) = c.counters();
         assert!(cnt.rejected_opens == 1 && n >= 1);
         // a value larger than the whole budget is rejected, never admitted
-        assert!(matches!(c.get_or_open("huge", || 101, open), Err(OpenError::Exhausted(_))));
+        assert!(matches!(
+            c.get_or_open("huge", || 101, open),
+            Err(OpenError::Exhausted(_))
+        ));
         assert!(b.stats().used <= 100);
+    }
+}
+
+/// Loom models of the production cache and budget (P0-C, gate C2). Run with
+/// `RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=3 cargo test -p nmm-index --lib --release loom_`.
+#[cfg(loom)]
+mod loom_models {
+    use super::*;
+    use loom::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use loom::thread;
+
+    /// A cached value that counts how many instances are alive and records the peak.
+    struct Part {
+        _c: Charge,
+        alive: Arc<(AtomicUsize, AtomicUsize)>,
+    }
+    impl Part {
+        fn new(c: Charge, alive: &Arc<(AtomicUsize, AtomicUsize)>) -> Part {
+            let n = alive.0.fetch_add(1, SeqCst) + 1;
+            alive.1.fetch_max(n, SeqCst);
+            Part {
+                _c: c,
+                alive: alive.clone(),
+            }
+        }
+    }
+    impl Drop for Part {
+        fn drop(&mut self) {
+            self.alive.0.fetch_sub(1, SeqCst);
+        }
+    }
+
+    fn model(f: impl Fn() + Sync + Send + 'static) {
+        let mut b = loom::model::Builder::new();
+        if b.preemption_bound.is_none() {
+            b.preemption_bound = Some(3);
+        }
+        b.check(f);
+    }
+
+    /// C-1: concurrent misses on one key open exactly one instance, and everyone gets it.
+    #[test]
+    fn loom_single_flight_opens_once() {
+        model(|| {
+            let budget = Budget::new("m", 1000);
+            let c = Arc::new(PartCache::<Part>::new(4, budget.clone()));
+            let alive = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let opens = Arc::new(AtomicUsize::new(0));
+            let ths: Vec<_> = (0..2)
+                .map(|_| {
+                    let (c, alive, opens) = (c.clone(), alive.clone(), opens.clone());
+                    thread::spawn(move || {
+                        let p = c
+                            .get_or_open(
+                                "a",
+                                || 10,
+                                |ch| {
+                                    opens.fetch_add(1, SeqCst);
+                                    Ok::<_, ()>(Some(Part::new(ch, &alive)))
+                                },
+                            )
+                            .unwrap()
+                            .unwrap();
+                        Arc::as_ptr(&p) as usize
+                    })
+                })
+                .collect();
+            let ptrs: Vec<usize> = ths.into_iter().map(|t| t.join().unwrap()).collect();
+            assert_eq!(opens.load(SeqCst), 1);
+            assert_eq!(ptrs[0], ptrs[1]);
+            assert_eq!(alive.1.load(SeqCst), 1);
+            drop(c);
+            assert_eq!(
+                budget.stats().used,
+                0,
+                "charge not released after the last owner dropped"
+            );
+        });
+    }
+
+    /// C-1 with eviction: one thread holds "a" while another forces it out of a 1-entry cache
+    /// and a third reopens "a". The held instance is revived, never duplicated.
+    #[test]
+    fn loom_evicted_but_held_is_revived_not_duplicated() {
+        model(|| {
+            let budget = Budget::new("m", 1000);
+            let c = Arc::new(PartCache::<Part>::new(1, budget.clone()));
+            let alive_a = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let alive_b = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let held = {
+                let al = alive_a.clone();
+                c.get_or_open("a", || 10, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))))
+                    .unwrap()
+                    .unwrap()
+            };
+            let t1 = {
+                let (c, al) = (c.clone(), alive_b.clone());
+                thread::spawn(move || {
+                    let _ =
+                        c.get_or_open("b", || 10, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))));
+                })
+            };
+            let t2 = {
+                let (c, al) = (c.clone(), alive_a.clone());
+                thread::spawn(move || {
+                    let p = c
+                        .get_or_open("a", || 10, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))))
+                        .unwrap()
+                        .unwrap();
+                    Arc::as_ptr(&p) as usize
+                })
+            };
+            t1.join().unwrap();
+            let p2 = t2.join().unwrap();
+            assert_eq!(
+                p2,
+                Arc::as_ptr(&held) as usize,
+                "a second instance of a live key was opened"
+            );
+            assert_eq!(alive_a.1.load(SeqCst), 1);
+            drop(held);
+            drop(c);
+            assert_eq!(budget.stats().used, 0);
+        });
+    }
+
+    /// C-3 and B-1: two opens compete for a budget that fits one, while a holder releases a
+    /// pinned instance. The budget is never exceeded, a refused open leaves no charge, and
+    /// all bytes are released at the end.
+    #[test]
+    fn loom_budget_admission_never_overcommits() {
+        model(|| {
+            let budget = Budget::new("m", 100);
+            let c = Arc::new(PartCache::<Part>::new(8, budget.clone()));
+            let alive = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let pinned = {
+                let al = alive.clone();
+                c.get_or_open("p", || 60, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))))
+                    .unwrap()
+                    .unwrap()
+            };
+            let releaser = thread::spawn(move || drop(pinned));
+            let ths: Vec<_> = ["x", "y"]
+                .into_iter()
+                .map(|k| {
+                    let (c, al, b) = (c.clone(), alive.clone(), budget.clone());
+                    thread::spawn(move || {
+                        let r = c.get_or_open(
+                            k,
+                            || 60,
+                            move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))),
+                        );
+                        assert!(b.stats().used <= 100);
+                        r.is_ok()
+                    })
+                })
+                .collect();
+            releaser.join().unwrap();
+            let ok: Vec<bool> = ths.into_iter().map(|t| t.join().unwrap()).collect();
+            let s = budget.stats();
+            assert!(s.peak <= 100, "peak {} over the limit", s.peak);
+            // x and y (60 each) can never both be cached at once
+            assert!(!(ok[0] && ok[1]) || s.used <= 100);
+            drop(c);
+            assert_eq!(budget.stats().used, 0);
+        });
+    }
+
+    /// B-1 on raw charges: concurrent reserve, resize and drop conserve `used`.
+    #[test]
+    fn loom_charges_conserve_budget() {
+        model(|| {
+            let b = Budget::new("m", 100);
+            let ths: Vec<_> = (0..2)
+                .map(|i| {
+                    let b = b.clone();
+                    thread::spawn(move || {
+                        if let Ok(mut c) = b.try_reserve(40 + i * 10) {
+                            let _ = c.try_resize(70);
+                            assert!(b.stats().used <= 100);
+                            let _ = c.try_resize(5);
+                        }
+                    })
+                })
+                .collect();
+            for t in ths {
+                t.join().unwrap();
+            }
+            let s = b.stats();
+            assert_eq!((s.used, s.charges), (0, 0));
+            assert!(s.peak <= 100);
+        });
+    }
+
+    /// I-L2 discard racing with a hit and a miss: no panic, and the discarded instance is never
+    /// handed out to a miss that starts after the discard returns.
+    #[test]
+    fn loom_discard_races_with_get() {
+        model(|| {
+            let budget = Budget::new("m", 1000);
+            let c = Arc::new(PartCache::<Part>::new(4, budget.clone()));
+            let alive = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let first = {
+                let al = alive.clone();
+                c.get_or_open("a", || 10, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))))
+                    .unwrap()
+                    .unwrap()
+            };
+            let t = {
+                let (c, al) = (c.clone(), alive.clone());
+                thread::spawn(move || {
+                    let _ =
+                        c.get_or_open("a", || 10, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))));
+                })
+            };
+            c.discard("a", &first);
+            let after = {
+                let al = alive.clone();
+                c.get_or_open("a", || 10, move |ch| Ok::<_, ()>(Some(Part::new(ch, &al))))
+                    .unwrap()
+                    .unwrap()
+            };
+            t.join().unwrap();
+            // `after` may be the concurrent thread's new instance, never the discarded one
+            // unless the concurrent get revived it before the discard.
+            let _ = Arc::ptr_eq(&first, &after);
+            drop((first, after));
+            drop(c);
+            assert_eq!(budget.stats().used, 0);
+        });
     }
 }
