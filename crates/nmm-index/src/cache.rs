@@ -11,8 +11,10 @@
 //! - **C-3, byte admission.** An open first reserves its estimated cost from the [`Budget`]. If
 //!   the reservation fails, the cache evicts unpinned least-recently-used entries one at a time,
 //!   and only entries whose sole owner is the cache, because evicting a pinned one frees
-//!   nothing. If nothing can be evicted, the open is rejected with [`OpenError::Exhausted`]
-//!   rather than exceeding the budget.
+//!   nothing. If nothing can be evicted, the open waits (backpressure) for in-flight users to
+//!   unpin entries, retrying with backoff for at most the configured admission wait. It is
+//!   then rejected with [`OpenError::Exhausted`] rather than exceeding the budget. An open whose
+//!   estimate exceeds the whole budget is rejected at once.
 //! - **C-4, lock order.** The order is gate, then cache lock, then budget lock. The cache lock
 //!   is never held while `open` runs or while a victim is dropped. Victim drops can unmap
 //!   files and free memory, which may be slow.
@@ -20,6 +22,7 @@
 use crate::budget::{Budget, Charge, Exhausted};
 use crate::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counters {
@@ -29,6 +32,9 @@ pub(crate) struct Counters {
     pub opens: u64,
     pub rejected_opens: u64,
     pub revived: u64,
+    /// Opens that had to wait for pinned bytes to be released, and their total wait.
+    pub admission_waits: u64,
+    pub admission_wait_us: u64,
 }
 
 struct Inner<V> {
@@ -43,6 +49,10 @@ struct Inner<V> {
 pub(crate) struct PartCache<V> {
     inner: Mutex<Inner<V>>,
     budget: Arc<Budget>,
+    /// Longest time an open waits for pinned bytes before it is rejected (0: reject at once).
+    /// Stored as microseconds in a std atomic: it is configuration, written before use, so the
+    /// Loom models (which leave it 0) need not model it.
+    admission_wait_us: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug)]
@@ -116,7 +126,13 @@ impl<V> PartCache<V> {
                 c: Counters::default(),
             }),
             budget,
+            admission_wait_us: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub fn set_admission_wait(&self, d: Duration) {
+        self.admission_wait_us
+            .store(d.as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner<V>> {
@@ -176,6 +192,44 @@ impl<V> PartCache<V> {
         }
     }
 
+    /// [`reserve`](Self::reserve), and while only pinned entries stand in the way, retry with
+    /// exponential backoff (0.2 ms doubling to 5 ms) until the admission wait runs out. Entries
+    /// are unpinned when in-flight requests finish, so a short wait usually admits the open.
+    /// The caller holds only its key's gate while waiting, never the cache lock.
+    fn reserve_waiting(&self, bytes: u64) -> Result<Charge, Exhausted> {
+        let wait = Duration::from_micros(
+            self.admission_wait_us
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let mut started: Option<Instant> = None;
+        let mut backoff = Duration::from_micros(200);
+        loop {
+            match self.reserve(bytes) {
+                Ok(c) => {
+                    if let Some(t) = started {
+                        let mut g = self.lock();
+                        g.c.admission_waits += 1;
+                        g.c.admission_wait_us += t.elapsed().as_micros() as u64;
+                    }
+                    return Ok(c);
+                }
+                Err(e) => {
+                    let t = *started.get_or_insert_with(Instant::now);
+                    let left = wait.saturating_sub(t.elapsed());
+                    if bytes > e.limit || left.is_zero() {
+                        if started.is_some() && !wait.is_zero() {
+                            let mut g = self.lock();
+                            g.c.admission_wait_us += t.elapsed().as_micros() as u64;
+                        }
+                        return Err(e);
+                    }
+                    std::thread::sleep(backoff.min(left));
+                    backoff = (backoff * 2).min(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
     /// The cached instance for `k`, or one opened by `open`. `open` receives a charge of
     /// `estimate` bytes. It must keep that charge inside the value it returns, resized to the
     /// value's measured cost, so the bytes stay charged until the value's last owner drops it.
@@ -219,7 +273,7 @@ impl<V> PartCache<V> {
                 return Ok(Some(p));
             }
         }
-        let charge = match self.reserve(estimate()) {
+        let charge = match self.reserve_waiting(estimate()) {
             Ok(c) => c,
             Err(e) => {
                 let mut g = self.lock();
@@ -323,6 +377,46 @@ mod tests {
             Err(OpenError::Exhausted(_))
         ));
         assert!(b.stats().used <= 100);
+    }
+
+    #[test]
+    fn admission_waits_for_a_pin_to_be_released_then_rejects_after_the_deadline() {
+        let b = Budget::new("cache", 100);
+        let c: Arc<PartCache<Part>> = Arc::new(PartCache::new(64, b.clone()));
+        let open = |ch: Charge| Ok::<_, ()>(Some(Part { _c: ch }));
+        c.set_admission_wait(std::time::Duration::from_secs(5));
+        let a = c.get_or_open("a", || 60, open).unwrap().unwrap();
+        // another request finishes with "a" 50 ms from now: the open of "b" waits, then evicts it
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(a);
+        });
+        let t = std::time::Instant::now();
+        let bb = c.get_or_open("b", || 60, open).unwrap().unwrap();
+        releaser.join().unwrap();
+        assert!(t.elapsed() >= std::time::Duration::from_millis(40));
+        assert_eq!(b.stats().used, 60);
+        let (cnt, _, _) = c.counters();
+        assert_eq!((cnt.admission_waits, cnt.rejected_opens), (1, 0));
+        // with "b" pinned for good, the wait ends at the deadline with a rejection
+        c.set_admission_wait(std::time::Duration::from_millis(30));
+        let t = std::time::Instant::now();
+        assert!(matches!(
+            c.get_or_open("c", || 60, open),
+            Err(OpenError::Exhausted(_))
+        ));
+        assert!(t.elapsed() >= std::time::Duration::from_millis(30));
+        assert_eq!(c.counters().0.rejected_opens, 1);
+        // larger than the whole budget: rejected without waiting
+        c.set_admission_wait(std::time::Duration::from_secs(5));
+        let t = std::time::Instant::now();
+        assert!(matches!(
+            c.get_or_open("huge", || 101, open),
+            Err(OpenError::Exhausted(_))
+        ));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        assert!(b.stats().used <= 100);
+        drop(bb);
     }
 }
 

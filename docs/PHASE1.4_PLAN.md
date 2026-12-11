@@ -153,4 +153,28 @@ variance. Otherwise PARTIAL or NO-GO.
   it can be installed from a package registry.
 
 ## Amendments
-(none yet)
+
+These were recorded during execution. None changes a threshold. Each says when it was made
+relative to the measurements it concerns.
+
+- **M1, B2 method (after the first B2 run).** The first B2 run dropped the page cache before
+  every run (`DROP_CACHES=1`). Phase 1.3 measured with a warm page cache, so that run is not the
+  "reproduced Phase 1.3 workload". The gate is evaluated on the warm run
+  (`bench-results/p1.4/b2/`). The cold run is kept and reported as supplementary
+  (`bench-results/p1.4/b2-cold/`). The thresholds are unchanged.
+- **M2, B2 stores (before any B2 run).** The candidate's index writer garbage-collects the
+  legacy `frags.ckpt` that the baseline needs. Each binary therefore gets its own copy of the
+  scale store. The candidate copy's legacy checkpoints were renamed to generation names (format
+  unchanged), and segments are shared by hard link.
+- **M3, B3 working sets (before the first sweep; latency caveat found after it).** The eight real
+  partitions charge about 349 MiB in total. Working sets up to 8 × 512 MiB therefore use
+  hard-linked replicas of the real partitions under new namespace names (`bench/p14/sweep.py`).
+  The first sweep showed that replica namespaces have no keys in the store. Every candidate is
+  then invisible, and the search loop scans until exhaustion. Latency in cells that contain
+  replicas therefore measures that path and is not representative. B3's pass criterion (charged
+  bytes never above the budget), rejections, peaks and RSS are unaffected. Representative latency
+  under budget pressure comes from the cells without replicas.
+- **M4, backpressure (after the exploratory sweep).** The exploratory sweep with immediate
+  rejection gave 7–83 % 503s. A bounded admission wait (default 100 ms) was added, as P0-B's
+  "backpressure" requirement asks. The gate sweep runs the shipped default, and the
+  immediate-rejection results are kept (`b3-exploratory-nowait/`).

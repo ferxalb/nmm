@@ -97,6 +97,8 @@ in O(F).
 rename over `frags.ckpt` → fsync the directory. After a crash only a `frags.ckpt.<pid>.<n>.tmp`
 can remain (not cleaned automatically; harmless). On Windows, renaming over a mapped file can
 fail. That only skips the checkpoint (not executed on Windows: see PORTABILITY.md).
+*Superseded in Phase 1.4 (§5): publication now goes to a fresh generation name, and the writer
+removes temporary leftovers.*
 
 **Cost** (scale store, measured): checkpoints total 364 MB on disk for 247 MB of side logs
 (1.47×), adding 13 % to the 2.72 GiB index. Writing the largest one (swezero4_9, 1.45M
@@ -111,3 +113,39 @@ access then goes through bounds-checked slices of a validated length, with `from
 pointer casts, no alignment assumptions). The remaining risk is a third party truncating the
 file while it is mapped, which would raise SIGBUS on Unix (the same exposure as Tantivy's
 `MmapDirectory`). `NMM_INDEX_NO_MMAP=1` turns mapping off entirely.
+
+
+## 5. Phase 1.4 engineering notes
+
+Evidence and verdicts are in [PHASE1.4.md](PHASE1.4.md). Each topic has its own reference:
+[CONCURRENCY.md](CONCURRENCY.md) (locks, lock order, Loom, the `unsafe` inventory U1–U5),
+[RESOURCE_MODEL.md](RESOURCE_MODEL.md) (budgets), [FAILURE_MODEL.md](FAILURE_MODEL.md) (fault
+points, guarantees per failure, the SIGKILL campaign) and [INVARIANTS.md](INVARIANTS.md) (I-IX2
+amended, I-IX3a, I-IX5, I-IX6, I-B1, I-B2).
+
+**Why generations, not rename-over.** POSIX keeps a renamed-over or unlinked file alive for
+existing mappings. Windows refuses the rename. A unique name per publication makes publication
+the same on both, and it leaves deletion as the only operation that touches a file another
+process may have mapped. Deletion is done only by the writer, after the replacement is
+durable.
+
+**Why a lock file and not a lease.** The writer is a local process, so an OS lock is released
+by the kernel when the process dies, including on SIGKILL. A lease would need clocks and
+renewal. Remote, multi-host writers are out of scope (no distributed orchestration).
+
+**Why strict admission plus a short wait.** With strict admission and no wait, the budget is
+honoured, but concurrent readers that pin partitions turn into 503s. The exploratory sweep
+showed 7–83 % (PHASE1.4.md §B3). Waiting longer than a typical search (100 ms, against a 5 s
+HTTP deadline) converts most of them into small delays. A non-strict budget (RocksDB's
+`strict_capacity_limit=false`) was rejected: it would make the limit advisory.
+
+**Fault points.** `nmm_core::fault::hit("<name>")` costs one relaxed atomic load when no rule is
+installed. `NMM_FAULT=point@n=action` is read once per process. Actions: `kill` (SIGKILL self),
+`nospace` (ENOSPC), `eio`. Tests use `fault::scoped(rules, f)`, which is thread-local, so
+parallel tests do not interfere. Points are listed in FAILURE_MODEL.md §1.
+
+**Deliberately not done.** `store.rs` (1,987 lines) was not split. The P1-A rule allows a split
+only where the result is independently testable, and the commit path is covered as a whole by
+the model, power-loss and SIGKILL tests. A mechanical split would add risk without a test
+boundary. The cache and budget extraction from `nmm-index/lib.rs` was done, because Loom needed
+it.

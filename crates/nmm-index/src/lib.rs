@@ -76,6 +76,8 @@ const INDEX_FORMAT: u32 = 2;
 const DEFAULT_MAX_OPEN_NS: usize = 64;
 /// Default byte budget for cached partitions (heap + mapped checkpoint bytes), `NMM_INDEX_CACHE_BYTES`.
 const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
+/// Default bound on how long an open waits for pinned bytes (P0-B backpressure, `IndexOptions`).
+const DEFAULT_ADMISSION_WAIT_MS: u64 = 100;
 /// Fixed per-partition charge for state not measured by the side table: Tantivy index, reader
 /// and segment metadata, file handles (measured upper bound, RESOURCE_MODEL.md).
 const PARTITION_FIXED_BYTES: u64 = 256 << 10;
@@ -275,6 +277,9 @@ pub struct CacheStats {
     /// alive but uncached and reused (A5 revive).
     pub rejected_opens: u64,
     pub revived: u64,
+    /// Opens that waited for pinned bytes to be released (backpressure), and the total wait.
+    pub admission_waits: u64,
+    pub admission_wait_ms_total: f64,
     /// Byte budgets (P0-B): cached partitions, and index-update working memory.
     pub cache_budget: BudgetStats,
     pub writer_budget: BudgetStats,
@@ -411,6 +416,9 @@ pub struct IndexOptions {
     pub writer_bytes: Option<u64>,
     /// Open read-only even if the writer lock is free (`NMM_INDEX_READ_ONLY=1`).
     pub read_only: bool,
+    /// `NMM_INDEX_ADMISSION_WAIT_MS`: how long a partition open may wait for pinned bytes to be
+    /// released before it is rejected with `Busy` (default 100 ms; 0 rejects at once).
+    pub admission_wait_ms: Option<u64>,
 }
 
 impl Index {
@@ -451,10 +459,13 @@ impl Index {
         };
         let read_only = opts.read_only || writer_lock.is_none() || std::env::var("NMM_INDEX_READ_ONLY").is_ok_and(|v| v == "1");
         let writer_lock = if read_only { None } else { writer_lock };
+        let cache = PartCache::new(max_open, Budget::new("index-cache", cache_bytes));
+        let wait_ms = opts.admission_wait_ms.or_else(|| env_u64("NMM_INDEX_ADMISSION_WAIT_MS")).unwrap_or(DEFAULT_ADMISSION_WAIT_MS);
+        cache.set_admission_wait(std::time::Duration::from_millis(wait_ms));
         Ok(Index {
             dir: dir.to_owned(),
             meta: RwLock::new(meta),
-            cache: PartCache::new(max_open, Budget::new("index-cache", cache_bytes)),
+            cache,
             open_c: Mutex::new(OpenCounters::default()),
             writer_budget: Budget::new("index-writer", writer_bytes),
             _writer_lock: writer_lock,
@@ -498,6 +509,8 @@ impl Index {
             rejected_checkpoints: oc.rejected_checkpoints,
             rejected_opens: c.rejected_opens,
             revived: c.revived,
+            admission_waits: c.admission_waits,
+            admission_wait_ms_total: c.admission_wait_us as f64 / 1000.0,
             cache_budget: self.cache.budget().stats(),
             writer_budget: self.writer_budget.stats(),
             read_only: self.read_only,

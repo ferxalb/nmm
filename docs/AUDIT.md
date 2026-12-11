@@ -1,3 +1,68 @@
+# NMM — Phase 1.4 Audit (baseline `4355268` = Phase 1.3 merged, PR #4)
+
+Host: 4 vCPU Xeon @ 2.3 GHz (no PMU), 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline binary
+`nmm-base`, sha256 `8b83da58…7c0c`, built here from `4355268`. Scope: P0-A, the checkpoint
+safety audit, plus the concurrency and resource findings of P0-B and P0-C. The plan is in
+[PHASE1.4_PLAN.md](PHASE1.4_PLAN.md), the outcome in [PHASE1.4.md](PHASE1.4.md).
+
+## 1. Baseline verified
+- `origin/main` = `4355268`. All 28 pinned downloads and all 8 corpus manifests match
+  (`bench-results/p1.4/datasets-verify.txt`).
+- The scale store rebuilt with `nmm-base` verifies **5,529,677 fragments and 7,778,655
+  occurrences**, exactly as in Phases 1.2 and 1.3. Its build timings are not usable, because
+  compiles ran concurrently.
+
+## 2. Defects found and fixed
+
+Each confirmed defect has a regression test that **fails on `4355268` and passes on the
+branch**. The tests use only APIs that exist on the baseline, and
+`bench/p14/baseline_regressions.sh` runs them against both trees
+(`bench-results/p1.4/baseline-regressions.txt`: baseline 0/3, candidate 3/3).
+
+| ID | Area | Defect | Consequence | Fix | Test |
+|---|---|---|---|---|---|
+| F1 | Index ownership | A second `Index` on the same directory, whether in another process (`nmm search` while `nmm serve` runs) or in the same process, ran the writer's recovery on open. It truncated a side log whose last record looked torn, wrote checkpoints and created partitions. The "torn" tail can be the writer's append still in flight. | The writer's side log loses committed records while its Tantivy commit and in-memory table still reference them. Searches can then miss fragments, and the next writer open sees an inconsistent partition (the I-L2 class of damage). Delivered bytes stay hash-verified, so wrong content is never returned. | `index/WRITER.lock` (OS file lock). Only its holder is writable. Every other instance is read-only: no create, truncate, checkpoint or GC, and `update` returns `Error::ReadOnly`. `nmm index --rebuild` refuses to run while another writer holds the lock. | `non_writer_instance_never_truncates_an_in_flight_side_log`, `non_writer_instance_never_writes_checkpoints` |
+| F2 | Checkpoint publication | A crash between creating `frags.ckpt.<pid>.<n>.tmp` and renaming it left the temporary file forever. Nothing removed leftovers. | Unbounded disk leak, at up to one checkpoint-sized file per crash. | The writer's generation GC removes temporary files, superseded generations and rejected files after load and after each publication (I-IX6). | `writer_removes_temporary_checkpoint_leftovers_after_a_crash` |
+
+## 3. Issues found by analysis and fixed by construction
+
+These were not reproduced as failures on this host. The evidence column says why.
+
+| ID | Issue | Fix | Evidence |
+|---|---|---|---|
+| F3 | Publication by `rename` over `frags.ckpt` while readers had it mapped. On Windows, a rename over a mapped file fails, so checkpoint refresh would silently stop and replay cost would grow. On POSIX it is safe. | Every publication creates a fresh generation name. No mapped file is ever renamed over (I-IX2). | [mem], from Windows file semantics. Windows was cross-compiled only, not executed (PORTABILITY.md). |
+| F4 | The `unsafe` mmap SAFETY comment claimed more than NMM enforces. A checkpoint truncated by an *external* process gives SIGBUS. | The comment and I-IX2 now limit the claim to NMM's own writers. `NMM_INDEX_NO_MMAP=1` (heap copy) is the documented mitigation. | R14-1 (memmap2 docs). |
+| F5 | Replay of the uncovered side-log tail read the whole tail into one `Vec`: memory proportional to the log, for example after a corrupt checkpoint. | `replay_stream` reads 4 MiB pieces, carrying at most one record (64 KiB). | `side_log` fuzz target (streaming equals one-shot). |
+| F7 | HTTP intake: `tiny_http` accepts connections without bound, and each worker served whatever was queued, however old. | A bounded intake queue (`--queue-depth`) and a queueing deadline (`--deadline-ms`) give 503 with `Retry-After`. H4 was only half right: the channel to the committer was already bounded structurally, because each producer blocks on its reply. | `serve` metrics; P1-C overload runs. |
+
+## 4. Areas audited with no defect found
+- **Checkpoint parser and side-log replay.** No crash, no out-of-bounds access and no
+  divergence between the streaming and one-shot paths across the fuzz campaign (PHASE1.4.md
+  §C4 has exec counts), nor in the mutation test `checkpoint_parser_survives_mutations`.
+- **Store commit under SIGKILL** at 7 store and backend boundaries plus 7 index boundaries.
+  Over 95,115 acknowledged PUTs there were 0 lost acknowledged writes and 0 verify errors before
+  or after GC (FAILURE_MODEL.md §3).
+- **Reference models with faults at commit boundaries.** These are the store model (about 1 in 6
+  commits faulted) and the index model with a fresh-rebuild oracle. See PHASE1.4.md §C1 for seed
+  counts.
+- **Cache single flight, revive, budget conservation and discard race.** Loom found no
+  violation, and each model was shown to fail under a targeted mutation (`loom.txt`).
+
+## 5. Observations (not fixed; recorded for follow-up)
+- **O1 (performance).** A search on a namespace where *no indexed fragment is visible*, for
+  example after every key was deleted, makes the candidate loop widen `limit` until the
+  posting lists are exhausted. It is correct but O(matches). Found while building the B3
+  replica sweep (PHASE1.4_PLAN.md M3): 8.2 ms p50 against 0.6 ms. Possible fix: stop once the
+  partition's visible-key set is empty, or cap the widening. Risk register R-P1.
+- **O2 (liveness).** After an ambiguous commit error (for example an EIO at
+  `store.commit.after_manifest`), the same `Store` instance keeps conflicting until it is
+  reopened (FAILURE_MODEL.md R-5). This is safe, but needs an operator restart or a client
+  retry against a new instance.
+- **O3 (resources).** Tantivy reader heap and segment mmaps are not charged in bytes, only
+  bounded by `max_open` (RESOURCE_MODEL.md R-B1 and R-B2).
+
+---
+
 # NMM — Phase 1.3 Audit (baseline `ae04bd3` = Phase 1.2 merged + Rust 2024 migration)
 
 Audited on a 4-vCPU Xeon @ 2.3 GHz (AVX-512, no hardware perf counters), 15 GiB RAM, Linux 6.18,

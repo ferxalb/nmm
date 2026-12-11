@@ -278,3 +278,49 @@ the in-memory instance. Re-indexing after a crash skips versions the partition a
 opens went from 64–440 ms to 1.2–3.9 ms (warm page cache) and 8–15 ms (cold page cache). Churn p95
 went from 395.9 to 8.98 ms (median of 5 alternating reps), and peak RSS under churn from 1,007 to
 241 MiB. Hit lists are identical to Phase 1.2.
+
+## 14. Phase 1.4 changes (see PHASE1.4.md, INVARIANTS.md, CONCURRENCY.md, RESOURCE_MODEL.md, FAILURE_MODEL.md)
+
+**No change to the store format, the index format number, or the checkpoint file format.**
+
+**Compatibility.**
+- A Phase 1.4 binary opens Phase 1.3 indexes. It reads the legacy `frags.ckpt` as a candidate
+  (last in order).
+- As index writer, its generation GC replaces the legacy file once a generation exists. Until
+  then it keeps it, because it is the file in use.
+- A Phase 1.3 binary opening a Phase 1.4 index ignores `frags.<len>.<nonce>.ckpt` files and
+  replays the side log, which stays complete and authoritative. The cost is open time, never
+  correctness.
+- Mixing writers across versions on one directory is unsupported. A 1.3 writer takes no
+  `WRITER.lock`.
+
+**Checkpoint generations (`index/ns/<ns>/frags.{log_len:016x}.{nonce:016x}.ckpt`).**
+- **Write sequence:** `create_new` temporary file, then fsync, then mark read-only, then rename
+  to a fresh name (refused if the name exists), then fsync the directory.
+- **Nothing that may be mapped is renamed over, truncated or rewritten.**
+- **Load:** candidates are generations whose name length is ≤ the committed log length, newest
+  first, then legacy, with at most 3 tried. The name must equal the header's `log_len`. Load is
+  read-only.
+- **Removal:** only the index writer deletes, keeping the generation in use (I-IX2, I-IX3a,
+  I-IX6).
+
+**One writer per index directory.** `index/WRITER.lock` (OS lock, `File::try_lock`). Any
+other instance is read-only (I-IX5). `nmm search` from the CLI therefore never mutates an index
+that `nmm serve` owns.
+
+**Byte budgets.**
+- `Budget` is strict with RAII `Charge`s.
+- The partition cache admits an open by an estimated charge and corrects it to the measured
+  charge after the open.
+- It evicts only unpinned entries and keeps evicted-but-held partitions charged.
+- It waits up to 100 ms for pins to be released, and then answers `Error::Busy` (HTTP 503).
+- A separate writer budget reserves update working memory.
+- Details: RESOURCE_MODEL.md.
+
+**HTTP admission.** A bounded intake queue (`--queue-depth`, 256) and a queueing deadline
+(`--deadline-ms`, 5000). Overload, deadline and budget refusals answer 503 with
+`Retry-After: 1`.
+
+**Code structure.** `nmm-index/src/cache.rs` (generic `PartCache<V>`, single flight, revive,
+admission), `budget.rs`, `sync.rs` (Loom shim) and `nmm-core/src/fault.rs` (named fault points:
+env `NMM_FAULT`, or thread-scoped in tests). Lock order: CONCURRENCY.md §2.
