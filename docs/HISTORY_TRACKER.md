@@ -36,6 +36,179 @@
 
 ---
 
+## Session 6 — 2026-12-11 — Phase 1.4: Core Consolidation & Deterministic Stability
+
+- **Branch:** `claude/gifted-einstein-hze4ul`. Not merged, no PR.
+- **Start:** `4355268` (= `origin/main`, Phase 1.3 merged as PR #4).
+- **Goal (from the brief):** consolidate, not add features.
+  - P0-A: audit checkpoint safety.
+  - P0-B: byte-weighted budgets without regressing the Phase 1.3 churn result.
+  - P0-C: a deterministic correctness lab (≥ 10k model seeds, Loom, Miri, fuzzing, sanitizers,
+    SIGKILL at commit boundaries).
+  - P1: decomposition, I/O characterization, open-loop load, scale, portability.
+- **Environment:** the Phase 1.3 host: 4 vCPU Xeon @ 2.3 GHz, 15 GiB, Linux 6.18, ext4 on a
+  virtual disk, rustc 1.99.0 plus nightly for Miri, cargo-fuzz and TSan. No `perf` and no PMU.
+  cgroup v1 memory child groups are creatable. No S3/R2 credentials, and none were looked for.
+- **Report:** [PHASE1.4.md](PHASE1.4.md). **Plan with frozen gates:**
+  [PHASE1.4_PLAN.md](PHASE1.4_PLAN.md) (amendments M1–M5, each made before the run it
+  governs). **Acceptance matrix:** `bench-results/p1.4/acceptance.json`.
+
+### Timeline of events
+
+**S6-E01 · RESULT [measured].** Baseline frozen: `nmm-base` (sha256 `8b83da58…`) built from
+`4355268`, corpora re-verified (`datasets-verify.txt`), and the Phase 1.3 tests pass on the
+baseline. Gates and hypotheses H1–H5 written to PHASE1.4_PLAN.md before any measurement.
+
+**S6-E02 · ERROR (baseline defect F1) [measured].** A second `Index` on the same directory (for
+example `nmm search` while `nmm serve` runs) ran the writer's recovery. It could truncate a side
+log whose "torn" tail was the writer's in-flight append, and it wrote checkpoints. Found by
+auditing who may mutate index files. Tests `non_writer_instance_never_truncates_an_in_flight_side_log`
+and `non_writer_instance_never_writes_checkpoints` fail on `4355268`. **FIX:** `index/WRITER.lock`,
+and non-holders are read-only ([AUDIT.md](AUDIT.md) §Phase 1.4).
+
+**S6-E03 · ERROR (baseline defect F2) [measured].** A crash between creating a temporary
+checkpoint and renaming it leaked the file forever. **FIX:** immutable checkpoint generations
+`frags.<len>.<nonce>.ckpt`, never renamed over a mapped file, with writer-only GC of temporaries
+and superseded generations (I-IX2, I-IX6). Test `writer_removes_temporary_checkpoint_leftovers_after_a_crash`.
+
+**S6-E04 · DECISION.** Byte budgets: a strict `Budget` with RAII charges, and a generic
+`PartCache<V>` (single flight, revive, eviction of unpinned entries only) extracted from
+`lib.rs`. Extraction made Loom possible on the production code. Tantivy mmaps and reader heap
+are *not* charged, only bounded by `max_open` (RESOURCE_MODEL.md, R-4).
+
+**S6-E05 · RESULT [measured] (gate B2: FAIL).** Phase 1.3 churn, 5 alternating warm reps.
+Candidate p95 per rep: 10.57 / 9.57 / 9.92 / 9.64 / 9.85 ms. Baseline: 11.57 / 10.48 / 9.86 /
+9.97 / 9.99 ms. Hit lists are identical in all 10 runs, and VmHWM ≤ 234 MiB. The fail is a
+host-level margin, not a regression: the unchanged Phase 1.3 code measures a median of 9.99 ms
+here, against 8.98 ms in Session 5. Thresholds were not changed (`b2.tar.gz`).
+
+**S6-E06 · ERROR (own, method).** The first B2 run dropped the page cache before every run,
+which is not the Phase 1.3 method. Kept as the supplementary `b2-cold` (amendment M1), and the
+gate run was repeated warm.
+
+**S6-E07 · EXPERIMENT → DECISION [measured].** The first B3 sweep had strict admission without
+waiting: 0 over budget, but 7–83 % 503s, because in-flight searches pin partitions. That sweep
+was also contaminated by a concurrent build, and is kept as `b3-exploratory-nowait`. Added a
+bounded admission wait (100 ms default, `NMM_INDEX_ADMISSION_WAIT_MS`). In b64k4 with 4
+clients, 503s fell from 500 to 119. Final B3: **0 of 1,226 samples over budget** across 60
+cells, with 0 rejections in real-namespace cells (`b3.tar.gz`, `b3-diag.tar.gz`).
+
+**S6-E08 · LIMITATION [measured].** Replica namespaces used to reach 4–8× working sets search
+slowly (p50 8.2 ms against 0.6 ms): search on a namespace with no visible fragment widens to
+exhaustion (AUDIT O1, risk R-P1). The replica cells' latency is therefore not representative
+(amendment M3).
+
+**S6-E09 · RESULT [measured] (gate B4: PASS).** 1,500 s, 340,692 queries. Peak RSS over the last
+10 % is +6.1 MiB above the 10–20 % window (statistic fixed in M5 before the run, limit +16 MiB),
+with 0 budget samples over the limit (`b4/verdict.json`).
+
+**S6-E10 · RESULT [measured] (C1, C2).** Store model: seeds 0–9,999 pass, with fault injection at
+7 commit boundaries (4 shards of about 2,270 s). Index model, against a fresh rebuild: seeds
+0–323 pass. Loom: 5 models at preemption bound 3, and 3 deliberate mutations were each caught.
+
+**S6-E11 · ERROR (environment, own).** The disk filled twice. The first time, 8.1 GB of
+manifests in the SIGKILL store plus the Miri target killed the first 10k-seed shards at 827 s.
+While cleaning up, I deleted a live SIGKILL store, and that run was discarded and redone. **FIX:**
+the SIGKILL harness now runs `gc` plus a re-verify after every point (`post_gc_verify_errors`).
+The second time is S6-E16.
+
+**S6-E12 · ERROR (harness) → FIX.** SIGKILL v1 reported 2–5 "lost acknowledged writes" from
+`store.commit.after_manifest` on. These were later, unacknowledged PUTs to the same key that
+became durable: a correct ambiguous outcome. The harness now tracks pending sets per key. Main
+campaign: 37/42 kills landed, 95,115 acknowledged PUTs, 0 lost. The checkpoint supplement on a
+fresh store per point: 12/12 landed, 42,701 PUTs, 0 lost (`sigkill-main.json.gz`,
+`sigkill-ckpt.json.gz`).
+
+**S6-E13 · RESULT [measured] (C4, C5).**
+- Fuzzing: 7 targets × 30 min with ASan, about 286M executions, 0 crashes. `range` and `codec`
+  plateau within seconds (R-6). An LSan report on `range` was the target's own intentional
+  fixture leak.
+- TSan: 59/59 tests pass, and all 8 reports are in the `oneshot` crate under Tantivy, which
+  synchronizes with fences TSan cannot model. They are classified as false positives [read:
+  R14-8], not proven so.
+- The lifecycle test failed under TSan because it compared hit lists in tie order. Tantivy's
+  tie order depends on segment layout, so it is a test-oracle defect, now compared tie-aware.
+
+**S6-E14 · RESULT [measured] (C3) + LIMITATION.** Miri, Stacked Borrows: `nmm-core` record,
+manifest, segment and fault tests 5/5; `nmm-index` budget, cache and side-table checkpoint tests
+7/7.
+
+Unsupported under Miri, and the `cfg(miri)` changes made for each:
+- the zstd FFI test (excluded);
+- directory fsync (a no-op under Miri);
+- rayon hashing: Miri hashes on one thread, with the same digest. Under rayon, Stacked
+  Borrows reports UB inside `crossbeam-epoch` 0.9.21, which is third-party, risk R-12. Under
+  Tree Borrows the run passed that point but did not finish in 2 h.
+
+Two tests were too slow at full size, so Miri runs them with fewer seeds and a sparser stride.
+The first full run sat for more than an hour in one test before I scaled it. Evidence:
+`correctness/miri.txt`, `miri-logs.tar.gz`.
+
+**S6-E15 · ERROR (baseline defect H1, in a dependency) [measured].** P1-C open-loop run 1 showed
+single searches taking the full 30 s of a cell, while p99.9 was ≤ 55 ms. Hypothesis: something
+tied to cell boundaries. Diagnostic cells on a fresh server did not reproduce it. Reading
+tiny_http 0.12.0 (the latest release) found the cause. `TaskPool::spawn` queues a connection
+task when *any* thread counts as waiting, including threads already woken for an earlier task,
+so a burst strands connections until another closes. A targeted reproduction
+(`conn_burst.py`) showed stranding in 14 of 80 rounds. The new test `http_conn_burst` fails
+with 4 of 8 stranded. **FIX:** vendored `third_party/tiny_http` with a one-rule patch, applied
+through `[patch.crates-io]`. After it: 0 of 80 rounds and the test 10/10. P1-C was re-run on
+the fixed binary: below capacity p99 ≤ 32 ms, goodput held at 120–200 %, and recovery was
+immediate.
+
+**S6-E16 · LIMITATION [measured].** `serve` never runs GC, and each commit writes a full
+manifest (0.75–1.5 MB on the scale store). The P1-C run left about 15 GB of superseded
+manifests, and the next attempt filled the disk (PUT 500s; discarded). AUDIT O4, risk R-9.
+
+**S6-E17 · LIMITATION [measured].** No 503 at any P1-C load: the intake queue peaked at 122 of
+256 with ≤ 128 connections. The bounded queue limits server memory, but shedding was not
+exercised (AUDIT O5, R-11). Hypothesis H4 ("unbounded write queue") was only half right: the
+committer channel was already bounded structurally.
+
+**S6-E18 · RESULT [measured] (P1-B).** fio (5 reps) plus a commit-path probe:
+- fdatasync ≈ 90 µs, which suggests a host write cache;
+- link or rename publication 0.2–0.3 ms;
+- cold 4 KiB read ≈ 45 µs against ≈ 1.2 µs warm.
+
+I/O is not the bottleneck of the measured workloads. Power-loss durability cannot be verified
+from inside this VM (R-7).
+
+**S6-E19 · RESULT [measured] (portability).** aarch64 Linux under qemu-user: 77 pass, 0 fail.
+Windows: 13 test binaries compile, but Wine 9.0 is broken, so not executed. macOS: no SDK.
+
+**S6-E20 · RESULT [measured] (confirmatory B2 on the final binary).** Same method on `nmm-h1` (`74aac07b`), labelled confirmatory, so it
+does not replace the gate run. Median p95 is 9.90 ms (final) against 9.94 ms (baseline), and
+both binaries have 2 of 5 reps above 10 ms (range 8.8–12.3 ms). Hit lists are identical in all
+10 runs. The 10 ms threshold sits inside this host's spread, and the final code does not
+regress (`b2-confirm-final.tar.gz`).
+
+**S6-E21 · LIMITATION.** Not done: P1-D (10M fragments, competitors, LongMemEval), real R2/S3
+(no credentials), Windows and macOS execution, the `store.rs` split (no independently testable
+boundary, ENGINEERING.md §5), counter-based profiling (no PMU).
+
+### Decisions and rejected approaches
+- **Rejected:** strict admission without a wait (7–83 % 503s) and renaming checkpoints in place
+  (unsafe on Windows with mapped readers). A full rustfmt of `lib.rs` and `lifecycle.rs`
+  was also rejected, to keep the diffs scoped (AGENTS.md).
+- **Kept despite FAIL:** the B2 thresholds. Amendments M1–M5 changed methods (warm cache,
+  separate stores, replicas, backpressure, B4 statistic), never thresholds, and each was
+  written before its run.
+
+### Handoff
+
+**State:** verdict **PARTIAL**. The only failing P0 gate is B2's absolute latency threshold (1
+of 5 reps at 10.57 ms, no regression). Defects F1, F2 and H1 are fixed with regression tests,
+and no corruption, lost write or memory-safety defect is open. Everything is pushed on
+`claude/gifted-einstein-hze4ul`.
+
+**Next session, first:**
+1. B2 margin: keep hot partitions resident under count pressure, or make reader open cheaper.
+   Then re-run B2 with a fresh 5-rep set.
+2. Automatic manifest GC in `serve`, or an incremental manifest (R-9).
+3. Short-circuit search on namespaces with no visible keys (R-P1).
+4. P1-D at 10M fragments.
+5. A Windows runner for the checkpoint path.
+
 ## Session 5 — 2026-12-11 — Phase 1.3: Precision Engineering & Native Core Optimization
 
 - **Branch:** `claude/festive-franklin-fpf2dl`. The brief named `phase-1.3`, but this session can

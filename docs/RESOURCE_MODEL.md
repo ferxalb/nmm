@@ -99,3 +99,13 @@ The measured estimate error is in `PHASE1.4.md` §B.
 - **R-B3.** `HEAP_PER_LOG_BYTE = 4` was derived from Phase 1.3 profiles. If a fragment
   distribution has very short records, the ratio can be higher. In that case the
   under-estimate path above applies.
+- **R-B4 (disk, measured in P1-C).** Disk is not budgeted. Every commit writes a full JSON
+  manifest, about 0.75–1.5 MB on the 186k-object scale store, and `serve` never runs GC.
+  - A 2 % PUT mix at about 1,250 req/s gave about 16,700 group commits in 18 minutes and about
+    15 GB of superseded manifests. A second run filled the disk.
+  - `nmm gc --keep-manifests N` reclaims it (18 GB → 5.7 GB in 79 s).
+  - Until GC is automatic or manifests are incremental (ARCHITECTURE R1), schedule
+    `nmm gc` under sustained writes (AUDIT O4, PHASE1.4 risk R-9).
+- **R-B5 (connections).** Each open keep-alive connection holds one HTTP pool thread, and
+  nothing caps the number of connections (tiny_http accepts without bound). The intake queue
+  bounds queued *requests*, not connections (AUDIT F7, O5).

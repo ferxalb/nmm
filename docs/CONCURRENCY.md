@@ -28,6 +28,19 @@ instance could also publish checkpoints into the writer's directory. Regression 
 `tests/regressions_p14.rs`. All three fail on `4355268`, and the evidence is in
 `bench-results/p1.4/baseline-regressions.txt`.
 
+**HTTP threads (`nmm serve`).** The server runs these threads:
+- the accept thread, inside tiny_http;
+- tiny_http's pool, with one thread per open keep-alive connection that reads its requests;
+- `nmm-intake`, which moves requests into the bounded queue or answers 503;
+- `--threads` workers;
+- the committer;
+- `nmm-indexer`.
+
+Upstream tiny_http 0.12.0 could leave a new connection unread while its pool counted woken
+threads as free (Phase 1.4 H1). The vendored copy queues a connection only while waiting
+threads outnumber queued connections (`third_party/README.md`, `tests/http_conn_burst.rs`).
+Connections are not capped (RESOURCE_MODEL.md R-B5).
+
 ## 2. Lock inventory and order (nmm-index)
 
 Locks are listed outermost first. A thread only ever acquires locks in this order. Not every

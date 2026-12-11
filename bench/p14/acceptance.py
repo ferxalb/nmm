@@ -46,6 +46,7 @@ RISKS = [
     ("R-9", "disk grows without bound under sustained writes: full manifest per commit, no GC in serve", "high", "high"),
     ("R-10", "vendored tiny_http fork must track upstream", "medium", "low"),
     ("R-11", "load shedding starts only beyond --queue-depth in-flight requests", "medium", "medium"),
+    ("R-12", "Miri Stacked Borrows report inside crossbeam-epoch 0.9.21 (via rayon/BLAKE3 update_rayon)", "unknown", "unknown"),
 ]
 
 

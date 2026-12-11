@@ -1200,7 +1200,9 @@ mod tests {
     /// tail replay) yields exactly the reference table, in the same per-fragment order.
     #[test]
     fn checkpoint_generations_match_flat_reference() {
-        for seed in 0..40u64 {
+        // Miri interprets every instruction, so it runs a few seeds; native runs keep all 40.
+        let seeds = if cfg!(miri) { 3 } else { 40 };
+        for seed in 0..seeds {
             let d = tempfile::tempdir().unwrap();
             let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
             let mut s = NsSide::default();
@@ -1264,7 +1266,9 @@ mod tests {
 
         // every single-byte header corruption and a sample of body flips: never accepted silently
         // in the header; body flips are caught by verify_base (lazy body checksum, I-IX3).
-        for i in (0..good.len()).step_by(7) {
+        // Miri interprets every load, so it samples the bytes more sparsely.
+        let stride = if cfg!(miri) { 61 } else { 7 };
+        for i in (0..good.len()).step_by(stride) {
             let mut b = good.clone();
             b[i] ^= 0x41;
             put(&ck, &b);

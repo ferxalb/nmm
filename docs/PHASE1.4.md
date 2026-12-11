@@ -28,8 +28,16 @@ memory controller, rustc 1.99.0 (pinned) plus nightly for Miri, cargo-fuzz and t
 
 **Verdict: PARTIAL.** Every P0-A and P0-C gate that ran passed, and P0-B's budget gates passed,
 but **B2 fails its absolute latency threshold in 1 of 5 reps** (10.57 ms > 10 ms). The rule in
-the plan makes that a non-GO. No ranking change, no lost write and no memory-safety defect is
-open.
+the plan makes that a non-GO. A confirmatory run on the final binary, after the gate, shows the
+same picture for both the Phase 1.3 code and the final code: 2 of 5 reps above 10 ms each, with
+medians 9.94 and 9.90 ms. The threshold sits inside this host's run-to-run spread, and there is
+no regression. No ranking change, no lost write and no memory-safety defect is open.
+
+Defects fixed with regression tests: **F1** (a second index instance ran writer recovery),
+**F2** (leaked temporary checkpoints) and **H1** (stranded keep-alive connections in
+tiny_http's pool, found by the P1-C load runs). New operational limits are recorded instead
+of fixed: disk growth from per-commit manifests without GC in `serve` (R-9), and load shedding
+that never triggers below `--queue-depth` connections (R-11).
 
 | Gate | Status | Evidence (summary) |
 |---|---|---|
@@ -45,7 +53,7 @@ open.
 | B5 cgroup peak reported | PASS | Reported next to VmHWM for every B2/B3/B4 run. |
 | C1 ≥ 10,000 model seeds | PASS | Store model: seeds 0–9,999 pass, with fault injection at 7 commit boundaries. Index model: seeds 0–323 pass, checked against a fresh rebuild. §C1 |
 | C2 Loom | PASS | 5 models at preemption bound 3 on the production cache code. 3 mutations each caught. Rerun after the admission-wait change: 5/5. |
-| C3 Miri | ⟨C3⟩ | §C3 |
+| C3 Miri | PASS (scoped) | `nmm-core` record, manifest, segment, fault: 5/5. `nmm-index` budget, cache, side checkpoints: 7/7. zstd FFI test unsupported. A third-party Stacked Borrows report in `crossbeam-epoch` (via rayon) is avoided under `cfg(miri)` and recorded as R-12. §C3 |
 | C4 fuzz ≥ 30 min per target | PASS | 7 targets × 1,801 s with ASan, about 286M executions, 0 crashes and 0 oracle failures. `range` and `codec` plateau early. §C4 |
 | C5 ASan / TSan | PASS | TSan: 59/59 tests in `nmm-core` and `nmm-index`; 8 reports, all in third-party `oneshot` (fence synchronization, classified as false positives). ASan: 7 fuzz targets, 0 errors. §C5 |
 | C6 SIGKILL at commit boundaries | PASS | Main campaign: 37/42 kills landed. The 5 late checkpoint hits not reached in 60 s were then covered by the supplement, 12/12 on a fresh store per point. 95,115 acknowledged PUTs, **0 lost**, 0 verify errors before and after GC. §C6. |
@@ -76,6 +84,9 @@ open.
 - **Fault points** (`nmm_core::fault`): 14 named points across store commit, backend
   publication, index update and checkpoint publication. They are controlled by the `NMM_FAULT`
   environment variable or by thread-scoped rules in tests.
+- **HTTP connection pool fix (H1).** `tiny_http` 0.12.0 is vendored in `third_party/tiny_http`
+  with a one-rule patch to `TaskPool::spawn`, wired through `[patch.crates-io]`
+  (`third_party/README.md`). Test: `crates/nmm-cli/tests/http_conn_burst.rs`.
 - **No format change.** Phase 1.3 indexes open unchanged. Phase 1.3 binaries ignore
   generations and replay the side log (ARCHITECTURE.md §14).
 
@@ -91,6 +102,7 @@ Full audit: AUDIT.md §Phase 1.4.
 | F4 | by analysis | The mmap SAFETY claim was overstated for external truncation. | qualified (U1, I-IX2) |
 | F5 | by analysis | Replay buffer proportional to the uncovered tail. | `side_log` fuzz target |
 | F7 | by analysis | HTTP intake was unbounded. | bounded (I-B2); P1-C |
+| H1 | defect (dependency) | `tiny_http` pool stranded new keep-alive connections behind open ones (30 s stalls in P1-C run 1). | `http_conn_burst` fails before the fix (4 of 8 stranded) and passes 10/10 after it. `h1-conn-burst.txt`: 14/80 rounds before, 0/80 after. |
 
 Platform semantics: CONCURRENCY.md §5. On POSIX an unlinked mapped file stays valid. On
 Windows a delete of a mapped file fails and the writer retries at the next GC. Windows was not
@@ -311,7 +323,32 @@ admission wait, and `Arc`/`Weak` internals are not modelled.
 
 ### C3 — Miri
 
-⟨C3⟩
+`cargo +nightly miri test` (nightly 2026-12-10, Stacked Borrows, `-Zmiri-disable-isolation`) on
+the scoped modules of plan gate C3 (`bench-results/p1.4/correctness/miri.txt`; logs in
+`miri-logs.tar.gz`).
+- **`nmm-core`:** record, manifest, segment and fault tests: **5/5 pass**.
+  `segment::tests::write_parse_roundtrip` is *unsupported*: zstd is C code reached through FFI.
+- **`nmm-index`:** budget (1), cache (2) and side-table checkpoint tests (4): **7/7 pass**. That
+  covers checkpoint write, parse on heap bytes, generation load and rebase, the mutation
+  parser test, and corrupt-header rejection with log replay.
+
+Three adjustments were needed. Each applies only under `cfg(miri)` and leaves native behaviour
+unchanged:
+1. `sync_dir` skips the directory fsync, which Miri does not support.
+2. `verify_body` hashes on one thread (`update` instead of `update_rayon`, same digest).
+3. Two tests use fewer seeds (3 instead of 40) and a sparser corruption stride (61 instead of
+   7) so the interpreter can finish them.
+
+**Third-party finding (not NMM code).** With `update_rayon`, Miri's Stacked Borrows reported UB
+inside `crossbeam-epoch` 0.9.21 (`Local::element_of`), reached through rayon. Under Tree
+Borrows the run got past that point with only an integer-to-pointer-cast warning, but did not
+finish in 2 h. The report is recorded as risk R-12, not triaged further.
+
+**Not under Miri:** `chunker`/`hash` (> 9 min on one multi-MB test), the zstd codec (FFI),
+Tantivy, and the file-system and S3 backends. Fuzzing with ASan covers the parsers and codecs
+natively (§C4).
+
+**PASS** on the scoped modules, with the exclusions and the third-party report listed above.
 
 ### C4 — fuzzing
 
@@ -539,6 +576,7 @@ metrics, the run log).
 | R-9 | Disk growth under sustained writes: one full manifest per commit and no automatic GC in `serve` (AUDIT O4) | high / high (disk full, then PUT 500s) | `nmm gc --keep-manifests N` on a schedule (operator duty, now documented). Next: periodic GC in `serve`, or an incremental manifest (ARCHITECTURE R1). |
 | R-10 | Vendored `tiny_http` fork (H1 fix) must be kept in step with upstream | medium / low | A single-function patch, and `http_conn_burst` guards it. Next: report upstream, or move to an HTTP stack with a bounded connection model. |
 | R-11 | Load shedding starts only beyond `--queue-depth` requests in flight (AUDIT O5) | medium / medium | Size `--queue-depth` to at most the expected connection fan-in, or add a connection limit. |
+| R-12 | Miri Stacked Borrows report in `crossbeam-epoch` 0.9.21, reached via rayon from BLAKE3 `update_rayon` (`verify_body`) | unknown / unknown (third-party) | Tree Borrows passed the point but did not finish. Next: re-run on a newer crossbeam-epoch, or hash on one thread in production too (`verify_checkpoints` is off the hot path). |
 
 ## 8. Reproduce
 
