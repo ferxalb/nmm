@@ -1,0 +1,1 @@
+{"file": "bench-results/p1.6/accept/ingest.jsonl", "path": "total_wall_s", "stat": "median", "reps": 5, "base": [35.9985, 29.0725, 28.4315, 27.5538, 27.3132], "cand": [33.2078, 29.7821, 30.1594, 28.1374, 28.4155], "ratio": 1.0475, "ci95": [0.9225, 1.0608], "resamples": 10000, "seed": 15, "margin_upper": 1.1, "verdict": "PASS"}
