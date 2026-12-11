@@ -1,1 +1,1 @@
-{"bin_sha256": "f5ef4b1fab91b15d2c56f1b68b46342a139b7db4509a3708d36aebac030245ae", "store": "/home/user/runs/camp/v6st", "collector": "default", "queries": 1200, "hits_sha256": "70def3e4e8b4ed2bfd958cf268817b5df4735ffde24c6073b3eace86fda0bf3f"}
+{"bin_sha256": "f5ef4b1fab91b15d2c56f1b68b46342a139b7db4509a3708d36aebac030245ae", "store": "/home/user/runs/campv6/v6st", "collector": "default", "queries": 1200, "hits_sha256": "70def3e4e8b4ed2bfd958cf268817b5df4735ffde24c6073b3eace86fda0bf3f"}
