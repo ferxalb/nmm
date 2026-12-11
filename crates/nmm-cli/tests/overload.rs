@@ -258,6 +258,28 @@ fn commit_count_merges_bound_live_segments_between_timed_runs() {
     }
 }
 
+/// Regression (Phase 1.6, found by the disk-pressure campaign on `dea6414`): a merge budget below
+/// twice the default small-segment size (the Phase 1.5 disk-pressure configuration uses 2 MiB)
+/// made `serve` refuse to start after the planner bound became a hard check. It must start, and
+/// merge within the budget.
+#[test]
+fn a_small_merge_budget_starts_and_merges_within_it() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("s");
+    let args = ["--maintenance-secs", "1", "--merge-every-commits", "4", "--merge-max-input-bytes", "2097152"];
+    let (_srv, port) = start(&store, &args, None);
+    for i in 0..40 {
+        let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), format!("value {i}").as_bytes()).unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "PUT {i}: {r}");
+    }
+    let t0 = Instant::now();
+    while metric(port, "nmm_merge_total") < 1 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no merge ran with a 2 MiB budget");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(metric(port, "nmm_merge_input_bytes_total") <= metric(port, "nmm_merge_total") * 2097152);
+}
+
 #[test]
 fn a_grace_period_too_short_for_any_lease_is_refused() {
     let d = tempfile::tempdir().unwrap();

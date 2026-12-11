@@ -1,0 +1,2 @@
+nmm: error: merge options: min(segment target 67108864, max input 2097152) must be at least 2 x small bytes (8388608)
+rc 1

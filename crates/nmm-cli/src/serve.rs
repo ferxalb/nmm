@@ -821,7 +821,7 @@ fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::re
     }
 }
 
-pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits, maint: Maintenance) -> Result<()> {
+pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits, mut maint: Maintenance) -> Result<()> {
     let mut store = Store::open_local_writer(store_dir)?;
     // GC deletes unreferenced segments older than the grace period, and only the writer lease
     // (a transaction refuses to publish once its first upload is older than the lease) keeps that
@@ -837,6 +837,17 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
         }
     }
     if !maint.interval.is_zero() {
+        // Phase 1.6: the planner's bound needs min(segment target, --merge-max-input-bytes) >=
+        // 2 x small_bytes (S-M4). The CLI exposes only the input budget, so a budget below twice
+        // the default small-segment size (8 MiB) lowers the small-segment size to half the bound
+        // instead of refusing to start: the budget is honoured strictly and the proof holds.
+        // Default flags are unaffected (64 MiB budget, 64 MiB target).
+        let bound = maint.merge.group_bound(store.config().segment_target);
+        if bound < maint.merge.small_bytes.saturating_mul(2) {
+            let small = (bound / 2).max(1);
+            elog!("nmm: merge budget {bound} B is below 2 x small-segment size {}; small-segment size set to {small} B", maint.merge.small_bytes);
+            maint.merge.small_bytes = small;
+        }
         maint.merge.validate(store.config().segment_target).map_err(msg)?;
     }
     let store = Arc::new(store);

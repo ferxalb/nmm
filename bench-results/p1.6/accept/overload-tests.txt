@@ -1,0 +1,17 @@
+   Compiling nmm-cli v0.1.0 (/home/user/nmm/crates/nmm-cli)
+    Finished `release` profile [optimized + debuginfo] target(s) in 4.47s
+     Running tests/overload.rs (target/release/deps/overload-154475a0037dd5b9)
+
+running 9 tests
+test a_grace_period_too_short_for_any_lease_is_refused ... ok
+test connections_beyond_the_cap_get_503_with_retry_after_and_are_counted ... ok
+test an_unwritable_log_does_not_stop_the_writer ... ok
+test silent_connections_are_closed_after_the_io_timeout ... ok
+test writes_beyond_the_storage_budget_get_507_and_reads_keep_working ... ok
+test commit_count_merges_bound_live_segments_between_timed_runs ... ok
+test descriptor_exhaustion_does_not_stop_the_server ... ok
+test maintenance_bounds_manifests_and_segments_without_losing_writes ... ok
+test writes_refused_for_space_are_accepted_again_once_maintenance_reclaims_it ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.84s
+
