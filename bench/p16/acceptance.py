@@ -21,15 +21,15 @@ A = "bench-results/p1.6/accept/"
 
 GATES = [
     # id, tier, status, summary, evidence
-    ("R5-1", "P0", "PASS", "same-instance commit after an error at each publication boundary passes on 87ecf72 (crates/nmm-core/tests/reconcile.rs in the workspace suite)", A + "workspace-tests-cand2.txt"),
-    ("R5-2", "P0", "PASS", "Ok / Aborted / Indeterminate outcome tests (local and remote emulation) pass on 87ecf72", A + "workspace-tests-cand2.txt"),
+    ("R5-1", "P0", "PASS", "same-instance commit after an error at each publication boundary passes on 87ecf72 (crates/nmm-core/tests/reconcile.rs in the workspace suite)", A + "workspace-tests-cand2-names.txt"),
+    ("R5-2", "P0", "PASS", "Ok / Aborted / Indeterminate outcome tests (local and remote emulation) pass on 87ecf72", A + "workspace-tests-cand2-names.txt"),
     ("R5-3", "P0", "PASS", "store model, 10,000 seeds with fault injection and no reopen after a failed commit: 0 failures (2,724 s)", A + "model-10000.txt"),
     ("R9-1", "P0", "PASS", "same 10,000-seed model with merges (6,289 published, 3,851 of them split-phase groups published after concurrent commits, 947 stale groups dropped), pins, snapshots, GC at grace 0 incl. 2,105 fault-stopped GC runs: 0 failures", A + "model-10000.txt"),
     ("R9-2", "P0", None, "R9-2", A + "r9/bounded-cand2.json"),
     ("R9-3", "P0", "PASS", "primary (M1 mix, 5 ABBA reps, 300 s at 600 req/s, 2 % PUTs, scale store): write_bytes per acknowledged PUT, ratio of means 0.1492 [0.1402, 0.1570] vs threshold <= 0.20 (cand 31.3-38.2 KB vs base 220-236 KB per PUT); drained validity check (load + drain bytes) 0.1493 [0.1402, 0.1571], PASS", A + "r9-3.jsonl, " + A + "r9-3-pni.json, " + A + "r9-3-drained-pni.json"),
     ("R9-4", "P0", "PASS", "= V3 (rerun on 87ecf72)", A + "disk/"),
-    ("R11-1", "P0", "PASS", "connection-cap test passes on 87ecf72 (overload.rs, 10/10)", A + "workspace-tests-cand2.txt, " + A + "overload-tests.txt"),
-    ("R11-2", "P0", "PASS", "descriptor-exhaustion test passes on 87ecf72 (overload.rs)", A + "workspace-tests-cand2.txt"),
+    ("R11-1", "P0", "PASS", "connection-cap test passes on 87ecf72 (overload.rs, 10/10)", A + "workspace-tests-cand2-names.txt, " + A + "overload-tests.txt"),
+    ("R11-2", "P0", "PASS", "descriptor-exhaustion test passes on 87ecf72 (overload.rs)", A + "workspace-tests-cand2-names.txt"),
     ("R11-3", "P0", "PASS", "candidate dea6414, capacity 1,703.4 req/s: every offered request accounted for in all phases; at 200 %: 49,734 x 503, all with Retry-After; recovery criterion met (steady-state search p99 15.23 ms, no late seconds). Baseline e8eeafa on the same host: capacity 1,555.5 req/s, PASS", A + "r11/cand-verdict.json, " + A + "r11/base-verdict.json"),
     ("R11-4", "P0", "PASS", "every resource bounded and listed with a test; Phase 1.6 rows added (merge preparation, disk reservation, slot table, index batch window, catch-up trigger)", "docs/RESOURCE_MODEL.md"),
     ("R12-1", "P0", "PASS", "unchanged from Phase 1.5: Cargo.lock and Cargo.toml files are unchanged since 7652be7, so the crossbeam-epoch analysis applies to the same version", "docs/CONCURRENCY.md §7"),
@@ -96,7 +96,8 @@ def main():
     verdicts = {
         "local_core_stability": "GO" if not not_pass else ("FAIL" if fails else "NO-GO"),
         "local_core_stability_failing": fails,
-        "local_core_stability_if_owner_approves_V6prime_and_B2_waived": "not evaluated: requires owner decisions; see docs/PHASE1.6.md §7",
+        "pinned_regressions_failing": [g["id"] for g in gates if g["tier"] == "regression" and g["status"] == "FAIL"],
+        "owner_decisions": "V6' approval, proposed gates, admissibility of a B2 rerun: docs/EXTERNAL_VALIDATION_HANDOFF.md §5",
         "remote_durability": "BLOCKED",
         "portability": "PARTIAL",
         "production_readiness": "NO-GO",

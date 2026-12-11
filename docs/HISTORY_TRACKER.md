@@ -36,6 +36,122 @@
 
 ---
 
+## Session 8 — 2026-12-11 — Phase 1.6: Deterministic Core & Bounded Maintenance
+
+- **Branch:** `claude/great-johnson-h7499s`. Not merged, no PR.
+- **Start:** `7652be7`. Its tree reproduces the Phase 1.5 frozen candidate `90e446c` bit for bit, because `90e446c` and the closure evidence `c111cac` became unreachable after the Phase 1.5 squash. Historical reference: Phase 1.4 `e8eeafa`.
+- **Goal (from the brief):** resolve the Phase 1.5 blockers before Phase 2, with no new features. The blockers were R9-3 write amplification, R11-3/V4 recovery, V5 rebuild equality and V6. The brief set five workstreams:
+  - A: causal instrumentation first.
+  - B: split-phase maintenance.
+  - C: write-amplification arms.
+  - D: deterministic retrieval.
+  - E: acceptance and closure, with immutable historical gates.
+- **Constraints:**
+  - V1 (24 h) is not run, and no substitute is run.
+  - No threshold changes after a result.
+  - No CPU-heavy campaigns concurrently with performance runs.
+  - No production-readiness claim.
+- **Environment:** the Phase 1.5 host (4 vCPU, 15 GiB, Linux 6.18, ext4), rustc 1.99.0. No S3/R2 credentials, no Windows or macOS host, no power cuts.
+- **Report:** [PHASE1.6.md](PHASE1.6.md). **Plan (frozen at `e913de2`):** [PHASE1.6_PLAN.md](PHASE1.6_PLAN.md). **Matrix:** `bench-results/p1.6/acceptance.json`. **Closure:** [PHASE1_CLOSURE.md](PHASE1_CLOSURE.md) §0. **Handoff:** [EXTERNAL_VALIDATION_HANDOFF.md](EXTERNAL_VALIDATION_HANDOFF.md).
+- **Final candidate:** `87ecf72`, sha256 `ac1ace251ac3…12ac`. Measured candidate: `dea6414`, sha256 `dd36aa8b66bb…9c6e`.
+
+### Timeline of events
+
+**S8-E01 · DECISION.** Hypotheses HA1, HB1, HB2, HC1, HD1 and HD2, the arms, the thresholds and the stopping rules were frozen in PHASE1.6_PLAN.md before any production change (`e913de2`). Three amendments followed:
+- A1: the C4 trigger.
+- A2: the C2 time window only.
+- A3: C1 as update-sized writers.
+
+Each amendment was written before the first measurement of its arm, and none changes a gate.
+
+**S8-E02 · LIMITATION.** The Phase 1.5 baseline hash `409d14e9…` did not reproduce, because release builds embed absolute paths. The baseline was rebuilt as `nmm-base16` (`f5ef4b1f…45ae`) and re-measured in every paired campaign. All 8 datasets match Phase 1.5 (`datasets-verify.txt`).
+
+**S8-E03 · RESULT [measured] (HA1 supported; Phase 1.5 belief refuted).** Write attribution, using categorised counters and a counting Tantivy directory, on one 120 s M1-mix run of Phase 1.5 behaviour: 161 KB per PUT. Catalog checkpoints account for 77.3 % of attributed bytes, Tantivy commit for 8.1 %, Tantivy merge for 7.0 % and manifests for 7.0 % (`diag/a1-attribution.jsonl`). This refutes S7-E10's belief that "per-commit index updates dominate".
+
+**S8-E04 · RESULT [measured] (HB1 confirmed).** Of 11.81 s of writer-thread maintenance, `merge_install` took 11.69 s, of which 10.0 s was the catalog rebuild in `refresh`. The maximum pause was 313 ms and PUT p99 was 300.6 ms.
+
+**S8-E05 · RESULT [measured] (HD1 supported).** V5 diagnosis on `nmm-final`: 73 of 280 lists differ, and every difference is an equal-score reordering. A rebuild compared with another rebuild differs in 71 lists. With the canonical collector, 0/280 differ (`diag/d1-v5-final.json`, `d2-v5-canonical.json`). HD2 (custom BM25 statistics) was therefore not needed.
+
+**S8-E06 · ERROR → FIX.** The first canonical collector differed from the exhaustive reference by 1 ULP on `alpha bravo charlie`. The cause was that Block-Max WAND sums term scores in a different order than the union scorer. The fix rescores kept candidates with the plain scorer and sets the pruning slack to 2^-12. Regression test: `determinism.rs`, with three builds × 380 queries. In it, the legacy collector differs between builds in 10 cases and the canonical collector in 0.
+
+**S8-E07 · RESULT [measured] (HB2 confirmed).** Arm B, split-phase merges with slot-table installation: writer maximum pause 3.7 ms and PUT p99 11.5 ms, against 313 ms and 300.6 ms before. Bytes per PUT were 172 KB, about unchanged.
+
+**S8-E08 · RESULT [measured] (C arms).**
+- **C4**, checkpoint by uncovered segments: 79.7 and 91.8 KB per PUT in two reps.
+- **C2**, 1 s index batching: 47.8 KB per PUT, freshness p99 1.10 s.
+- **C1**, update-sized writers: 30.6 KB per PUT.
+- **C3** was rejected without a screen, because Tantivy merge output is about 0.7 KB per PUT.
+- **strace attribution:** syscall payload is about 10 KB per PUT and touched pages about 29 KB, against about 48 KB of `write_bytes`. The rest is filesystem metadata from file churn (`diag/strace-c2.json`). **[measured]**
+
+**S8-E09 · DECISION.** The planner's first-group exception was removed, not proven. The bound is now min(segment target, max input), and options with bound < 2 × small_bytes are refused. A split-phase case and valid-only merge options were added to the store model.
+
+**S8-E10 · ERROR → FIX (own).** Counting merge disk reservations against `--max-store-bytes` made `writes_refused_for_space…` fail 2/3. The fix counts reservations against physical free space only. This happened before the freeze.
+
+**S8-E11 · ERROR → FIX.** `store.merge.before_manifest` was not reached on the serve split-phase path. The hook was moved into `publish_merge`, the candidate was re-frozen as `dea6414`, and R9-3 was restarted from scratch.
+
+**S8-E12 · RESULT [measured] (acceptance on `dea6414`).**
+- **R9-3 PASS:** 0.1492 [0.1402, 0.1570]; drained check 0.1493.
+- **G-FRESH PASS:** p99 ≤ 1.101 s.
+- **G-MAINT PASS:** at most 3.5 s with debt and no merge.
+- **G-WP99 PASS:** 0.744 [0.643, 1.017].
+- **R11-3/V4 PASS:** capacity 1,703 req/s; the baseline also passes.
+- **V5 PASS:** 0/280.
+- **Ingest P-NI PASS.**
+- **LongMemEval PASS.**
+- **10,000-seed model PASS.**
+- **SIGKILL PASS:** 53/57 reached, 0 lost.
+- **Overload PASS:** 9/9.
+
+**S8-E13 · RESULT [measured] — FAIL (B2).** Churn retrieval P-NI: p95 0.973 [0.837, 1.365], so the upper bound is above 1.10. The width comes from candidate rep 1 (13.3 ms). The cold page cache of a freshly built store is a hypothesis **[untested]**. The gate was not rerun, as the protocol requires (`accept/b2/`).
+
+**S8-E14 · RESULT [measured] — FAIL (V6 as written); V6′ PASS (proposed).** Hit lists differ from the baseline in 576/1,200 lists on the base store and 561/1,200 on the candidate store. Every difference is an equal-score reordering: 0 differences of any other kind. The candidate equals the reference collector 1,200/1,200 on both stores and is identical across two builds. The baseline's own two builds differ in 455 lists. Storage is within ±0.1 % (`accept/v6/`).
+
+**S8-E15 · ERROR → FIX (own, harness).** These were harness errors, not product defects:
+- `v6_hits.py` imported `churn.py`, which ran its `main` at import.
+- The baseline rejected `--maintenance-secs`.
+- `v6_compare.py` rounded scores to 5 decimals, which split 1-ULP pairs into 84 false "other" differences; it now compares with a relative tolerance of 1e-6.
+
+All three were fixed before the reported V6 numbers.
+
+**S8-E16 · ERROR → FIX (product, found by the campaign).** The disk-pressure harness passes a 2 MiB merge budget, and `dea6414` refused to start with it (`small-budget-on-dea6414.txt`). Candidate 2, `87ecf72`, clamps `small_bytes` to bound/2 instead, with the regression test `a_small_merge_budget_starts_and_merges_within_it`. The following gates were rerun on `87ecf72`:
+- disk pressure: 9/9 PASS;
+- overload tests: 10/10;
+- workspace tests: 110/110 pass;
+- R9-2: PASS, 48.1 MB vs a 104.3 MB bound.
+
+The change reaches no code path with default options, so the other gates carry over.
+
+**S8-E17 · DECISION (verdicts).**
+- **Local core stability: FAIL.** V6 as written and B2 fail. The three Phase 1.5 blockers pass.
+- **Remote durability: BLOCKED.**
+- **Portability: PARTIAL.**
+- **Production readiness: NO-GO.**
+
+V6′ and the proposed gates go to the owner and are not substituted for the historical gates.
+
+### Rejected approaches
+
+- Rebuilding the catalog after a merge on another thread. The slot table removes the rebuild instead.
+- Persistent index writers. They cannot change the commit or segment count (A3).
+- C3 merge-policy tuning.
+- Reservations counted against the store budget.
+- Removing fsyncs, or deferring work past the end of the benchmark. Both are forbidden by the brief, and neither was tried.
+
+### Handoff
+
+- **State:** final candidate `87ecf72`, built and hashed; all evidence is in `bench-results/p1.6/`; docs are updated:
+  - ARCHITECTURE §16;
+  - INVARIANTS: I-R1, S-M3, S-M4, S-K1, S-C2;
+  - RESOURCE_MODEL;
+  - CONCURRENCY §6a;
+  - FORMAT change-log (no format change);
+  - REGRESSIONS §1.6.
+- **Owner decisions:** approve V6′ and the proposed gates or reject them, and decide whether a B2 rerun with a warm-up rep is admissible (EXTERNAL_VALIDATION_HANDOFF.md §5).
+- **External items:** V1 24 h, real R2/S3, power loss and portability.
+- **Next technical step, if Phase 2 wants fewer bytes per PUT:** reduce file churn per index commit (R-25). This needs a format discussion first.
+
+---
+
 ## Session 7 — 2026-12-11 — Phase 1.5: Architectural Closure & Operational Resilience
 
 - **Branch:** `claude/zen-einstein-rb9162`. Not merged, no PR.

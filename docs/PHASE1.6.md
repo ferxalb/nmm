@@ -15,7 +15,7 @@ S-K1, S-C2 (amended) in [INVARIANTS.md](INVARIANTS.md). Machine-readable verdict
 | Baseline | Phase 1.4 `e8eeafa` built at `/home/user/nmm-base`: **`nmm-base16` = `f5ef4b1f…45ae`**. The Phase 1.5 baseline hash `409d14e9…` did not reproduce (release builds embed paths); the baseline is re-measured in every paired campaign |
 | Datasets | 8/8 `manifest_sha256` equal to Phase 1.5 (`bench-results/p1.6/datasets-verify.txt`) |
 | Measured candidate | `dea6414`, `nmm-cand` sha256 `dd36aa8b66bb3d30d6581a167083e34a2b2c9547f0668674588bee178bb99c6e`: every performance gate, R11-3, V5, V6, LongMemEval, the 10,000-seed model and SIGKILL ran on this binary |
-| **Final candidate** | **`87ecf72`**, `nmm-cand2` sha256 **`ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac`** (built at `/home/user/nmm`, `cargo build --release`, toolchain 1.99.0). It differs from `dea6414` only in `serve::run`: when `min(segment target, --merge-max-input-bytes)` < 2 × `small_bytes` (8 MiB), `small_bytes` is lowered to bound/2 instead of refusing to start. With default options (merge budget 1 GiB) that branch is not taken, so the measured gates carry over. The defect was found by the disk-pressure campaign, whose harness uses a 2 MiB budget. The gates that reach the change were rerun on `87ecf72` (protocol §5.4): disk pressure, overload tests, workspace tests and R9-2 |
+| **Final candidate** | **`87ecf72`**, `nmm-cand2` sha256 **`ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac`** (built at `/home/user/nmm`, `cargo build --release`, toolchain 1.99.0). It differs from `dea6414` only in `serve::run`: when `min(segment target, --merge-max-input-bytes)` < 2 × `small_bytes` (8 MiB), `small_bytes` is lowered to bound/2 instead of refusing to start. With default options (merge budget 1 GiB) that branch is not taken, so the measured gates carry over. The defect was found by the disk-pressure campaign, whose harness uses a 2 MiB budget. The gates that reach the change were rerun on `87ecf72` (protocol §5.4): disk pressure, overload tests, workspace tests (110/110, `workspace-tests-cand2-names.txt`) and R9-2. Later commits on the branch change only `docs/`, `bench/` and `bench-results/`; `git diff 87ecf72 -- crates` is empty |
 
 ## 1. Diagnostics (Workstream A), measured
 
@@ -87,7 +87,48 @@ which is why the gates use paired repetitions.
 
 ## 3. Acceptance
 
-SEC3
+Machine-readable matrix: `bench-results/p1.6/acceptance.json` (generator
+`bench/p16/acceptance.py`). Every acceptance measurement ran once on the frozen candidate. No
+threshold was changed after a result was seen. CPU-heavy correctness campaigns did not run
+concurrently with performance runs.
+
+### 3.1 Historical gates (verdict rule of PHASE1.5_PLAN.md §3, unchanged)
+
+| Gate | Status | Result |
+|---|---|---|
+| R5-1, R5-2 | PASS | reconcile and outcome tests pass in the workspace suite on `87ecf72` |
+| R5-3, R9-1 | PASS | 10,000-seed store model, 0 failures (2,724 s). It published 6,289 merges, of which 3,851 were split-phase groups published after concurrent commits, and dropped 947 stale groups. 2,105 GC runs were stopped by injected faults (`model-10000.txt`) |
+| R9-2 | PASS | rerun on `87ecf72` (`r9/bounded-cand2.json`): 480 s at 100 PUT/s, 4 KiB PUTs, grace 30 s. After equilibrium, obsolete bytes peaked at 48.1 MB against a configuration bound of 104.3 MB. Growth is attributable to live data, and there is no upward trend. 48,069 PUTs, 0 errors. Phase 1.5: 49.5 MB vs 105.3 MB |
+| **R9-3** | **PASS** | M1 mix, 5 ABBA reps. Write bytes per acknowledged PUT: ratio of means **0.1492 [0.1402, 0.1570]** (threshold ≤ 0.20). Candidate 31.3–38.2 KB per PUT, baseline 220–236 KB. Drained validity check: 0.1493 [0.1402, 0.1571], PASS. Phase 1.5 measured 0.789 |
+| R9-4 = V3 | PASS | rerun on `87ecf72`, 9/9 runs. Real ENOSPC on a 40 MiB tmpfs: 436 PUTs acknowledged, 1,104 refused and absent from the store. Plus 8 injected EIO/ENOSPC faults. 0 lost, 0 partial, 0 unexplained, verify clean before and after gc, recovery 40/40 |
+| R11-1, R11-2 | PASS | overload tests 10/10 on `87ecf72` (9/9 on `dea6414`) |
+| **R11-3 = V4** | **PASS** | capacity 1,703.4 req/s, every offered request accounted for. At 200 % load: 49,734 × 503, all with `Retry-After`. Recovery criterion met: steady-state search p99 15.23 ms, no late seconds. Baseline on the same host: capacity 1,555.5 req/s, PASS. Phase 1.5 FAILed this gate |
+| R11-4 | PASS | RESOURCE_MODEL.md rows for every new resource |
+| R12-1, R12-2 | PASS | dependencies unchanged since `7652be7` (Cargo.lock identical), so the Phase 1.5 analysis stands |
+| C-REG | PASS | every defect confirmed in this phase has a test that fails before the fix and passes after (REGRESSIONS.md §Phase 1.6) |
+| V1 | DEFERRED — EXTERNAL VALIDATION REQUIRED | not run, no substitute ([EXTERNAL_VALIDATION_HANDOFF.md](EXTERNAL_VALIDATION_HANDOFF.md)) |
+| V2 | PASS | SIGKILL at 57 instrumented point/hit pairs, of which 53 were reached. The 4 unreached pairs are `index.ckpt.*` at hit 40, and they are not claimed. 0 lost acknowledged writes, 0 verify errors, 0 missing searches; 28 ambiguous writes were found durable (`crash/sigkill.json`) |
+| **V5** | **PASS** | 120 s with 4 writers, 4 searchers, 2,425 merges, GC and checkpoints. **0/280** hit lists differ from a fresh rebuild; 80,161 citations byte-exact; 0 of 200 acknowledged tokens missing; verify OK. Phase 1.5 measured 71/280 |
+| **V6** | **FAIL** | the criterion is reported as historically written. Hit lists differ from the baseline binary on the same store: 576/1,200 lists on the base store and 561/1,200 on the candidate store, all reorderings among equal scores. Stored bytes are not identical: segment bytes are within the baseline's own run-to-run spread, and manifests are +41 B each for the operation id. Passing clauses: citations byte-exact (2,914/2,914), compression 6.19× identical, LongMemEval recall identical, ingest P-NI 1.0475 [0.9225, 1.0608] |
+| V7 | NOT-RUN | host and session time |
+
+### 3.2 Pinned regressions
+
+| Gate | Status | Result |
+|---|---|---|
+| **B2** (churn retrieval P-NI, margin 1.10) | **FAIL** | p95 ratio of medians **0.9734 [0.8373, 1.3652]**: the upper bound exceeds 1.10. p50 1.0117 [0.8953, 1.1976]; p99 0.9183 [0.8269, 1.3398]. The point estimates favour the candidate. The interval's width comes from candidate rep 1 (p95 13.3 ms against 8.7–10.0 ms in reps 2–5; baseline 9.7–10.6 ms). One hypothesis is the cold page cache of the freshly built store, but it was not tested. The gate was not rerun, as protocol §5.4 requires. Candidate hit lists are identical in every rep (sha256 `fa553deb…`) |
+| Ingest | PASS | wall-time P-NI 1.0475 [0.9225, 1.0608]; compression identical |
+| LongMemEval | PASS | every recall and evidence-coverage field equals the baseline; citations 2,914/2,914. The only difference is mean tokens delivered at the 8,192-token budget (8,165.20 vs 8,165.15), from tie order at the budget edge |
+
+### 3.3 Proposed gates (preregistered in PHASE1.6_PLAN.md §4.2/§4.3; owner approval pending; not part of the verdict rule)
+
+| Gate | Status | Result |
+|---|---|---|
+| G-WP99 | PASS | sequential 4 KiB PUT p99: ratio 0.7436 [0.6426, 1.0169] (Phase 1.5: ×2.00) |
+| G-FRESH | PASS | all 5 candidate reps under the M1 mix: freshness p99 ≤ 1.101 s, max 1.131 s (thresholds 3 s and 10 s) |
+| G-MAINT | PASS | longest interval with eligible merge work and no publish: 3.5 s (threshold 60 s). After the drain: index lag 0, GC deferred 0, merge debt 0 in every run |
+| V6′ | PASS | (i) candidate hit lists equal the exhaustive reference collector on 1,200/1,200 queries on both stores, and are identical across two independent builds. Every difference from the baseline is an equal-score reordering; the baseline's own two builds differ in 455 lists. (ii) Stored bytes are within ±0.1 % of the baseline: segment bytes within 0.0003 %, LongMemEval store +1,875 B |
+
 
 ## 4. Negative results and rejected approaches
 
@@ -116,11 +157,29 @@ SEC3
 ## 6. Reproduction
 
 ```
-cargo build --release                                     # candidate (dea6414)
+cargo build --release                                     # final candidate (87ecf72); dea6414 for the measured gates
 bench/p16/r9_abba.sh BASE CAND /home/user/stores/scale-base WORK bench-results/p1.6/accept/r9-3.jsonl 5 300
 python3 bench/p15/pni.py bench-results/p1.6/accept/r9-3.jsonl write_bytes_per_put --stat mean
 bench/p16/campaign.sh BASE CAND WORK [build gwp99 b2 v6 r11 ingest v5 lme model sigkill disk overload]
 python3 bench/p16/mix_run.py --bin BIN --src STORE --work W --label L --rep 0 --dur 120   # diagnostics
 python3 bench/p16/v5_diag.py BIN WORK 120 4 4                                           # V5 diagnosis
 cargo test --workspace --release
+python3 bench/p16/acceptance.py                           # writes bench-results/p1.6/acceptance.json
 ```
+
+## 7. Verdicts
+
+| Verdict | Status | Basis |
+|---|---|---|
+| **Local core stability** | **FAIL** | The three Phase 1.5 blockers now pass: R9-3 (0.149), R11-3/V4 and V5 (0/280). All integrity and crash gates are preserved. **V6 as historically written FAILs**, because the tie order changed by design. The pinned **B2** regression also FAILs at its upper confidence bound. Under the frozen rule (every P0 gate and V2–V6), the verdict is FAIL. The proposed V6′ passes and is reported separately; it does not replace V6 |
+| Remote durability | BLOCKED | no authorized R2/S3 bucket |
+| Portability | PARTIAL | Linux only; no platform code changed |
+| **Production readiness** | **NO-GO** | V1 deferred, remote durability blocked, power loss untested, local core stability not GO |
+
+What would change the local verdict needs owner decisions. These are listed in
+EXTERNAL_VALIDATION_HANDOFF.md §5:
+
+- approving V6′ as the successor criterion;
+- deciding whether a B2 rerun with a warm-up rep is admissible.
+
+Phase 1.6 does not make either decision itself.
