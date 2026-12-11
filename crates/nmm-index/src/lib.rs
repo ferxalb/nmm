@@ -56,6 +56,11 @@ pub const MAX_INDEX_OBJECT: u64 = 256 << 20;
 
 const INDEX_FORMAT: u32 = 2;
 const DEFAULT_MAX_OPEN_NS: usize = 64;
+/// Tantivy requires >= 15,000,000 bytes of indexing arena per writer thread. Phase 1.1 passed a
+/// fixed 32 MiB total, which only satisfied that on <= 2 threads: on any host with >= 3 cores every
+/// `update` failed with `InvalidArgument` (Phase 1.2 audit A6). 16 MiB/thread keeps the Phase 1.1
+/// 2-thread footprint (32 MiB) and scales linearly (max 8 threads = 128 MiB).
+const WRITER_ARENA_PER_THREAD: usize = 16 << 20;
 
 #[derive(Clone, Copy)]
 struct Occ {
@@ -75,6 +80,12 @@ struct NsSide {
     frag_head: Vec<u32>,
     by_hash: HashMap<[u8; 16], u32>,
     occs: Vec<Occ>,
+    /// Per-key cache of the latest visible version (Phase 1.2), parallel to `key_names`:
+    /// `epoch:32 | absent:1 | version:31`, valid only while `epoch` equals the partition's current
+    /// visibility epoch (see `NsPartition::vis_epoch`). 0 = unknown. Lets `search` resolve
+    /// fragments with thousands of occurrences with one `Store::head` per key per store state
+    /// instead of one per occurrence.
+    vis: Vec<std::sync::atomic::AtomicU64>,
 }
 
 const T_KEY: u8 = 2;
@@ -89,6 +100,7 @@ impl NsSide {
         let i = self.key_names.len() as u32;
         self.key_names.push(key.to_string());
         self.key_ids.insert(key.to_string(), i);
+        self.vis.push(std::sync::atomic::AtomicU64::new(0));
         log.u8(T_KEY);
         log.str(key);
         i
@@ -109,6 +121,7 @@ impl NsSide {
                     let i = self.key_names.len() as u32;
                     self.key_ids.insert(s.clone(), i);
                     self.key_names.push(s);
+                    self.vis.push(std::sync::atomic::AtomicU64::new(0));
                 }
                 T_FRAG => {
                     let h: [u8; 16] = d.take(16)?.try_into().unwrap();
@@ -159,6 +172,27 @@ struct NsPartition {
     side: RwLock<NsSide>,
     log: Mutex<File>,
     payload: Mutex<Payload>,
+    /// (store seq the visibility cache describes, its epoch). A new store seq starts a new epoch,
+    /// invalidating every cached entry at once.
+    vis_epoch: Mutex<(u64, u32)>,
+}
+
+impl NsPartition {
+    fn epoch_for(&self, store_seq: u64, side: &NsSide) -> u32 {
+        let mut g = self.vis_epoch.lock().unwrap();
+        if g.0 != store_seq || g.1 == 0 {
+            g.0 = store_seq;
+            g.1 = g.1.wrapping_add(1);
+            if g.1 == 0 {
+                // epoch counter wrapped: forget everything so no stale entry can match again
+                for v in &side.vis {
+                    v.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
+                g.1 = 1;
+            }
+        }
+        g.1
+    }
 }
 
 impl NsPartition {
@@ -207,6 +241,7 @@ impl NsPartition {
             side: RwLock::new(side),
             log: Mutex::new(log),
             payload: Mutex::new(payload),
+            vis_epoch: Mutex::new((u64::MAX, 0)),
         })
     }
 }
@@ -215,6 +250,10 @@ struct NsCache {
     max_open: usize,
     tick: u64,
     entries: HashMap<String, (u64, Arc<NsPartition>)>,
+    /// Every partition instance alive in this process, cached or not (e.g. evicted while an
+    /// `update` or a search still holds it). A miss first revives a live instance so that at most
+    /// one `NsPartition` per namespace exists at a time (Phase 1.2 audit A5).
+    live: HashMap<String, std::sync::Weak<NsPartition>>,
     hits: u64,
     misses: u64,
     evictions: u64,
@@ -226,6 +265,7 @@ impl NsCache {
             max_open: max_open.max(1),
             tick: 0,
             entries: HashMap::new(),
+            live: HashMap::new(),
             hits: 0,
             misses: 0,
             evictions: 0,
@@ -242,6 +282,10 @@ impl NsCache {
         None
     }
     fn insert(&mut self, ns: String, p: Arc<NsPartition>) {
+        self.live.insert(ns.clone(), Arc::downgrade(&p));
+        if self.live.len() > 2 * self.max_open + 16 {
+            self.live.retain(|_, w| w.strong_count() > 0);
+        }
         self.tick += 1;
         self.entries.insert(ns, (self.tick, p));
         while self.entries.len() > self.max_open {
@@ -268,6 +312,9 @@ pub struct Index {
     dir: PathBuf,
     meta: RwLock<IndexMeta>,
     cache: Mutex<NsCache>,
+    /// Serializes partition *opening* (cache misses only), so two threads missing on the same
+    /// namespace cannot open two instances. Cache hits never take it.
+    open_lock: Mutex<()>,
     update_lock: Mutex<()>,
     pub params: FragParams,
     pub threads: usize,
@@ -326,6 +373,9 @@ impl Query {
 #[derive(Debug, Serialize, Clone)]
 pub struct Hit {
     pub score: f32,
+    /// Namespace of the hit; set only by cross-namespace queries (`ns = "a,b,c"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ns: Option<String>,
     pub key: String,
     pub version: u64,
     /// Stable, verifiable reference: `nmm://ns/key?v=N#bytes=a-b&root=…`.
@@ -387,6 +437,7 @@ impl Index {
             dir: dir.to_owned(),
             meta: RwLock::new(meta),
             cache: Mutex::new(NsCache::new(max_open)),
+            open_lock: Mutex::new(()),
             update_lock: Mutex::new(()),
             params: FragParams::default(),
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8),
@@ -425,6 +476,18 @@ impl Index {
         {
             let mut c = self.cache.lock().unwrap();
             if let Some(p) = c.get(ns) {
+                return Ok(Some(p));
+            }
+        }
+        let _opening = self.open_lock.lock().unwrap();
+        {
+            let mut c = self.cache.lock().unwrap();
+            if let Some(p) = c.entries.get(ns).map(|e| e.1.clone()) {
+                c.insert(ns.to_string(), p.clone()); // opened by another thread while we waited
+                return Ok(Some(p));
+            }
+            if let Some(p) = c.live.get(ns).and_then(|w| w.upgrade()) {
+                c.insert(ns.to_string(), p.clone()); // evicted but still held: revive it
                 return Ok(Some(p));
             }
         }
@@ -520,7 +583,7 @@ impl Index {
             let todo = by_ns.remove(&ns).unwrap();
             let part = self.get_or_open_ns(&ns, true)?.unwrap();
             let mut writer: tantivy::IndexWriter<TantivyDocument> =
-                part.index.writer_with_num_threads(self.threads, 32 << 20)?;
+                part.index.writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
             let mut log = Enc::new();
 
             let mut i = 0;
@@ -645,6 +708,9 @@ impl Index {
         let t0 = Instant::now();
         let store_seq = store.seq();
         let index_seq = self.indexed_seq();
+        if q.ns.contains(',') {
+            return self.search_multi(store, q, t0, store_seq, index_seq);
+        }
 
         let Some(part) = self.get_or_open_ns(&q.ns, false)? else {
             return Ok(SearchResponse {
@@ -677,9 +743,15 @@ impl Index {
         let mut examined = 0u64;
         let mut timings = Timings::default();
         let mut seen_fno = std::collections::HashSet::new();
+        // Phase 1.1 rule kept deliberately: starting nearer k (k + max(k/2,4)) cut refs-only p95 by
+        // 18-24% but changed which equal-score documents survive the top-k boundary (Block-Max WAND
+        // prunes on score <= threshold), altering 4/4000 tuning-set hit lists. Rejected (REGRESSIONS.md).
         let mut limit = (q.k * 4).max(16);
         let mut budget_skips = 0usize;
         let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
+        // Visibility fast path: Latest selector, no time filters (prefix is checked per key).
+        let fast = matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
+        let epoch = if fast { part.epoch_for(store_seq, &side) } else { 0 };
 
         'outer: loop {
             let ti = Instant::now();
@@ -700,35 +772,11 @@ impl Index {
                 }
                 examined += 1;
                 let tr = Instant::now();
-                let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
-                let mut also = 0u32;
-                let mut oi = side.frag_head[fno as usize];
-                while oi != u32::MAX {
-                    let o = side.occs[oi as usize];
-                    oi = o.next;
-                    let key = &side.key_names[o.key as usize];
-                    if let Some(p) = &q.prefix {
-                        if !key.starts_with(p.as_str()) {
-                            continue;
-                        }
-                    }
-                    let Ok(info) = store.head(&q.ns, key, q.sel) else { continue };
-                    if info.version != o.version
-                        || q.since_ms.is_some_and(|s| info.ts_ms < s)
-                        || q.until_ms.is_some_and(|u| info.ts_ms > u)
-                    {
-                        continue;
-                    }
-                    match &first {
-                        None => first = Some((o, info)),
-                        Some((f, _)) => {
-                            also += 1;
-                            if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
-                                first = Some((o, info));
-                            }
-                        }
-                    }
-                }
+                let cached = if fast { resolve_latest_cached(store, &q.ns, &side, fno, epoch, q.prefix.as_deref()) } else { None };
+                let (first, also) = match cached {
+                    Some(r) => r,
+                    None => resolve_slow(store, q, &side, fno),
+                };
                 timings.resolve_us += tr.elapsed().as_micros() as u64;
                 let Some((o, info)) = first else { continue };
                 if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
@@ -741,7 +789,9 @@ impl Index {
                 }
                 let tf = Instant::now();
                 let text = if q.fetch || q.exact {
-                    let b = store.read_range(&info, o.off, o.len as u64)?;
+                    // Prefix decode + exact verification against the fragment's BLAKE3 (falls back
+                    // to whole-chunk verification on any mismatch): see Store::read_fragment.
+                    let b = store.read_fragment(&info, o.off, o.len as u64, &side.frag_hash[fno as usize])?;
                     Some(String::from_utf8_lossy(&b).into_owned())
                 } else {
                     None
@@ -753,6 +803,7 @@ impl Index {
                 delivered += o.len as u64;
                 hits.push(Hit {
                     score,
+                    ns: None,
                     key: info.key.clone(),
                     version: o.version,
                     reference: format!(
@@ -814,4 +865,297 @@ pub fn scan_exact(store: &Store, ns: &str, needle: &str, k: usize, sel: Selector
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod p12_tests {
+    use super::*;
+
+    /// A5: with `max_open` partitions, an evicted partition still held by an in-flight `update`
+    /// (or search) was re-opened from disk as a *second* instance. The second instance truncated
+    /// the side log the updater had just appended (later surfacing as "side log shorter than
+    /// committed") and was cached with a stale reader that never reloaded. One instance per
+    /// namespace must exist per process while any holder is alive.
+    #[test]
+    fn evicted_but_held_partition_is_reused_not_reopened() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open_or_create(d.path()).unwrap();
+        ix.set_max_open_ns(1);
+        let a1 = ix.get_or_open_ns("a", true).unwrap().unwrap();
+        let _b = ix.get_or_open_ns("b", true).unwrap().unwrap(); // evicts "a" from the LRU
+        let a2 = ix.get_or_open_ns("a", false).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&a1, &a2), "a second NsPartition instance was opened for a live namespace");
+    }
+}
+
+type Resolved = (Option<(Occ, Arc<ObjectInfo>)>, u32);
+
+/// Phase 1.1 resolution (any selector/filters): one `Store::head` per occurrence. Primary =
+/// smallest `(key, offset)` among visible occurrences; `also_in` = the other visible ones.
+fn resolve_slow(store: &Store, q: &Query, side: &NsSide, fno: u32) -> Resolved {
+    let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
+    let mut also = 0u32;
+    let mut oi = side.frag_head[fno as usize];
+    while oi != u32::MAX {
+        let o = side.occs[oi as usize];
+        oi = o.next;
+        let key = &side.key_names[o.key as usize];
+        if let Some(p) = &q.prefix {
+            if !key.starts_with(p.as_str()) {
+                continue;
+            }
+        }
+        let Ok(info) = store.head(&q.ns, key, q.sel) else { continue };
+        if info.version != o.version || q.since_ms.is_some_and(|s| info.ts_ms < s) || q.until_ms.is_some_and(|u| info.ts_ms > u) {
+            continue;
+        }
+        match &first {
+            None => first = Some((o, info)),
+            Some((f, _)) => {
+                also += 1;
+                if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
+                    first = Some((o, info));
+                }
+            }
+        }
+    }
+    (first, also)
+}
+
+/// Same result as [`resolve_slow`] for `Selector::Latest` without time filters, using the
+/// per-key visibility cache. Returns `None` to request the slow path (a commit raced with the
+/// query and the primary's cached version no longer matches the store).
+fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch: u32, prefix: Option<&str>) -> Option<Resolved> {
+    use std::sync::atomic::Ordering::Relaxed;
+    const ABSENT: u64 = 1 << 31;
+    const VMASK: u64 = ABSENT - 1;
+    let visible = |kid: u32, key: &str| -> Option<u64> {
+        let slot = &side.vis[kid as usize];
+        let e = slot.load(Relaxed);
+        if (e >> 32) as u32 == epoch {
+            return if e & ABSENT != 0 { None } else { Some(e & VMASK) };
+        }
+        let v = store.head(ns, key, Selector::Latest).ok().map(|i| i.version);
+        match v {
+            Some(x) if x < VMASK => slot.store(((epoch as u64) << 32) | x, Relaxed),
+            Some(_) => {} // too large to cache: always ask the store
+            None => slot.store(((epoch as u64) << 32) | ABSENT, Relaxed),
+        }
+        v
+    };
+    let mut first: Option<Occ> = None;
+    let mut also = 0u32;
+    let mut oi = side.frag_head[fno as usize];
+    while oi != u32::MAX {
+        let o = side.occs[oi as usize];
+        oi = o.next;
+        let key = &side.key_names[o.key as usize];
+        if prefix.is_some_and(|p| !key.starts_with(p)) {
+            continue;
+        }
+        if visible(o.key, key) != Some(o.version) {
+            continue;
+        }
+        match &first {
+            None => first = Some(o),
+            Some(f) => {
+                also += 1;
+                if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
+                    first = Some(o);
+                }
+            }
+        }
+    }
+    let Some(o) = first else { return Some((None, 0)) };
+    let info = store.head(ns, &side.key_names[o.key as usize], Selector::Latest).ok()?;
+    if info.version != o.version {
+        return None; // raced with a commit: let the slow path decide
+    }
+    Some((Some((o, info)), also))
+}
+
+/// BM25 statistics summed over several partitions: scoring every partition with these makes each
+/// document's score equal to its score in one index holding all the partitions' documents.
+struct GlobalStats<'a>(&'a [tantivy::Searcher]);
+
+impl tantivy::query::Bm25StatisticsProvider for GlobalStats<'_> {
+    fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::total_num_tokens(s, field)).sum()
+    }
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::total_num_docs(s)).sum()
+    }
+    fn doc_freq(&self, term: &tantivy::Term) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::doc_freq(s, term)).sum()
+    }
+}
+
+impl Index {
+    /// Cross-namespace search (`q.ns = "a,b,c"`), Phase 1.2.
+    ///
+    /// Ranking semantics (defined): **global BM25 over the union** of the selected namespaces'
+    /// fragment documents, where each (namespace, unique fragment) is one document. N, average
+    /// document length and per-term document frequency are summed over the partitions
+    /// ([`GlobalStats`]), so every score equals the score that document would get in a single index
+    /// holding all selected partitions. Candidates are consumed in (score desc, namespace asc,
+    /// per-partition Tantivy order) order. Exactness of the merge: a candidate is consumed only
+    /// once its score is strictly above the lowest score returned by every partition that may
+    /// still hold unseen documents (the watermark); otherwise all partitions are re-queried with a
+    /// 4x larger limit (as the single-namespace path grows its limit). Visibility, dedup within a
+    /// namespace, budget packing and verified fetch are exactly the single-namespace rules.
+    fn search_multi(&self, store: &Store, q: &Query, t0: Instant, store_seq: u64, index_seq: u64) -> Result<SearchResponse> {
+        let mut names: Vec<&str> = q.ns.split(',').filter(|x| !x.is_empty()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut parts: Vec<(String, Arc<NsPartition>)> = Vec::new();
+        for n in names {
+            nmm_core::keys::validate_ns(n)?;
+            if let Some(p) = self.get_or_open_ns(n, false)? {
+                parts.push((n.to_string(), p));
+            }
+        }
+        let searchers: Vec<tantivy::Searcher> = parts.iter().map(|(_, p)| p.reader.searcher()).collect();
+        let stats = GlobalStats(&searchers);
+        let queries: Vec<Box<dyn tantivy::query::Query>> = parts
+            .iter()
+            .map(|(_, p)| {
+                let mut parser = QueryParser::for_index(&p.index, vec![p.f_body]);
+                if q.exact {
+                    parser.set_conjunction_by_default();
+                }
+                parser.parse_query_lenient(&q.text).0
+            })
+            .collect();
+        let sides: Vec<_> = parts.iter().map(|(_, p)| p.side.read().unwrap()).collect();
+        let fast = matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
+        let epochs: Vec<u32> = parts.iter().zip(&sides).map(|((_, p), side)| if fast { p.epoch_for(store_seq, side) } else { 0 }).collect();
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut delivered = 0u64;
+        let mut truncated = false;
+        let mut examined = 0u64;
+        let mut timings = Timings::default();
+        let mut seen: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
+        let mut limit = (q.k * 4).max(16);
+        let mut budget_skips = 0usize;
+        'outer: loop {
+            let ti = Instant::now();
+            // Partitions are searched in parallel (Phase 1.2 H-C1); results are concatenated in
+            // partition order, so the merge below sees exactly the sequential candidate order.
+            let per: Vec<Result<(Vec<(f32, usize, u32)>, Option<f32>)>> = searchers
+                .par_iter()
+                .zip(queries.par_iter())
+                .enumerate()
+                .map(|(pi, (searcher, query))| {
+                    let top = searcher.search_with_statistics_provider(query.as_ref(), &TopDocs::with_limit(limit).order_by_score(), &stats)?;
+                    // a full page: this partition may hold more documents scoring up to its last score
+                    let full = if top.len() == limit { Some(top.last().map(|t| t.0).unwrap_or(f32::NEG_INFINITY)) } else { None };
+                    let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
+                    let mut out = Vec::with_capacity(top.len());
+                    for (score, addr) in top {
+                        let col = match cols.get(&addr.segment_ord) {
+                            Some(c) => c,
+                            None => {
+                                let c = searcher.segment_reader(addr.segment_ord).fast_fields().u64("fno")?;
+                                cols.entry(addr.segment_ord).or_insert(c)
+                            }
+                        };
+                        let fno = col.first(addr.doc_id).ok_or_else(|| Error::Corrupt("doc without fno".into()))? as u32;
+                        out.push((score, pi, fno));
+                    }
+                    Ok((out, full))
+                })
+                .collect();
+            let mut cands: Vec<(f32, usize, u32)> = Vec::new(); // (score, partition, fno)
+            let mut watermark = f32::NEG_INFINITY;
+            for r in per {
+                let (c, full) = r?;
+                if let Some(last) = full {
+                    watermark = watermark.max(last);
+                }
+                cands.extend(c);
+            }
+            timings.index_us += ti.elapsed().as_micros() as u64;
+            // stable: equal scores keep (partition asc = namespace asc, then Tantivy order)
+            cands.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let capped = limit >= 65_536;
+            let mut stopped_at_watermark = false;
+            for (score, pi, fno) in cands {
+                if !(score > watermark) && !capped {
+                    stopped_at_watermark = true;
+                    break;
+                }
+                if !seen.insert((pi, fno)) {
+                    continue;
+                }
+                examined += 1;
+                let (ns, _) = &parts[pi];
+                let side = &sides[pi];
+                let tr = Instant::now();
+                let mut qq = q.clone();
+                qq.ns = ns.clone();
+                let cached = if fast { resolve_latest_cached(store, ns, side, fno, epochs[pi], q.prefix.as_deref()) } else { None };
+                let (first, also) = match cached {
+                    Some(r) => r,
+                    None => resolve_slow(store, &qq, side, fno),
+                };
+                timings.resolve_us += tr.elapsed().as_micros() as u64;
+                let Some((o, info)) = first else { continue };
+                if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
+                    truncated = true;
+                    budget_skips += 1;
+                    if q.budget_bytes as u64 - delivered < 256 || budget_skips >= 2 * q.k.max(4) {
+                        break 'outer;
+                    }
+                    continue;
+                }
+                let tf = Instant::now();
+                let text = if q.fetch || q.exact {
+                    let b = store.read_fragment(&info, o.off, o.len as u64, &side.frag_hash[fno as usize])?;
+                    Some(String::from_utf8_lossy(&b).into_owned())
+                } else {
+                    None
+                };
+                timings.fetch_us += tf.elapsed().as_micros() as u64;
+                if q.exact && !text.as_deref().is_some_and(|t| t.contains(q.text.as_str())) {
+                    continue;
+                }
+                delivered += o.len as u64;
+                hits.push(Hit {
+                    score,
+                    ns: Some(ns.clone()),
+                    key: info.key.clone(),
+                    version: o.version,
+                    reference: format!("nmm://{}/{}?v={}#bytes={}-{}&root={}", ns, info.key, o.version, o.off, o.off + o.len as u64, info.root.short()),
+                    offset: o.off,
+                    len: o.len,
+                    line: o.line,
+                    object_root: info.root.to_hex(),
+                    fragment: side.frag_hash[fno as usize].iter().map(|b| format!("{b:02x}")).collect(),
+                    also_in: also,
+                    text: if q.fetch { text } else { None },
+                });
+                if hits.len() >= q.k {
+                    break 'outer;
+                }
+            }
+            if (!stopped_at_watermark && watermark == f32::NEG_INFINITY) || capped {
+                break; // every partition exhausted (or the cap was reached and everything consumed)
+            }
+            limit *= 4;
+        }
+        timings.total_us = t0.elapsed().as_micros() as u64;
+        Ok(SearchResponse {
+            query: q.text.clone(),
+            ns: q.ns.clone(),
+            store_seq,
+            index_seq,
+            stale: index_seq < store_seq,
+            hits,
+            delivered_bytes: delivered,
+            budget_bytes: q.budget_bytes as u64,
+            truncated_by_budget: truncated,
+            candidates_examined: examined,
+            timings,
+        })
+    }
 }

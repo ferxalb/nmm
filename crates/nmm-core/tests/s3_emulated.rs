@@ -18,6 +18,7 @@ struct Mock {
     /// answer the next N requests with 503 without applying them
     fail_503: AtomicI64,
     puts: AtomicI64,
+    meta: Mutex<BTreeMap<String, String>>,
     multipart_completes: AtomicI64,
 }
 
@@ -50,7 +51,7 @@ fn serve(m: Arc<Mock>) -> String {
                 let (path, qs) = q(req.url());
                 assert!(req.headers().iter().any(|h| h.field.as_str().as_str().eq_ignore_ascii_case("authorization") && h.value.as_str().starts_with("AWS4-HMAC-SHA256 Credential=")), "unsigned request");
                 let hdr = |n: &str| req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(n)).map(|h| h.value.as_str().to_string());
-                let (if_none, range) = (hdr("if-none-match"), hdr("range"));
+                let (if_none, range, wid) = (hdr("if-none-match"), hdr("range"), hdr("x-amz-meta-write-id"));
                 let mut body = Vec::new();
                 req.as_reader().read_to_end(&mut body).unwrap();
                 if m.fail_503.fetch_sub(1, Ordering::SeqCst) > 0 {
@@ -73,6 +74,7 @@ fn serve(m: Arc<Mock>) -> String {
                             let _ = req.respond(r(412, b"<Error><Code>PreconditionFailed</Code></Error>".to_vec()));
                             return;
                         }
+                        match &wid { Some(w) => { m.meta.lock().unwrap().insert(key.clone(), w.clone()); } None => { m.meta.lock().unwrap().remove(&key); } }
                         o.insert(key, body);
                         drop(o);
                         if if_none.is_some() && m.lose_response.fetch_sub(1, Ordering::SeqCst) > 0 {
@@ -109,7 +111,8 @@ fn serve(m: Arc<Mock>) -> String {
                                 // tiny_http would switch to chunked encoding above 32 KiB; real S3 always sends Content-Length on HEAD.
                                 use std::io::Write;
                                 let mut w = req.into_writer();
-                                let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", v.len());
+                                let meta = m.meta.lock().unwrap().get(&key).map(|w| format!("x-amz-meta-write-id: {w}\r\n")).unwrap_or_default();
+                                let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{meta}Connection: close\r\n\r\n", v.len());
                                 let _ = w.flush();
                             }
                             None => { let _ = req.respond(tiny_http::Response::empty(404)); }
@@ -276,4 +279,22 @@ fn compaction_and_gc_over_s3_preserves_snapshots() {
     let s1 = s2.snapshot_seq("s1").unwrap();
     assert_eq!(s2.get_bytes("ns", "doc", Selector::AsOfSeq(s1)).unwrap(), v1);
     assert!(s2.verify(true).unwrap().errors.is_empty());
+}
+
+/// Phase 1.2: ambiguous conditional-create reconciliation proves *writer identity* (via the
+/// `x-amz-meta-write-id` it sent) instead of payload equality. Here another writer already created
+/// the key with byte-identical content; our first attempt hits a 503 (ambiguous), the retry gets
+/// 412. Payload comparison would wrongly report that *we* created it.
+#[test]
+fn ambiguous_create_checks_writer_identity_not_payload() {
+    let m = Arc::new(Mock::default());
+    let addr = serve(m.clone());
+    let a = backend(&addr, "wid");
+    let b = backend(&addr, "wid");
+    assert!(b.create_if_absent("pin/x.json", b"same bytes").unwrap());
+    m.fail_503.store(1, Ordering::SeqCst);
+    assert!(!a.create_if_absent("pin/x.json", b"same bytes").unwrap(), "another writer's object must not be claimed");
+    // And our own lost-response create is still recognised as ours.
+    m.lose_response.store(1, Ordering::SeqCst);
+    assert!(a.create_if_absent("pin/y.json", b"mine").unwrap());
 }

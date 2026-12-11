@@ -130,6 +130,7 @@ struct Resp {
     etag: Option<String>,
     len: Option<u64>,
     last_modified: Option<String>,
+    write_id: Option<String>,
 }
 
 impl S3Backend {
@@ -193,8 +194,9 @@ impl S3Backend {
         let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(|s| s.trim_matches('"').to_string());
         let len = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
         let last_modified = resp.headers().get("last-modified").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+        let write_id = resp.headers().get("x-amz-meta-write-id").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
         let body = if method == "HEAD" { Vec::new() } else { resp.body_mut().with_config().limit(1 << 31).read_to_vec().map_err(|e| e.to_string())? };
-        Ok(Resp { status, body, etag, len, last_modified })
+        Ok(Resp { status, body, etag, len, last_modified, write_id })
     }
 
     /// Retry on transport errors and 5xx/429 with capped exponential backoff.
@@ -326,6 +328,31 @@ fn xml_unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
+impl S3Backend {
+    /// After an ambiguous conditional PUT (lost response / retried 5xx), decide whether *this*
+    /// attempt created `key`. Primary: HEAD and compare the `x-amz-meta-write-id` we sent (one
+    /// small request, proves writer identity). Fallback for stores that do not echo user metadata:
+    /// GET and compare the payload (sound for NMM because every conditional payload embeds a
+    /// unique writer id and timestamp).
+    fn reconcile_create(&self, key: &str, write_id: &str, data: &[u8]) -> Result<bool> {
+        let (r, _) = self.call("HEAD", &self.obj_path(key), &[], &[], &[])?;
+        match r.status {
+            200 => {
+                if let Some(w) = r.write_id.as_deref() {
+                    return Ok(w == write_id);
+                }
+            }
+            404 => return Err(Error::Io(std::io::Error::other(format!("s3 {key}: ambiguous write and object absent on read-back")))),
+            _ => {}
+        }
+        match self.get(key) {
+            Ok(cur) => Ok(cur == data),
+            Err(Error::NotFound(_)) => Err(Error::Io(std::io::Error::other(format!("s3 {key}: ambiguous write and object absent on read-back")))),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 impl Backend for S3Backend {
     fn describe(&self) -> String {
         format!("s3:{}/{}/{}", self.cfg.endpoint, self.cfg.bucket, self.cfg.prefix)
@@ -356,7 +383,7 @@ impl Backend for S3Backend {
     fn create_if_absent(&self, key: &str, data: &[u8]) -> Result<bool> {
         let path = self.obj_path(key);
         let write_id = format!("{}-{:016x}", std::process::id(), rand::random::<u64>());
-        let headers = [("if-none-match", "*".into()), ("x-amz-meta-write-id", write_id)];
+        let headers = [("if-none-match", "*".into()), ("x-amz-meta-write-id", write_id.clone())];
         let (r, ambiguous) = self.call("PUT", &path, &[], &headers, data)?;
         let injected = self.drop_response_for_next.load(Ordering::Relaxed) > 0 && self.drop_response_for_next.fetch_sub(1, Ordering::Relaxed) > 0;
         match r.status {
@@ -373,11 +400,7 @@ impl Backend for S3Backend {
                 }
                 // AWS S3 returns 409 ConditionalRequestConflict when two conditional writes race.
                 if ambiguous {
-                    match self.get(key) {
-                        Ok(cur) => return Ok(cur == data),
-                        Err(Error::NotFound(_)) => return Err(Error::Io(std::io::Error::other(format!("s3 {key}: ambiguous 409 and object absent on read-back")))),
-                        Err(e) => return Err(e),
-                    }
+                    return self.reconcile_create(key, &write_id, data);
                 }
                 Ok(false)
             }
@@ -385,11 +408,7 @@ impl Backend for S3Backend {
                 // 412 PreconditionFailed: key exists. If any attempt was ambiguous (or lost response was injected),
                 // reconcile by reading back the object and comparing exact bytes (manifests embed unique writer_id).
                 if ambiguous || injected {
-                    match self.get(key) {
-                        Ok(cur) => return Ok(cur == data),
-                        Err(Error::NotFound(_)) => return Err(Error::Io(std::io::Error::other(format!("s3 {key}: ambiguous write and object absent on read-back")))),
-                        Err(e) => return Err(e),
-                    }
+                    return self.reconcile_create(key, &write_id, data);
                 }
                 Ok(false)
             }

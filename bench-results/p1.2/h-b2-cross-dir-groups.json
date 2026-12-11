@@ -1,0 +1,20 @@
+{
+ "hypothesis": "H-B2: let grouped frames continue across key-directory boundaries while the current group is below a minimum size",
+ "frozen_acceptance": "swesmith (per-instance layout, held-out) ratio >= 1.3x of current; trajs 24.86x not reduced >1%; cold random object read p95 not worse >20% on any corpus; tests pass",
+ "method": "nmm bench ingest --zstd-level 9 --group-bytes 4194304 (cold input), experimental env knob NMM_EXP_GROUP_MIN (code not kept); threshold tuned on trajs only",
+ "tuning_trajs": [
+  {"group_min": 0, "ratio": 24.86, "randread_p95_ms": 0.84},
+  {"group_min": 262144, "ratio": 24.99, "randread_p95_ms": 0.74},
+  {"group_min": 1048576, "ratio": 25.75, "randread_p95_ms": 0.94},
+  {"group_min": 2097152, "ratio": 26.31, "randread_p95_ms": 1.06},
+  {"group_min": 4194304, "ratio": 25.93, "randread_p95_ms": 1.43}
+ ],
+ "chosen_group_min": 1048576,
+ "heldout": {
+  "swesmith": {"base": {"ratio": 7.23, "randread_p50_ms": 0.12, "randread_p95_ms": 0.27, "randread_p99_ms": 0.37}, "h_b2": {"ratio": 10.30, "randread_p50_ms": 0.49, "randread_p95_ms": 0.76, "randread_p99_ms": 0.89}},
+  "trajs_extra": {"base": {"ratio": 24.63, "randread_p95_ms": 0.96}, "h_b2": {"ratio": 25.49, "randread_p95_ms": 0.97}}
+ },
+ "verify_errors": 0, "byte_mismatches": 0,
+ "single_runs": "ratios are deterministic; read latencies are single runs (cold cache, 2,000 seeded reads)",
+ "decision": "REJECTED as default: swesmith random-read p95 +180% violates the frozen read criterion. Recorded as a Pareto point (1.42x smaller for ~+0.5 ms p95 on small-directory corpora); no policy knob added."
+}

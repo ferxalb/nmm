@@ -1,0 +1,110 @@
+{
+ "hypothesis": "H-B1",
+ "tune": "bench-data/trajectories",
+ "tune_bytes": 213794432,
+ "level": 9,
+ "eval": {
+  "trajs_extra": {
+   "raw_bytes": 126854854,
+   "dirs": 104,
+   "files": 1907,
+   "grouped_256k": {
+    "bytes": 9528339,
+    "ratio": 13.313427870272038,
+    "mean_decode_bytes_per_random_fragment": 114989.15757017859
+   },
+   "grouped_1024k": {
+    "bytes": 5967678,
+    "ratio": 21.256987055937,
+    "mean_decode_bytes_per_random_fragment": 439690.5190637719
+   },
+   "grouped_4096k": {
+    "bytes": 5072822,
+    "ratio": 25.006762310997704,
+    "mean_decode_bytes_per_random_fragment": 917897.5939299492
+   },
+   "per_chunk_nodict": {
+    "bytes": 19232686,
+    "ratio": 6.595794991921565,
+    "mean_decode_bytes_per_random_fragment": 26771.76307563288
+   },
+   "per_chunk_dict_112k": {
+    "bytes": 11245391,
+    "dict_bytes": 114688,
+    "ratio_excl_dict": 11.280608562210064,
+    "ratio_incl_dict": 11.166722872261715,
+    "mean_decode_bytes_per_random_fragment": 26771.76307563288
+   },
+   "per_chunk_dict_1024k": {
+    "bytes": 10483053,
+    "dict_bytes": 1048576,
+    "ratio_excl_dict": 12.100945592853533,
+    "ratio_incl_dict": 11.0006013894481,
+    "mean_decode_bytes_per_random_fragment": 26771.76307563288
+   },
+   "per_chunk_dict_4096k": {
+    "bytes": 11634440,
+    "dict_bytes": 424684,
+    "ratio_excl_dict": 10.903391482529456,
+    "ratio_incl_dict": 10.519408706635739,
+    "mean_decode_bytes_per_random_fragment": 26771.76307563288
+   },
+   "verdict": {
+    "best_dict": "per_chunk_dict_112k",
+    "fraction_of_grouped_4m": 0.4465481269980605,
+    "accept_H_B1": false
+   }
+  },
+  "swesmith": {
+   "raw_bytes": 125913280,
+   "dirs": 980,
+   "files": 1025,
+   "grouped_256k": {
+    "bytes": 17608787,
+    "ratio": 7.150593621241486,
+    "mean_decode_bytes_per_random_fragment": 79082.70080250471
+   },
+   "grouped_1024k": {
+    "bytes": 17139553,
+    "ratio": 7.346357282479888,
+    "mean_decode_bytes_per_random_fragment": 108994.5633965218
+   },
+   "grouped_4096k": {
+    "bytes": 17139553,
+    "ratio": 7.346357282479888,
+    "mean_decode_bytes_per_random_fragment": 108994.5633965218
+   },
+   "per_chunk_nodict": {
+    "bytes": 20621302,
+    "ratio": 6.105981086936218,
+    "mean_decode_bytes_per_random_fragment": 29921.627828271965
+   },
+   "per_chunk_dict_112k": {
+    "bytes": 18835835,
+    "dict_bytes": 114688,
+    "ratio_excl_dict": 6.68477293414388,
+    "ratio_incl_dict": 6.644316887718613,
+    "mean_decode_bytes_per_random_fragment": 29921.627828271965
+   },
+   "per_chunk_dict_1024k": {
+    "bytes": 18386872,
+    "dict_bytes": 1048576,
+    "ratio_excl_dict": 6.8479989418537315,
+    "ratio_incl_dict": 6.478537567027011,
+    "mean_decode_bytes_per_random_fragment": 29921.627828271965
+   },
+   "per_chunk_dict_4096k": {
+    "bytes": 18531154,
+    "dict_bytes": 424684,
+    "ratio_excl_dict": 6.794681000438505,
+    "ratio_incl_dict": 6.642453897316489,
+    "mean_decode_bytes_per_random_fragment": 29921.627828271965
+   },
+   "verdict": {
+    "best_dict": "per_chunk_dict_112k",
+    "fraction_of_grouped_4m": 0.9044369382312033,
+    "accept_H_B1": true
+   }
+  }
+ }
+}

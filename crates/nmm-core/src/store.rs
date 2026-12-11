@@ -649,7 +649,10 @@ impl Store {
 
             let mut v_before = 0u64;
             let mut v_after = 0u64;
-            let mut live_chunks: HashSet<Hash32> = HashSet::new();
+            // live chunk -> zstd level to use if compaction must re-encode it: the highest level among
+            // the namespace policies of the retained objects referencing it (chunk ids are not
+            // namespace-scoped). Phase 1.2: re-encoding used the store default level (B-C1).
+            let mut live_chunks: HashMap<Hash32, i32> = HashMap::new();
             let mut recs: Vec<Record> = Vec::new();
 
             for m_ns in st.objects.values() {
@@ -675,12 +678,22 @@ impl Store {
                             }
                         }
                     }
-                    // 3. Optionally prune trailing tombstone if no snapshot/pin needs it.
-                    if opts.prune_deleted && versions.last().is_some_and(|o| o.deleted) {
+                    // 3. Deleted keys: drop every version *before* the trailing tombstone that no
+                    //    snapshot/pin needs, regardless of keep_versions/keep_since. The tombstone
+                    //    itself is always kept: dropping it would resurrect retained earlier versions
+                    //    (Phase 1.2 audit A1) and reset the key's version counter, so a later put
+                    //    would reuse `v1` and published references would denote different bytes (A2).
+                    //    A tombstone costs one small catalog record; the reclaimed bytes are the data.
+                    if versions.last().is_some_and(|o| o.deleted) {
                         let last = versions.len() - 1;
-                        let pinned_last = protected.iter().any(|&s| versions.iter().rposition(|o| o.seq <= s) == Some(last));
-                        if !pinned_last {
-                            keep_idx[last] = false;
+                        keep_idx[last] = true;
+                        if opts.prune_deleted {
+                            for (i, k) in keep_idx.iter_mut().enumerate().take(last) {
+                                let pinned = protected.iter().any(|&s| versions.iter().rposition(|o| o.seq <= s) == Some(i));
+                                if !pinned {
+                                    *k = false;
+                                }
+                            }
                         }
                     }
                     for (i, o) in versions.iter().enumerate() {
@@ -698,7 +711,8 @@ impl Store {
                             });
                         } else {
                             for c in o.chunks.iter() {
-                                live_chunks.insert(c.id);
+                                let lvl = self.policy(&o.ns).1;
+                                live_chunks.entry(c.id).and_modify(|l| *l = (*l).max(lvl)).or_insert(lvl);
                             }
                             recs.push(Record::Put(PutRecord {
                                 ns: o.ns.clone(),
@@ -741,7 +755,7 @@ impl Store {
             let mut live_b = 0u64;
             for e in &ft.entries {
                 total_b += e.ulen as u64;
-                if live_chunks.contains(&e.id) && !covered.contains(&e.id) {
+                if live_chunks.contains_key(&e.id) && !covered.contains(&e.id) {
                     live_b += e.ulen as u64;
                 }
             }
@@ -751,7 +765,7 @@ impl Store {
             if ft.records.is_empty() && dead_frac < opts.min_sparsity && live_b > 0 {
                 kept_segs.push(sref.clone());
                 for e in &ft.entries {
-                    if live_chunks.contains(&e.id) {
+                    if live_chunks.contains_key(&e.id) {
                         covered.insert(e.id);
                     }
                 }
@@ -828,7 +842,7 @@ impl Store {
                         j += 1;
                     }
                     let group = &ft.entries[i..j];
-                    let live_members: Vec<&segment::Entry> = group.iter().filter(|m| live_chunks.contains(&m.id) && !covered.contains(&m.id)).collect();
+                    let live_members: Vec<&segment::Entry> = group.iter().filter(|m| live_chunks.contains_key(&m.id) && !covered.contains(&m.id)).collect();
                     if !live_members.is_empty() {
                         let mut raw = vec![0u8; e.clen as usize];
                         self.backend.read_at(&skey, e.off, &mut raw)?;
@@ -852,7 +866,7 @@ impl Store {
                                     members.push((m.id, m.ulen));
                                 }
                                 let mut out = Vec::new();
-                                if codec::compress_group(&cat, self.cfg.zstd_level, &mut out) {
+                                if codec::compress_group(&cat, live_members.iter().map(|m| live_chunks[&m.id]).max().unwrap_or(self.cfg.zstd_level), &mut out) {
                                     let w = open_writer(&mut cur_writer, &staging, wid)?;
                                     w.append_group(&members, &out)?;
                                 } else {
@@ -860,7 +874,7 @@ impl Store {
                                     for m in &live_members {
                                         let sl = &frame[m.inner as usize..(m.inner + m.ulen) as usize];
                                         let mut o = Vec::new();
-                                        let c = codec::compress(sl, self.cfg.zstd_level, self.cfg.entropy_probe, &mut o);
+                                        let c = codec::compress(sl, live_chunks[&m.id], self.cfg.entropy_probe, &mut o);
                                         let payload = if c == Codec::Raw { sl } else { &o };
                                         w.append(m.id, c, payload, m.ulen)?;
                                     }
@@ -869,7 +883,7 @@ impl Store {
                                 let m = live_members[0];
                                 let sl = &frame[m.inner as usize..(m.inner + m.ulen) as usize];
                                 let mut o = Vec::new();
-                                let c = codec::compress(sl, self.cfg.zstd_level, self.cfg.entropy_probe, &mut o);
+                                let c = codec::compress(sl, live_chunks[&m.id], self.cfg.entropy_probe, &mut o);
                                 let payload = if c == Codec::Raw { sl } else { &o };
                                 let w = open_writer(&mut cur_writer, &staging, wid)?;
                                 w.append(m.id, c, payload, m.ulen)?;
@@ -884,7 +898,7 @@ impl Store {
                     }
                     i = j;
                 } else {
-                    if live_chunks.contains(&e.id) && !covered.contains(&e.id) {
+                    if live_chunks.contains_key(&e.id) && !covered.contains(&e.id) {
                         let mut raw = vec![0u8; e.clen as usize];
                         self.backend.read_at(&skey, e.off, &mut raw)?;
                         let w = open_writer(&mut cur_writer, &staging, wid)?;
@@ -939,44 +953,102 @@ impl Store {
     /// active-pin check immediately before deletion confirms they are still unreferenced.
     pub fn gc(&self, o: &GcOptions) -> Result<GcReport> {
         let mut rep = GcReport::default();
+        let grace_ms = o.grace.as_millis() as u64;
+        // Liveness (Phase 1.2, audit A4). A segment is live if it is referenced by
+        //  (a) the newest manifest,
+        //  (b) a manifest named by an active pin, or
+        //  (c) any manifest that was *current* within the last `grace` — i.e. whose successor was
+        //      published less than `grace` ago. Readers that loaded it moments before a compaction
+        //      superseded it are still reading its segments; they get `grace` to finish or refresh.
+        // Phase 1.1 only used (a)+(b) and aged orphans by segment mtime, so a compaction followed by
+        // GC deleted every superseded (old) segment immediately under such readers.
+        // Returns (newest manifest, live segment keys, manifest seqs that must not be deleted).
         let collect_live = || -> Result<(Manifest, std::collections::HashSet<String>, std::collections::HashSet<u64>)> {
             let (m, _) = manifest::load_latest(&*self.backend)?;
+            let now = now_ms();
             let mut live: std::collections::HashSet<String> = m.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
-            let mut pinned_seqs = std::collections::HashSet::new();
-            for p in self.active_pins()? {
-                pinned_seqs.insert(p.seq);
-                if let Ok(mb) = self.backend.get(&manifest::manifest_key(p.seq)) {
-                    if let Ok(pm) = manifest::decode(&mb) {
-                        for r in pm.segments {
-                            live.insert(segment::segment_key(&r.id));
-                        }
+            let mut keep = std::collections::HashSet::new();
+            keep.insert(m.seq);
+            let add = |seq: u64, live: &mut std::collections::HashSet<String>| {
+                match self.backend.get(&manifest::manifest_key(seq)).and_then(|b| manifest::decode(&b)) {
+                    Ok(pm) => {
+                        live.extend(pm.segments.iter().map(|r| segment::segment_key(&r.id)));
+                        true
                     }
+                    Err(_) => false,
+                }
+            };
+            for p in self.active_pins()? {
+                keep.insert(p.seq);
+                add(p.seq, &mut live);
+            }
+            // Walk older manifests newest-first; stop at the first one superseded >= grace ago.
+            let mut seqs: Vec<u64> = self.backend.list("manifest/")?.iter().filter_map(|k| manifest::parse_seq(k)).filter(|&s| s < m.seq).collect();
+            seqs.sort_unstable_by(|a, b| b.cmp(a));
+            let mut successor_ts = m.ts_ms;
+            for s in seqs {
+                if now.saturating_sub(successor_ts) >= grace_ms {
+                    break;
+                }
+                if let Ok(pm) = self.backend.get(&manifest::manifest_key(s)).and_then(|b| manifest::decode(&b)) {
+                    // Only a manifest that references segments no newer manifest references (the
+                    // predecessor of a compaction) has to survive; append-only predecessors are
+                    // subsets of their successors, so manifest retention is unchanged for them.
+                    let mut contributes = false;
+                    for r in &pm.segments {
+                        contributes |= live.insert(segment::segment_key(&r.id));
+                    }
+                    if contributes {
+                        keep.insert(s);
+                    }
+                    successor_ts = pm.ts_ms;
                 }
             }
-            Ok((m, live, pinned_seqs))
+            Ok((m, live, keep))
         };
-        let (m, mut live, mut pinned_seqs) = collect_live()?;
+        let (m, live, keep) = collect_live()?;
         let now = now_ms();
+        let seg_age = |k: &str| -> std::result::Result<u64, Option<Error>> {
+            match self.backend.modified_ms(k) {
+                Ok(Some(t)) => Ok(now_ms().saturating_sub(t)),
+                Ok(None) => Err(None),
+                Err(e) => Err(Some(e)),
+            }
+        };
+        let mut candidates = Vec::new();
         for k in self.backend.list("seg/")? {
             if live.contains(&k) {
                 continue;
             }
-            let age = match self.backend.modified_ms(&k) {
-                Ok(Some(t)) => now.saturating_sub(t),
-                Ok(None) => { rep.unknown_age_kept += 1; continue; }
-                Err(Error::NotFound(_)) => continue,
-                Err(e) => { rep.errors.push(format!("{k}: {e}")); continue; }
-            };
-            if age < o.grace.as_millis() as u64 {
-                rep.young_orphans_kept += 1;
+            // Segment age still matters for orphans of in-flight transactions (never referenced
+            // yet): they are protected by `grace > lease` exactly as before.
+            match seg_age(&k) {
+                Ok(age) if age >= grace_ms => candidates.push(k),
+                Ok(_) => rep.young_orphans_kept += 1,
+                Err(None) => rep.unknown_age_kept += 1,
+                Err(Some(Error::NotFound(_))) => {}
+                Err(Some(e)) => rep.errors.push(format!("{k}: {e}")),
+            }
+        }
+        // Re-validate once against the newest manifest, pins and grace window right before
+        // deleting (one pass instead of one per segment), then re-check each segment's age
+        // immediately before its delete: a content-addressed segment re-uploaded by a retrying
+        // writer gets a fresh mtime and must survive.
+        let (live2, pinned_seqs) = if candidates.is_empty() { (live, keep) } else {
+            let (_, l2, k2) = collect_live()?;
+            (l2, keep.into_iter().chain(k2).collect())
+        };
+        for k in candidates {
+            if live2.contains(&k) {
                 continue;
             }
-            // re-validate against newest manifest + active pins right before deleting
-            let (_, live2, p2) = collect_live()?;
-            live = live2;
-            pinned_seqs = p2;
-            if live.contains(&k) {
-                continue;
+            match seg_age(&k) {
+                Ok(age) if age >= grace_ms => {}
+                Ok(_) => {
+                    rep.young_orphans_kept += 1;
+                    continue;
+                }
+                _ => continue,
             }
             let bytes = self.backend.size(&k).unwrap_or(0);
             if !o.dry_run {
@@ -1120,6 +1192,55 @@ impl Store {
         Ok(buf[(off - base) as usize..(end - base) as usize].to_vec())
     }
 
+    /// Random-access read of a small byte range whose exact content hash is already known
+    /// (`expect` = first 16 bytes of unkeyed BLAKE3 of exactly those bytes, as the index records
+    /// for every fragment it derived from chunk-verified store bytes).
+    ///
+    /// Each overlapping frame is decoded only up to the last byte needed (`decompress_prefix`), on
+    /// the calling thread, with no whole-chunk hashing. Integrity: the delivered bytes are verified
+    /// against `expect`. On a mismatch (corrupt frame, or an index entry that disagrees with the
+    /// store) this falls back to [`read_range`], which verifies every whole chunk against its
+    /// content ID, so the bytes returned are always verified one way or the other. With
+    /// `verify_reads` off, no hash is computed (same contract as `read_range`).
+    pub fn read_fragment(&self, o: &ObjectInfo, off: u64, len: u64, expect: &[u8; 16]) -> Result<Vec<u8>> {
+        let end = off.saturating_add(len).min(o.size);
+        if off >= end {
+            return Ok(Vec::new());
+        }
+        let first = o.starts.partition_point(|&s| s <= off) - 1;
+        let last = o.starts.partition_point(|&s| s < end) - 1;
+        let locs = self.locate(&o.chunks[first..=last])?;
+        let mut out = Vec::with_capacity((end - off) as usize);
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut src: Vec<u8> = Vec::new();
+        let attempt = (|| -> Result<()> {
+            for (i, (seg, l)) in locs.iter().enumerate() {
+                let cstart = o.starts[first + i];
+                let lo = off.max(cstart) - cstart;
+                let hi = end.min(cstart + l.ulen as u64) - cstart;
+                let (frame_lo, frame_hi) = if l.codec == Codec::ZstdGroup { (l.inner as u64 + lo, l.inner as u64 + hi) } else { (lo, hi) };
+                src.resize(l.clen as usize, 0);
+                self.backend.read_at(seg, l.off, &mut src)?;
+                if l.codec == Codec::Raw {
+                    let s = src.get(frame_lo as usize..frame_hi as usize).ok_or_else(|| Error::corrupt("raw frame extent"))?;
+                    out.extend_from_slice(s);
+                } else {
+                    scratch.resize(frame_hi as usize, 0);
+                    codec::decompress_prefix(l.codec, &src, &mut scratch)?;
+                    out.extend_from_slice(&scratch[frame_lo as usize..]);
+                }
+            }
+            Ok(())
+        })();
+        if !self.verify_reads && attempt.is_ok() {
+            return Ok(out);
+        }
+        if attempt.is_ok() && blake3::hash(&out).as_bytes()[..16] == expect[..] {
+            return Ok(out);
+        }
+        self.read_range(o, off, len)
+    }
+
     /// Decode a contiguous run of chunks into `out` (sum of lengths). Adjacent frames within the
     /// same segment are coalesced into one positioned read; frames decode in parallel.
     pub fn read_chunks_into(&self, refs: &[ChunkRef], out: &mut [u8]) -> Result<()> {
@@ -1158,7 +1279,7 @@ impl Store {
         for &(a, b) in &runs {
             per_run.push(it.by_ref().take(b - a).collect());
         }
-        runs.into_par_iter().zip(per_run.into_par_iter()).try_for_each(|((a, b), dsts)| -> Result<()> {
+        let work = |((a, b), dsts): ((usize, usize), Vec<&mut [u8]>)| -> Result<()> {
             let (seg, l0) = &locs[a];
             if is_grp(l0) {
                 let mut src = vec![0u8; l0.clen as usize];
@@ -1190,7 +1311,13 @@ impl Store {
                 p += l.clen as usize;
             }
             Ok(())
-        })
+        };
+        // A single run (the common case for small range reads) runs on the calling thread: handing
+        // it to the rayon pool costs a cross-thread wake-up and wait for no parallelism (Phase 1.2).
+        if runs.len() == 1 {
+            return work((runs[0], per_run.pop().unwrap()));
+        }
+        runs.into_par_iter().zip(per_run.into_par_iter()).try_for_each(work)
     }
 
     /// Stream a full object to `w` with bounded memory (≈ `batch_bytes` of decoded data in flight).
@@ -1795,7 +1922,25 @@ impl<'a> Txn<'a> {
         if self.first_upload.map(|t| t.elapsed() > self.store.lease).unwrap_or(false) {
             return Err(Error::Conflict("writer lease expired: segments uploaded by this transaction may have been garbage-collected; retry".into()));
         }
-        let base = self.store.state.read().unwrap().manifest.clone();
+        // Take the base manifest and validate the transaction against the *same* state snapshot.
+        // Dedup decisions were made against the state at put time; if a compaction (or any
+        // non-append manifest transition) has since dropped a chunk this transaction references,
+        // publishing would commit a dangling reference that makes the store unopenable (audit A3).
+        // Fail before publication instead: nothing becomes visible and the caller can retry.
+        let base = {
+            let st = self.store.state.read().unwrap();
+            for r in &self.records {
+                if let Record::Put(p) = r {
+                    if let Some(c) = p.chunks.iter().find(|c| !st.chunks.contains_key(&c.id) && !self.pending.contains_key(&c.id)) {
+                        return Err(Error::Conflict(format!(
+                            "{}/{}: deduplicated chunk {:?} is no longer committed (concurrent compaction); retry the transaction",
+                            p.ns, p.key, c.id
+                        )));
+                    }
+                }
+            }
+            st.manifest.clone()
+        };
         let seq = base.seq + 1;
         let mut m = base;
         m.seq = seq;

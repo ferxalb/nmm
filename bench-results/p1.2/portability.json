@@ -1,0 +1,8 @@
+{
+ "x86_64-unknown-linux-gnu": {"compiled": true, "tests_executed": true, "result": "57 passed, 0 failed (2 of them s3_real: SKIPPED without NMM_S3_REAL_TESTS=1, i.e. not executed)"},
+ "aarch64-unknown-linux-gnu": {"compiled": true, "tests_executed": true, "how": "cross-compiled with gcc-aarch64-linux-gnu, run under qemu-user (qemu-aarch64 -L /usr/aarch64-linux-gnu), NMM_MODEL_SEEDS=16", "result": "57 passed, 0 failed (2 s3_real skipped)", "caveat": "user-mode emulation: functional evidence only, no performance or real-hardware memory-ordering evidence"},
+ "x86_64-pc-windows-gnu": {"compiled": true, "tests_executed": false, "how": "cargo test --release built every test executable with mingw-w64", "blocker": "wine 9.0 in this container aborts on a trivial mingw hello-world (free(): invalid pointer; wine32 missing)", "warning": "bench.rs drop_cache(p) unused on non-unix: page-cache eviction is a no-op on Windows, so 'cold' bench numbers would not be cold there"},
+ "x86_64-apple-darwin": {"compiled": false, "blocker": "C dependencies (zstd-sys, aws-lc-sys) need an Apple SDK / cross toolchain not available here"},
+ "aarch64-apple-darwin": {"compiled": false, "blocker": "same as x86_64-apple-darwin"},
+ "real_s3_r2": {"executed": false, "blocker": "no explicitly authorized credentials or isolated test bucket; environment credentials not used"}
+}

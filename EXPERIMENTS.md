@@ -61,3 +61,31 @@ was produced with durability on.
 - **LongMemEval stronger baseline & citation check (`nmm bench longmemeval`):** Adds standalone fragment-level BM25 baseline and automated byte-exact citation verification across all fetched hits.
 - **Simulated power-loss testing (`crates/nmm-core/tests/power_loss.rs`):** CrashMonkey/ACE-inspired `PowerLossBackend` replaying every sync barrier, torn write, and reordered manifest.
 
+
+## Phase 1.2 Additions (see `PHASE1.2.md` and `bench-results/p1.2/`)
+
+Acceptance criteria were written before each measurement; thresholds were tuned on tuning data
+only (query seed 1; compression on `trajectories`) and judged on held-out data (query seed 2;
+`trajs_extra`, `swesmith_trajs`).
+
+| id | hypothesis | frozen acceptance | result |
+|---|---|---|---|
+| retrieval gate | fetch/resolve/read-path optimizations keep results | 0 differing hit lists (keys, versions, offsets, scores, text hash, refs) on tuning and held-out sets | 0 of 130,000 held-out lists differ — accepted |
+| k + slack | smaller initial top-k is faster without changing results | identical hit lists | 4/4000 differ — rejected |
+| H-B1 | trained dictionaries approach grouped frames | dict ratio ≥ 0.8 × grouped-4 MiB on both held-out corpora | 0.45 / 0.90 — rejected |
+| H-A1 | prefetching the next ingest window cuts wall ≥ 10 % | ≥ 10 % beyond variance, bounded RSS | 0.935× / 1.00× — rejected |
+| H-B2 | cross-directory grouping improves small-directory ratio | ≥ 1.3× swesmith, ≤ 1 % loss on trajs, random-read p95 ≤ +20 % | 1.42× but p95 +180 % — rejected |
+| H-C1 | parallel partition search cuts cross-namespace latency | identical hits, p95 gain beyond variance | 24.6 → 10.7 ms — accepted |
+
+Method additions:
+- Baseline = `0632def` + A6 arena fix, built on the same host; ≥ 5 repetitions with alternating
+  A/B order for principal claims; a gain is claimed only when min–max ranges do not overlap.
+- HTTP end-to-end harness (`bench/p12/http_search.py`, `reps.sh`, `summarize_reps.py`,
+  `compare_hits.py`) with per-query hit dumps; queries generated from raw corpus files.
+- Cold vs warm input is labelled per result (`bench ingest` drops the input cache; `nmm put`
+  measurements are warm).
+- Datasets pinned to revisions with recorded licenses and a defined manifest hash
+  (`bench/p12/fetch_p12.sh`, `dataset_manifest.py`, `extract_swesmith.py`, `extract_swezero.py`,
+  `bench-results/p1.2/datasets.json`). Only real execution traces and source are used for scale and
+  quality; synthetic data only in correctness tests.
+- Capability-equivalent known-item metric (`known_item_success_at_k_occurrence`).

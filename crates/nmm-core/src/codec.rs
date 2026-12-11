@@ -145,8 +145,83 @@ pub fn decompress_into(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()> {
     }
 }
 
+thread_local! {
+    static SDCTX: RefCell<Option<zstd::zstd_safe::DCtx<'static>>> = const { RefCell::new(None) };
+}
+
+/// Decode only the first `dst.len()` decoded bytes of a frame (Phase 1.2 random-access fetch).
+/// zstd decodes sequentially, so the cost is proportional to the prefix, not the whole frame:
+/// on average half of a chunk, and far less than a whole multi-MiB grouped frame when the wanted
+/// member is near its start. The caller is responsible for verifying the bytes (the decoded prefix
+/// cannot be checked against a whole-chunk content ID).
+pub fn decompress_prefix(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()> {
+    if dst.len() > MAX_FRAME {
+        return Err(Error::Limit(format!("frame prefix of {} bytes exceeds MAX_FRAME", dst.len())));
+    }
+    match codec {
+        Codec::Raw => {
+            if src.len() < dst.len() {
+                return Err(Error::corrupt("raw frame shorter than requested prefix"));
+            }
+            dst.copy_from_slice(&src[..dst.len()]);
+            Ok(())
+        }
+        Codec::Zstd | Codec::ZstdGroup => SDCTX.with(|d| {
+            use zstd::zstd_safe::{InBuffer, OutBuffer, ResetDirective};
+            let mut d = d.borrow_mut();
+            if d.is_none() {
+                *d = Some(zstd::zstd_safe::DCtx::create());
+            }
+            let dc = d.as_mut().unwrap();
+            // A previous call may have abandoned a frame mid-way: always start a fresh session.
+            dc.reset(ResetDirective::SessionOnly).map_err(|c| Error::corrupt(format!("zstd reset: {}", zstd::zstd_safe::get_error_name(c))))?;
+            let want = dst.len();
+            let mut out = OutBuffer::around(dst);
+            let mut inp = InBuffer::around(src);
+            while out.pos() < want {
+                let before = (out.pos(), inp.pos());
+                let r = dc.decompress_stream(&mut out, &mut inp).map_err(|c| Error::corrupt(format!("zstd frame: {}", zstd::zstd_safe::get_error_name(c))))?;
+                if out.pos() >= want {
+                    break;
+                }
+                if r == 0 || (out.pos(), inp.pos()) == before {
+                    return Err(Error::corrupt(format!("zstd frame ended after {} of {want} requested bytes", out.pos())));
+                }
+            }
+            Ok(())
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prefix_decode_matches_full_decode() {
+        let text: Vec<u8> = (0..200_000u32).flat_map(|i| format!("line {i} {}\n", i % 97).into_bytes()).collect();
+        let mut z = Vec::new();
+        assert_eq!(compress(&text, 3, true, &mut z), Codec::Zstd);
+        for n in [0usize, 1, 7, 4096, 131_071, 131_072, 131_073, 500_000, text.len()] {
+            let n = n.min(text.len());
+            let mut p = vec![0u8; n];
+            decompress_prefix(Codec::Zstd, &z, &mut p).unwrap();
+            assert_eq!(p, &text[..n], "prefix {n}");
+        }
+        // interleave with an abandoned frame: the next call must not see stale state
+        let mut p = vec![0u8; 10];
+        decompress_prefix(Codec::Zstd, &z, &mut p).unwrap();
+        let mut p = vec![0u8; 300_000];
+        decompress_prefix(Codec::Zstd, &z, &mut p).unwrap();
+        assert_eq!(p, &text[..300_000]);
+        // requesting more than the frame holds, truncated input, garbage: errors, never panics
+        let mut big = vec![0u8; text.len() + 1];
+        assert!(decompress_prefix(Codec::Zstd, &z, &mut big).is_err());
+        let mut p = vec![0u8; 100_000];
+        assert!(decompress_prefix(Codec::Zstd, &z[..z.len() / 3], &mut p).is_err() || p == text[..100_000]);
+        assert!(decompress_prefix(Codec::Zstd, b"not a zstd frame at all", &mut p).is_err());
+        let mut r = vec![0u8; 5];
+        assert!(decompress_prefix(Codec::Raw, b"abc", &mut r).is_err());
+    }
+    use super::*;
     use super::*;
     #[test]
     fn roundtrip_and_skip() {

@@ -1,0 +1,8 @@
+cand3 refs_only http_latency {'p50_ms': 6.85, 'p95_ms': 24.1, 'p99_ms': 36.41}
+cand3 refs_only engine_latency {'p50_ms': 6.52, 'p95_ms': 23.8, 'p99_ms': 36.12}
+cand3 text http_latency {'p50_ms': 7.24, 'p95_ms': 24.62, 'p99_ms': 36.92}
+cand3 text engine_latency {'p50_ms': 6.83, 'p95_ms': 24.31, 'p99_ms': 36.46}
+hc1 refs_only http_latency {'p50_ms': 2.96, 'p95_ms': 10.45, 'p99_ms': 15.47}
+hc1 refs_only engine_latency {'p50_ms': 2.69, 'p95_ms': 10.16, 'p99_ms': 15.21}
+hc1 text http_latency {'p50_ms': 3.32, 'p95_ms': 10.69, 'p99_ms': 16.32}
+hc1 text engine_latency {'p50_ms': 3.04, 'p95_ms': 10.38, 'p99_ms': 16.07}

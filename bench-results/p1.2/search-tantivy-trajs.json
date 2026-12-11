@@ -1,0 +1,182 @@
+{
+  "cache_stats": {
+    "evictions": 0,
+    "hits": 0,
+    "max_open": 64,
+    "misses": 0,
+    "open_partitions": 0
+  },
+  "cold": {
+    "first100": {
+      "max_ms": 82.57045600000001,
+      "mean_ms": 2.465682999999999,
+      "n": 100,
+      "p50_ms": 1.471276,
+      "p95_ms": 3.393728,
+      "p99_ms": 6.150185
+    },
+    "first_query_ms": 82.57045600000001,
+    "index_open_ms": 0.15623199999999998
+  },
+  "concurrency": {
+    "c1": {
+      "elapsed_s": 0.169291517,
+      "latency": {
+        "max_ms": 3.762615,
+        "mean_ms": 0.8434693850000001,
+        "n": 200,
+        "p50_ms": 0.668619,
+        "p95_ms": 1.897322,
+        "p99_ms": 3.015551
+      },
+      "peak_rss_kib": 154692,
+      "qps": 1181.394103757721,
+      "threads": 1,
+      "total_queries": 200
+    },
+    "c16": {
+      "elapsed_s": 0.215571157,
+      "latency": {
+        "max_ms": 52.838901,
+        "mean_ms": 2.265965086693552,
+        "n": 992,
+        "p50_ms": 0.649656,
+        "p95_ms": 9.818605,
+        "p99_ms": 26.072585
+      },
+      "peak_rss_kib": 166100,
+      "qps": 4601.728792502607,
+      "threads": 16,
+      "total_queries": 992
+    },
+    "c4": {
+      "elapsed_s": 0.191444632,
+      "latency": {
+        "max_ms": 7.055332999999999,
+        "mean_ms": 0.8805574212499985,
+        "n": 800,
+        "p50_ms": 0.658522,
+        "p95_ms": 1.993458,
+        "p99_ms": 3.4087739999999997
+      },
+      "peak_rss_kib": 157328,
+      "qps": 4178.753886397818,
+      "threads": 4,
+      "total_queries": 800
+    },
+    "c64": {
+      "elapsed_s": 0.204185622,
+      "latency": {
+        "max_ms": 112.753783,
+        "mean_ms": 7.263705317708338,
+        "n": 960,
+        "p50_ms": 0.676474,
+        "p95_ms": 51.484464,
+        "p99_ms": 71.418138
+      },
+      "peak_rss_kib": 184772,
+      "qps": 4701.604307868455,
+      "threads": 64,
+      "total_queries": 960
+    }
+  },
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1523",
+    "mem": "MemTotal:       16473332 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 4,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "search",
+  "fragments": 1129792,
+  "index_amplification_vs_logical": 0.1719282902957734,
+  "index_disk_bytes": 521850954,
+  "index_update": {
+    "bytes_scanned": 0,
+    "elapsed_ms": 0,
+    "fragment_bytes_new": 0,
+    "fragments_new": 0,
+    "fragments_total": 0,
+    "from_seq": 4,
+    "namespaces_updated": 0,
+    "skipped_binary": 0,
+    "skipped_large": 0,
+    "to_seq": 4,
+    "versions_indexed": 0,
+    "versions_seen": 0
+  },
+  "index_update_s": 1.056e-6,
+  "k": 10,
+  "logical_bytes_all_versions": 3035282635,
+  "ns": "trajs",
+  "ns_fragments": 266989,
+  "occurrences": 1833589,
+  "peak_rss_kib": 57776,
+  "physical_bytes": 494891582,
+  "queries": 1000,
+  "standalone_tantivy_baseline": {
+    "build_s": 6.847703683,
+    "disk_bytes": 539810952,
+    "docs": 485219,
+    "note": "standalone Tantivy: latest versions only, no fragment dedup, text stored in Tantivy doc store",
+    "warm_with_text": {
+      "known_item_success_at_k": 0.163,
+      "latency": {
+        "max_ms": 6.3315790000000005,
+        "mean_ms": 0.699878460999999,
+        "n": 1000,
+        "p50_ms": 0.464029,
+        "p95_ms": 2.097953,
+        "p99_ms": 3.191416
+      }
+    }
+  },
+  "store": "/home/user/stores/p11",
+  "unique_chunk_bytes": 3001281701,
+  "warm_refs_only": {
+    "known_item_success_at_k": 0.165,
+    "latency": {
+      "max_ms": 4.412258,
+      "mean_ms": 0.6320316860000001,
+      "n": 1000,
+      "p50_ms": 0.423697,
+      "p95_ms": 1.832097,
+      "p99_ms": 2.829109
+    },
+    "stages": {
+      "engine_total_us_mean": 630.941,
+      "fetch_us_mean": 0.001,
+      "index_us_mean": 536.745,
+      "resolve_us_mean": 54.423
+    }
+  },
+  "warm_text_stages": {
+    "engine_total_us_mean": 833.221,
+    "fetch_us_mean": 185.506,
+    "index_us_mean": 542.83,
+    "resolve_us_mean": 64.115
+  },
+  "warm_with_text": {
+    "budget_bytes": 8192,
+    "delivered_bytes_total": 7701531,
+    "delivered_reduction_vs_full_objects": 0.9758972884804359,
+    "full_hit_objects_bytes_total": 319529651,
+    "full_hit_objects_compressed_bytes_total": 49840539,
+    "known_item_success_at_k": 0.117,
+    "latency": {
+      "max_ms": 4.370713,
+      "mean_ms": 0.8344639660000001,
+      "n": 1000,
+      "p50_ms": 0.623594,
+      "p95_ms": 2.20078,
+      "p99_ms": 3.032505
+    },
+    "store_bytes_read_total": 51299635,
+    "transfer_reduction_vs_full_objects_compressed": -0.02927528532546564,
+    "transfer_reduction_vs_full_objects_uncompressed": 0.8394526616248206
+  }
+}

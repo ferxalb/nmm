@@ -5,7 +5,7 @@ content-addressed storage, adaptive compression, deduplication, versioning and s
 lexical/exact/metadata/temporal search, and budget-aware delivery of verifiable context to AI
 agents. Deterministic storage and retrieval paths never call an LLM or an embedding model.
 
-**Status: Phase 1.1 (Core Validation & Competitive Research).** Local filesystem backend validated (including simulated power-loss and SIGKILL durability); S3/R2 backend implemented and emulator-verified (real R2 bucket validation pending). Read [PHASE1.1.md](PHASE1.1.md) and [BENCHMARKS.md](BENCHMARKS.md) for measured results and [ARCHITECTURE.md](ARCHITECTURE.md) for invariants and open risks.
+**Status: Phase 1.2 (Core Optimization & Independent Validation).** An independent audit found and fixed 9 defects in the Phase 1.1 baseline ([AUDIT.md](AUDIT.md)); retrieval is faster with byte-identical results on held-out queries, including cross-namespace search with global BM25, measured up to 5.5M real fragments. Local filesystem backend validated (randomized model test, fault injection, SIGKILL); S3/R2 backend emulator-verified only (real bucket validation pending). Read [PHASE1.2.md](PHASE1.2.md) and [BENCHMARKS.md](BENCHMARKS.md) for measured results and [ARCHITECTURE.md](ARCHITECTURE.md) for invariants and open risks.
 
 ```bash
 cargo build --release
@@ -13,6 +13,7 @@ export NMM_STORE=./.nmm
 ./target/release/nmm init
 ./target/release/nmm put code ./src                       # one atomic, deduplicated, compressed commit
 ./target/release/nmm search code "manifest commit" --budget-tokens 2000
+./target/release/nmm search code,docs "manifest commit"   # cross-namespace, global BM25 over the union
 #   ── nmm://code/store.rs?v=1#bytes=7752-8388&root=1512…  (score 12.4, line 217)
 ./target/release/nmm get code store.rs --range 7752-8388   # exact bytes behind the reference
 ./target/release/nmm snapshot before-refactor              # O(1)
@@ -25,10 +26,12 @@ export NMM_STORE=./.nmm
 
 | doc | contents |
 |---|---|
+| [PHASE1.2.md](PHASE1.2.md) | Phase 1.2 report: audit, reproduction of Phase 1.1 claims, optimizations, 5.5M-fragment scale, per-workstream verdicts |
+| [AUDIT.md](AUDIT.md) | Phase 1.2 independent audit: defects found in the Phase 1.1 baseline, their tests and fixes |
 | [PHASE1.1.md](PHASE1.1.md) | Phase 1.1 experimental report: competitive validation, per-workstream GO/PARTIAL/NO-GO verdicts, reproducibility |
-| [BENCHMARKS.md](BENCHMARKS.md) | auto-generated reproducible benchmarks (storage, trajectories, 1.83M-fragment retrieval, concurrency, LongMemEval) |
-| [REGRESSIONS.md](REGRESSIONS.md) | auto-generated Phase 1 vs Phase 1.1 performance and correctness regression matrix |
-| [RESEARCH.md](RESEARCH.md) | expanded primary-source research (Lucene BMW, FTS5, RocksDB, SlateDB, Restic, Borg, Git, Zstd, VCDIFF, CrashMonkey, R2/S3, LongMemEval) |
+| [BENCHMARKS.md](BENCHMARKS.md) | Phase 1.2 benchmarks (held-out, 5 alternating reps, scale) followed by the auto-generated Phase 1.1 benchmarks (storage, trajectories, 1.83M-fragment retrieval, concurrency, LongMemEval) |
+| [REGRESSIONS.md](REGRESSIONS.md) | Phase 1.2 rejected experiments and negative findings, then the auto-generated Phase 1 vs Phase 1.1 performance and correctness regression matrix |
+| [RESEARCH.md](RESEARCH.md) | Phase 1.2 evidence ledger (technique → source → measurement) and expanded primary-source research (Lucene BMW, FTS5, RocksDB, SlateDB, Restic, Borg, Git, Zstd, VCDIFF, CrashMonkey, R2/S3, LongMemEval) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | data model, formats (incl. format-v2 partitioned index, compaction, pins), commit protocol, invariants, security, risks |
 | [EXPERIMENTS.md](EXPERIMENTS.md) | pre-registered hypotheses, pinned real datasets, methodology |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Linux deployment, endpoints, operations (`compact`, `checkpoint`, `gc`), binary footprint |

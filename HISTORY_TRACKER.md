@@ -363,3 +363,202 @@ data, ≥90% transfer savings on small objects, anything about R2/S3.
   2. Run `5M–10M` real-fragment retrieval evaluation on a ≥32 GiB RAM host to close C-10M.
   3. Set up cross-platform CI (macOS Intel/ARM64 + Windows x86_64) to close F-OS.
 
+
+---
+
+## Session 3 — 2026-12-11 — Phase 1.2: Extreme Core Optimization & Independent Validation
+
+- **Branch:** `claude/upbeat-wright-l19uir` (the Phase 1.2 branch; not merged, no PR)
+- **Start:** `0632def` (= `origin/main`, Phase 1.1 merged)
+- **End:** `69bc8bf` (+ this docs/tracker update)
+- **Goal (from the brief):** independently audit and reproduce Phase 0/1/1.1, fix correctness
+  defects before optimizing, then optimize ingest, compression, retrieval and lifecycle with
+  reproducible evidence (frozen hypotheses, ≥ 5 alternating reps, held-out data), scale to
+  1M/5M/10M real fragments, and issue per-workstream verdicts.
+- **Environment:** cloud VM, Intel Xeon @ 2.30 GHz (AVX-512), **4 vCPU** (Phase 1.1 had 2), 15 GiB
+  RAM, ~50 GB free disk, Linux 6.18.44, rustc 1.97.0, zstd lib 1.6.0. `perf` 6.8 with `cpu-clock`
+  only (no hardware counters). No S3/R2 credentials; no macOS/Windows hosts.
+- **Baseline binaries:** pristine `0632def` worktree build (sha256 `1b8e4df6…`) and `0632def` + A6
+  arena fix (`2179a6bd…`, the comparison baseline "A", because the pristine binary cannot index on
+  4 cores — see S3-E03).
+
+### Timeline of events
+
+**S3-E01 · DECISION.** Order of work fixed from the brief: audit → reproduce → profile → research
+→ implement → benchmark → challenge → fix regressions → validate. Rule adopted: every
+retrieval optimization must keep hit lists identical to the baseline on the tuning query set
+(seed 1) *and* the held-out set (seed 2); gate `bench/p12/compare_hits.py`.
+
+**S3-E02 · ERROR (own, process).** First baseline test run was contaminated: source files were
+edited while `cargo test` compiled them. Detected by inconsistent failures. Impact: none reported.
+**FIX:** all baseline measurements use a separate pristine worktree (`/home/user/nmm-base`).
+
+**S3-E03 · RESULT [measured] → FIX (A6).** On 4 vCPU the baseline fails two index tests: Tantivy
+needs ≥ 15 MB arena per writer thread, NMM passed 32 MiB total. Phase 1.1's "45/45 tests pass"
+only holds on ≤ 2 cores (supersedes the Phase 1.1 claim in S2 handoff). Fix: 16 MiB per thread
+(`3bf4bd2`).
+
+**S3-E04 · RESULT [measured] → FIX (A1, A2).** Compaction with `prune_deleted` and
+`keep_versions ≥ 2` dropped the trailing tombstone but kept older versions → deleted keys
+resurrected; pruning a deleted key also reset its version counter → `v1` reused, so a published
+reference could denote different bytes. Fix: tombstone always kept; earlier unprotected versions
+dropped. Tests `prune_deleted_never_resurrects_a_deleted_key`,
+`versions_stay_monotonic_after_prune_deleted` (fail on `0632def`).
+
+**S3-E05 · RESULT [measured] → FIX (A3).** A transaction open across an in-process compaction
+published a manifest referencing chunks the compaction dropped; the process panicked after
+publication and the store would not open. Fix: validate referenced chunks against the same state
+snapshot as the base manifest, `Conflict` before publishing. Test
+`commit_across_compaction_never_publishes_dangling_chunks`.
+
+**S3-E06 · RESULT [measured] → FIX (A4).** GC aged orphan segments by segment mtime; compaction
+predecessors are old, so `compact` + `gc` deleted segments still needed by readers of the
+just-superseded manifest. Fix: grace counts from supersession.
+**ERROR S3-E06a (own):** first fix retained *every* manifest inside the grace window, which broke
+`stale_writer_cannot_recreate_a_garbage_collected_manifest` (the GC fence could not advance).
+Detected by the existing test. **FIX:** retain only manifests that contribute segments not
+otherwise live. Test `gc_grace_counts_from_supersession_not_segment_age`.
+
+**S3-E07 · RESULT [measured] → FIX (A5, S3).** LRU eviction could open a second partition
+instance for a namespace in use (side-log truncation under a live updater, stale reader); fixed
+with weak-handle revival and serialized misses. S3 ambiguous conditional-create compared payload
+bytes instead of the documented `x-amz-meta-write-id`; fixed (emulator test only).
+
+**S3-E08 · EXPERIMENT → RESULT [measured].** Independent randomized reference-model test
+(`tests/model.rs`) and fault injection at every mutating I/O step of compaction/GC plus ENOSPC
+(`f7e3397`). The model test independently found A1 on the baseline (seed 0, step 20). 400 × 60
+clean on the branch.
+
+**S3-E09 · RESULT [measured] (lineage).** Phase 1.1 corpora match by file count and bytes, but:
+parquet URLs were unpinned (`resolve/main`), no SWE-smith extraction script existed, and the
+"manifest sha256" had no recorded definition (37 candidate definitions tried on `trajectories`,
+none reproduces `6aee562a…`). **DECISION:** pinned revisions (`bench/p12/fetch_p12.sh`) and a
+documented manifest hash (`bench/p12/dataset_manifest.py`); `bench-results/p1.2/datasets.json`.
+
+**S3-E10 · RESULT [measured] → FIX (N1).** HTTP harness showed every keep-alive search taking
+~44 ms while the engine took ~0.6 ms: tiny_http writes header and body separately and Nagle
+waited for the client's delayed ACK. Phase 1.1 reported only in-process latency, so this was
+invisible. `TCP_NODELAY` on the listener: source HTTP p95 44.0 → 1.48 ms (`ca391fc`).
+
+**S3-E11 · EXPERIMENT → RESULT [measured] (retrieval profile).** `perf` on warm text search:
+zstd decode ~22 %, Tantivy BMW + heap ~30 %, BLAKE3 ~8 %. Stage split (source): index 220 µs,
+resolve 6–8 µs, fetch 295 µs. Accepted: prefix decoding with verification of delivered bytes
+against the fragment hash (fallback to whole-chunk content-id verification), serial single-run
+reads, epoch-tagged visibility cache (`a75f92b`).
+**ERROR S3-E11a (own):** first visibility cache conflated "no visible version" with "retry".
+Detected in review before measurement. **FIX:** separate return values.
+
+**S3-E12 · DEAD-END [measured].** Smaller initial Tantivy top-k (k + slack). First version
+regressed trajs text p95 (budget skips force re-search); filtered version changed 4/4000 tuning
+hit lists at equal-score boundaries. Reverted; Phase 1.1 `max(4k, 16)` kept.
+
+**S3-E13 · DECISION → RESULT [measured] (cross-namespace search).** "Global ranking semantics"
+defined as BM25 over the union: statistics summed via Tantivy `Bm25StatisticsProvider` [read],
+exact watermark top-k merge, ties by score then namespace. Test against a reference namespace
+holding the union (`c4ea9b4`).
+
+**S3-E14 · HYPOTHESIS → DEAD-END [measured] (H-B1).** Trained zstd dictionaries per 64 KiB chunk
+vs grouped 4 MiB frames, tuned on trajectories, held-out trajs_extra/swesmith: 0.45× / 0.90× of
+grouped ratio; acceptance ≥ 0.8 on both failed (`dict-vs-group.json`).
+
+**S3-E15 · RESULT [measured] (held-out retrieval, principal claim).** Seed 2, 5 alternating
+reps: engine text p95 1.1–1.9× faster, p99 up to 2.1×; HTTP p95 14–49×; 0 of 50,000 hit lists
+differ (Phase 1.1 corpus + grouped store) (`heldout-p11/`, `heldout-g4m/`).
+
+**S3-E16 · RESULT [measured] (ingest regression check).** 6 workloads × 5 alternating reps: all
+within variance; 24.86× / 141.20× / 166.53× reproduced; 0 verify errors (`ingest-reps.json`).
+**ERROR S3-E16a (own):** `ingest_reps.py` labelled the input "warm page cache", but `bench ingest`
+drops the input cache before timing. Detected while reconciling 470 MB/s (bench) with 680 MB/s
+(`nmm put` wall). **FIX:** relabelled cold in script and JSON before any doc used it.
+**ERROR S3-E16b (own):** the RESEARCH.md ledger row L5 first stated "chunking is not the ingest
+bottleneck (compression and hashing dominate)" before any ingest profile existed. Detected on
+re-read; replaced by a reference to the later profile (zstd ~35 %, FastCDC 9 %, BLAKE3 4.5 %).
+
+**S3-E17 · HYPOTHESIS → DEAD-END [measured] (H-A1).** Prefetching the next ingest window: source
+0.935×, trajs 1.00×, +60–100 MiB RSS (page-cache copies compete for the same cores).
+
+**S3-E18 · RESULT [measured] (Phase 1.1 claim not reproduced: swesmith 11.90×).** Same bytes and
+same baseline binary give 7.23× with the per-instance layout; flat 11.76×, per-repo 11.96×.
+Grouped frames never cross key directories, and Phase 1.1 did not record its layout. Recorded as
+a lineage gap, not a regression.
+
+**S3-E19 · RESULT [measured] → FIX (B-C1).** Found while checking how compaction handles mixed
+groups: re-encoding used the store-default zstd level instead of the namespace policy. Real data
+(400 trajectory dirs, half deleted): 16.76 MiB compacted vs 13.93 MiB fresh; fixed 14.27 MiB
+(`8802764`).
+**ERROR S3-E19a (own):** the regression test passed with and without the fix three times
+(short-range repetition, then random-word text, both insensitive to level; then the decisive
+cause: `put_bytes` uses streaming `put`, which never forms group frames). Detected because the
+test ran 0.16 s, far too fast for level 19. **FIX:** `put_batch` + data with matches beyond the
+fast levels' window; now fails before (2.21 MB vs 1.32 MB) and passes after.
+
+**S3-E20 · HYPOTHESIS → DEAD-END [measured] (H-B2).** Cross-directory group packing (frozen
+acceptance first): swesmith 7.23× → 10.30× but random-read p95 0.27 → 0.76 ms (+180 % > 20 %
+limit). Rejected as default; Pareto point recorded (`h-b2-cross-dir-groups.json`).
+
+**S3-E21 · RESULT [measured] (known-item metric was unequal).** NMM's known-item metric counted
+only the primary key; dedup puts the source in `also_in`, while standalone Tantivy matches
+through duplicates. Same containment rule for both: NMM ≥ Tantivy on all 4 namespaces
+(e.g. trajs 0.269 vs 0.239). This supersedes the quality-gap reading of S2-E06's Tantivy numbers.
+
+**S3-E22 · RESULT [measured] (reproductions).** 36.06× incremental checkpoints; LongMemEval
+2,914/2,914 citations, identical coverage; SIGKILL 1,774 acked / 0 lost, 15/15 atomic.
+**LIMITATION:** all 15 bulk-put kills landed before commit; that test never exercises the
+"all visible" side.
+**LIMITATION:** LongMemEval index time drifted 10.8 → 18.7 s across runs of the same binary
+(writeback); index timings are indicative only.
+
+**S3-E23 · RESULT [measured] (portability).** aarch64 Linux: 57/57 under qemu-user (2 of them
+`s3_real` skip without credentials, i.e. not executed). Windows: all test executables compile;
+not executed (wine aborts on a trivial MinGW binary). macOS: not compiled (no Apple SDK).
+
+**S3-E24 · RESULT [measured] (scale).** Real traces only, pinned and license-checked: Phase 1.1
+corpus + nebius 5–11 + SWE-smith tool 1–7 + SWE-Zero 0–9 → **5,529,677 unique fragments**,
+7,778,655 occurrences, 13.01 GiB logical. 10M not reached (disk). Held-out 5 reps: 0 of 80,000 hit
+lists differ; largest namespace 9.8 ms HTTP p95.
+
+**S3-E25 · HYPOTHESIS → RESULT [measured] (H-C1).** Cross-namespace search over 8 namespaces
+was 24.6 ms p95 (sequential partitions). Parallel partition search with order-preserving
+concatenation: 10.7 ms p95, p99 36.9 → 16.3 ms, hit lists identical (`5237be1`).
+
+**S3-E26 · RESULT [measured] (cache churn).** `NMM_INDEX_CACHE_NS=2`, 8 namespaces round-robin:
+results identical, RSS 1.0 vs 1.49 GB, but p95 384 ms vs 4.9 ms — each miss reopens Tantivy and
+replays the side log (`cache-churn.json`).
+
+**S3-E27 · ERROR (own, process).** Added a `--union` mode to `http_search.py` while the scale
+reps series was running (later runs used the edited file). The change only added an unused
+option and an equivalent success expression outside the timed region; disclosed here. Also,
+~89 MB of uncompressed per-query dumps were committed for the first two evaluations before
+switching to `.json.gz` for later ones.
+
+### Dead ends and rejected alternatives (Session 3)
+
+| alternative | why rejected | evidence |
+|---|---|---|
+| k + slack initial Tantivy top-k | changes equal-score boundary hits (4/4000) | REGRESSIONS.md |
+| Trained zstd dictionaries per chunk (H-B1) | 0.45× / 0.90× of grouped ratio | `bench-results/p1.2/dict-vs-group.json` |
+| Ingest window prefetch (H-A1) | no gain, +60–100 MiB RSS | `bench-results/p1.2/put-ha1.jsonl` |
+| Cross-directory grouping as default (H-B2) | +180 % random-read p95 | `bench-results/p1.2/h-b2-cross-dir-groups.json` |
+
+### Open items carried forward from Session 3
+
+| id | open item | exit criterion |
+|---|---|---|
+| R3 | Real R2 / S3 (`tests/s3_real.rs`) | run with authorized credentials on an isolated bucket |
+| C-10M | 10M real fragments | larger disk; ≤ 20 ms warm p95 |
+| C-TAIL | trajs_extra (3.4 ms) and 4 MiB-grouped (5.0 ms) miss ≤ 3 ms p95 | index-stage tail inside Tantivy; grouped fetch decode cost |
+| C-CACHE | partition-cache miss ~0.4 s | persisted side-table snapshot instead of log replay |
+| A-COLD | cold small-file ingest 470 MB/s < 500 MB/s | profile shows compression-bound; needs a CPU-cost reduction |
+| B-SWESMITH | Phase 1.1 swesmith layout unknown | record layouts in every dataset manifest (now done for Phase 1.2 corpora) |
+| D-PUT | SIGKILL bulk-put test never kills after commit | add a post-commit kill point |
+| F-OS | Windows execution, macOS build | native CI runners |
+| Q-BENCH | MS MARCO / BEIR, Lucene, FTS5 re-run | not executed in Phase 1.2 |
+
+### Handoff to the next session
+
+- **State:** branch `claude/upbeat-wright-l19uir`, 57/57 tests on x86_64 Linux (55 executed, 2
+  real-S3 skipped), aarch64 Linux 57/57 under qemu. No on-disk format change. Reports:
+  `PHASE1.2.md`, `AUDIT.md`, `BENCHMARKS.md` §Phase 1.2, `REGRESSIONS.md`, `RESEARCH.md` ledger,
+  `ARCHITECTURE.md` §12; raw results `bench-results/p1.2/`.
+- **First actions:** (1) review and decide on merging the branch; (2) R3 with authorized
+  credentials; (3) C-CACHE and C-TAIL; (4) 10M-fragment run on a larger disk.

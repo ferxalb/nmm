@@ -1,0 +1,10 @@
+LongMemEval bench, alternating order, index_s (s) / ingest_s (s); each run writes ~540 MB
+nmm-cand3 r1 ingest 2.49 index 14.90
+nmm-p11a6 r1 ingest 2.54 index 16.51
+nmm-p11a6 r2 ingest 2.48 index 17.71
+nmm-cand3 r2 ingest 2.41 index 17.98
+nmm-cand3 r3 ingest 2.55 index 18.58
+nmm-p11a6 r3 ingest 2.60 index 18.70
+nmm-p11a6 r4 ingest 2.61 index 17.82
+nmm-cand3 r4 ingest 2.51 index 18.07
+(first single runs: p11a6 10.82, cand3 13.21) -> drift dominates; no difference beyond variance.
