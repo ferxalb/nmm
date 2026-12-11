@@ -25,6 +25,9 @@ rustc-ice-*.txt
 
 # NMM local artifacts
 /bench-data/
+/bench-data
 /bench-results/raw-tmp/
 *.nmm-store/
 __pycache__/
+/fuzz/artifacts/
+/fuzz/corpus/

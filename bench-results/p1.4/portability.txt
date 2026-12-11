@@ -1,0 +1,32 @@
+# aarch64-unknown-linux-gnu: cross gcc-aarch64-linux-gnu, qemu-aarch64 8.2 (-L /usr/aarch64-linux-gnu), tree f7fb801 (+ lifecycle.rs tie-aware comparison pending)
+# NMM_MODEL_SEEDS=16 NMM_INDEX_MODEL_SEEDS=4
+     Running unittests src/main.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/nmm-651e94467d0ff968)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/nmm_core-0ff0eefeb0a5692b)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+     Running tests/model.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/model-6fb59c10d0e93457)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.14s
+     Running tests/p12_audit.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/p12_audit-a4014c5bb91eddcc)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.57s
+     Running tests/power_loss.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/power_loss-dde1bf978b97d660)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+     Running tests/s3_emulated.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/s3_emulated-7aee9fa12bfa7d7c)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.62s
+     Running tests/s3_real.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/s3_real-7750e3e71b10957e)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/store.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/store-4470144960fa7296)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.51s
+     Running unittests src/lib.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/nmm_index-768bf172fe5c4196)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.59s
+     Running tests/index.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/index-489f41a7675fca1c)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.49s
+     Running tests/lifecycle.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/lifecycle-160da6e8de9432f1)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.53s
+     Running tests/model_index.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/model_index-6584ab5893972a99)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.03s
+     Running tests/regressions_p14.rs (/home/user/target-arm/aarch64-unknown-linux-gnu/release/deps/regressions_p14-f3d165c95907ee9e)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# x86_64-pc-windows-gnu: mingw-w64 11.0.1, cargo build --release --tests --workspace: Finished, 13 test executables; not executed (wine 9.0: 'free(): invalid pointer' on a mingw hello-world)

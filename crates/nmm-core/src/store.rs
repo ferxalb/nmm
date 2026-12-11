@@ -1949,6 +1949,7 @@ impl<'a> Txn<'a> {
         for (id, bytes, chunks) in &self.sealed {
             m.segments.push(SegRef { id: id.clone(), bytes: *bytes, chunks: *chunks, seq });
         }
+        crate::fault::hit("store.commit.before_manifest")?;
         if !self.store.backend.create_if_absent(&manifest::manifest_key(seq), &manifest::encode(&m))? {
             return Err(Error::Conflict(format!("manifest {seq} already exists: another writer committed concurrently")));
         }
@@ -1961,6 +1962,7 @@ impl<'a> Txn<'a> {
                 return Err(Error::Conflict(format!("manifest {seq} is at or behind the GC boundary {b}: this writer was stale; not acknowledged")));
             }
         }
+        crate::fault::hit("store.commit.after_manifest")?;
         // Acknowledged. Apply to in-memory state (no further I/O can fail the commit).
         let first_seg;
         {

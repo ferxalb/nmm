@@ -183,6 +183,12 @@ enum Cmd {
         /// Max request body bytes.
         #[arg(long, default_value_t = 1 << 30)]
         max_body: u64,
+        /// Max requests waiting for a worker; beyond it requests get 503 at once.
+        #[arg(long, default_value_t = 256)]
+        queue_depth: usize,
+        /// Requests that waited longer than this for a worker get 503 without being executed.
+        #[arg(long, default_value_t = 5000)]
+        deadline_ms: u64,
     },
 }
 
@@ -449,7 +455,7 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             let ix = Index::open_or_create(&index_dir(&sd))?;
-            if !no_refresh && ix.indexed_seq() < s.seq() {
+            if !no_refresh && !ix.is_read_only() && ix.indexed_seq() < s.seq() {
                 ix.update(&s)?;
             }
             let mut q = Query::new(&ns, &query);
@@ -481,6 +487,15 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Index { rebuild } => {
             let s = Store::open_local(&sd)?;
             if rebuild {
+                // F1: never delete an index directory another process is writing.
+                if let Ok(ix) = Index::open_or_create(&index_dir(&sd)) {
+                    if ix.is_read_only() {
+                        return Err(anyhow_lite::msg("index is locked by another writer (is `nmm serve` running?)".into()));
+                    }
+                    // removed while we hold the lock (unlinking a locked file is fine on Unix)
+                    let _ = std::fs::remove_dir_all(index_dir(&sd));
+                    drop(ix);
+                }
                 let _ = std::fs::remove_dir_all(index_dir(&sd));
             }
             let u = update_index(&sd, &s)?;
@@ -535,7 +550,9 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Bench { cmd } => bench::run(cmd)?,
-        Cmd::Serve { listen, threads, max_body } => serve::run(&sd, &listen, threads, max_body)?,
+        Cmd::Serve { listen, threads, max_body, queue_depth, deadline_ms } => {
+            serve::run(&sd, &listen, threads, max_body, serve::Limits { queue_depth, deadline: std::time::Duration::from_millis(deadline_ms) })?
+        }
     }
     Ok(())
 }

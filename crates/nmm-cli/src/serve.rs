@@ -7,6 +7,12 @@
 //! - A background thread keeps the derived index caught up; every search response reports
 //!   `index_seq` vs `store_seq`.
 //! - SIGTERM/SIGINT: stop accepting, finish in-flight requests, commit queued writes, exit 0.
+//! - Bounded admission (Phase 1.4, P1-C): one intake thread moves requests from the HTTP
+//!   listener into a bounded queue of `queue_depth` entries and answers 503 at once when the
+//!   queue is full. A worker answers 503 without doing the work when a request waited longer
+//!   than `deadline`. An index budget refusal (`Error::Busy`) is also a 503. Every 503 carries
+//!   `Retry-After: 1`. The listener's own queue is drained continuously by intake, so the
+//!   server holds at most `queue_depth` waiting requests plus one per worker.
 
 use crate::anyhow_lite::{msg, Result};
 use nmm_core::store::{Selector, Store};
@@ -40,6 +46,11 @@ struct Metrics {
     get_us: AtomicU64,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
+    rejected_overload: AtomicU64,
+    rejected_deadline: AtomicU64,
+    rejected_busy: AtomicU64,
+    queue_depth: AtomicU64,
+    queue_peak: AtomicU64,
 }
 
 struct Ctx {
@@ -90,9 +101,10 @@ fn param<'a>(ps: &'a [(String, String)], k: &str) -> Option<&'a str> {
 }
 
 fn json_resp(code: u16, v: &serde_json::Value) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(serde_json::to_vec(v).unwrap())
+    let r = Response::from_data(serde_json::to_vec(v).unwrap())
         .with_status_code(code)
-        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+    if code == 503 { r.with_header(Header::from_bytes("Retry-After", "1").unwrap()) } else { r }
 }
 
 fn err_code(e: &nmm_core::Error) -> u16 {
@@ -179,7 +191,6 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<WriteReq>, m: Arc<AtomicU64>, com
 }
 
 fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
-    ctx.m.requests.fetch_add(1, Ordering::Relaxed);
     let (path, ps) = parse_url(req.url());
     let method = req.method().clone();
     let segs: Vec<&str> = path.trim_start_matches('/').splitn(4, '/').collect();
@@ -202,6 +213,14 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             s += &format!(
                 "nmm_index_cache_open_partitions {}\nnmm_index_cache_hits_total {}\nnmm_index_cache_misses_total {}\nnmm_index_cache_evictions_total {}\nnmm_index_partition_opens_total {}\nnmm_index_partition_open_seconds_sum {}\nnmm_index_side_heap_bytes {}\nnmm_index_side_mapped_bytes {}\n",
                 c.open_partitions, c.hits, c.misses, c.evictions, c.opens, c.open_ms_total / 1e3, c.side_heap_bytes, c.side_mapped_bytes
+            );
+            s += &format!(
+                "nmm_index_cache_budget_bytes {}\nnmm_index_cache_charged_bytes {}\nnmm_index_cache_charged_peak_bytes {}\nnmm_index_cache_rejected_opens_total {}\nnmm_index_writer_budget_bytes {}\nnmm_index_writer_charged_peak_bytes {}\n",
+                c.cache_budget.limit, c.cache_budget.used, c.cache_budget.peak, c.rejected_opens, c.writer_budget.limit, c.writer_budget.peak
+            );
+            s += &format!(
+                "nmm_http_queue_depth {}\nnmm_http_queue_peak {}\nnmm_http_rejected_overload_total {}\nnmm_http_rejected_deadline_total {}\nnmm_http_rejected_busy_total {}\n",
+                g(&m.queue_depth), g(&m.queue_peak), g(&m.rejected_overload), g(&m.rejected_deadline), g(&m.rejected_busy)
             );
             if let Some(st) = st {
                 s += &format!("nmm_logical_bytes {}\nnmm_physical_bytes {}\nnmm_objects {}\n", st.logical_bytes_all_versions, st.physical_bytes, st.objects);
@@ -232,6 +251,10 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             ctx.m.search_us.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
             match r {
                 Ok(r) => json_resp(200, &serde_json::to_value(&r).unwrap()).boxed(),
+                    Err(e @ nmm_index::Error::Busy(_)) => {
+                    ctx.m.rejected_busy.fetch_add(1, Ordering::Relaxed);
+                    json_resp(503, &serde_json::json!({"error": e.to_string()})).boxed()
+                }
                 Err(e) => json_resp(500, &serde_json::json!({"error": e.to_string()})).boxed(),
             }
         }
@@ -315,7 +338,12 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
     req.respond(resp)
 }
 
-pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64) -> Result<()> {
+pub struct Limits {
+    pub queue_depth: usize,
+    pub deadline: Duration,
+}
+
+pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits) -> Result<()> {
     let store = Arc::new(Store::open_local_writer(store_dir)?);
     let index = Arc::new(Index::open_or_create(&crate::index_dir(store_dir))?);
     let server = Arc::new(bind_nodelay(listen)?);
@@ -345,15 +373,25 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64) -> Res
         })?
     };
     eprintln!("nmm: serving {} on http://{listen} (seq {}, index seq {})", store_dir.display(), store.seq(), index.indexed_seq());
-    let mut workers = Vec::new();
-    for i in 0..threads.max(1) {
+    let (qtx, qrx) = mpsc::sync_channel::<(Instant, Request)>(limits.queue_depth.max(1));
+    let qrx = Arc::new(std::sync::Mutex::new(qrx));
+    let intake = {
         let (srv, ctx, stop) = (server.clone(), ctx.clone(), stop.clone());
-        workers.push(std::thread::Builder::new().name(format!("nmm-http-{i}")).spawn(move || {
+        std::thread::Builder::new().name("nmm-intake".into()).spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 match srv.recv_timeout(Duration::from_millis(100)) {
                     Ok(Some(req)) => {
-                        if let Err(e) = handle(&ctx, req) {
-                            eprintln!("nmm: response error: {e}");
+                        ctx.m.requests.fetch_add(1, Ordering::Relaxed);
+                        match qtx.try_send((Instant::now(), req)) {
+                            Ok(()) => {
+                                let d = ctx.m.queue_depth.fetch_add(1, Ordering::Relaxed) + 1;
+                                ctx.m.queue_peak.fetch_max(d, Ordering::Relaxed);
+                            }
+                            Err(mpsc::TrySendError::Full((_, req))) | Err(mpsc::TrySendError::Disconnected((_, req))) => {
+                                ctx.m.rejected_overload.fetch_add(1, Ordering::Relaxed);
+                                ctx.m.errors.fetch_add(1, Ordering::Relaxed);
+                                let _ = req.respond(json_resp(503, &serde_json::json!({"error": "overloaded: request queue full"})));
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -363,8 +401,29 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64) -> Res
                     }
                 }
             }
+            // dropping qtx lets workers drain the queue and exit
+        })?
+    };
+    let mut workers = Vec::new();
+    for i in 0..threads.max(1) {
+        let (qrx, ctx) = (qrx.clone(), ctx.clone());
+        let deadline = limits.deadline;
+        workers.push(std::thread::Builder::new().name(format!("nmm-http-{i}")).spawn(move || loop {
+            let next = qrx.lock().unwrap().recv();
+            let Ok((arrived, req)) = next else { break };
+            ctx.m.queue_depth.fetch_sub(1, Ordering::Relaxed);
+            if arrived.elapsed() > deadline {
+                ctx.m.rejected_deadline.fetch_add(1, Ordering::Relaxed);
+                ctx.m.errors.fetch_add(1, Ordering::Relaxed);
+                let _ = req.respond(json_resp(503, &serde_json::json!({"error": "overloaded: queueing deadline exceeded"})));
+                continue;
+            }
+            if let Err(e) = handle(&ctx, req) {
+                eprintln!("nmm: response error: {e}");
+            }
         })?);
     }
+    let _ = intake.join();
     for w in workers {
         let _ = w.join();
     }

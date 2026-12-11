@@ -10,12 +10,14 @@
 //! - [`backend`]: durable blob storage (local filesystem; fault injection for tests).
 //! - [`manifest`]: atomically published, checksummed manifest sequence.
 //! - [`store`]: the engine (transactions, reads, verify, stats).
+//! - [`fault`]: named fault points at commit boundaries (crash and error injection).
 
 pub mod backend;
 pub mod chunker;
 pub mod codec;
 pub mod enc;
 pub mod error;
+pub mod fault;
 pub mod hash;
 pub mod keys;
 pub mod manifest;

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/nmm-core", "crates/nmm-index", "crates/nmm-cli"]
+exclude = ["fuzz", "third_party/tiny_http"]
 
 [workspace.package]
 version = "0.1.0"
@@ -37,3 +38,8 @@ panic = "unwind"
 
 [profile.bench]
 inherits = "release"
+
+# tiny_http 0.12.0 (the latest release) with one fix to its connection thread pool, Phase 1.4
+# finding H1. See third_party/README.md. Remove when an upstream release carries the fix.
+[patch.crates-io]
+tiny_http = { path = "third_party/tiny_http" }

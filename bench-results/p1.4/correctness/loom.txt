@@ -1,0 +1,19 @@
+# Loom (C2): RUSTFLAGS='--cfg loom' LOOM_MAX_PREEMPTIONS=3 cargo test -p nmm-index --lib --release loom_
+test cache::loom_models::loom_discard_races_with_get ... ok
+test cache::loom_models::loom_single_flight_opens_once ... ok
+test cache::loom_models::loom_evicted_but_held_is_revived_not_duplicated ... ok
+test cache::loom_models::loom_charges_conserve_budget ... ok
+test cache::loom_models::loom_budget_admission_never_overcommits ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.40s
+# Mutation validation of the models (each mutation applied to a copy-restored source, then reverted):
+M1 single-flight gate removed  -> loom_single_flight_opens_once FAILED
+M2 budget admits up to 2x limit -> loom_budget_admission_never_overcommits FAILED, loom_charges_conserve_budget FAILED
+M3 revive of evicted-but-held removed -> loom_evicted_but_held_is_revived_not_duplicated FAILED
+
+# Rerun after the admission-wait change (commit f7fb801; models run with wait 0):
+test cache::loom_models::loom_budget_admission_never_overcommits ... ok
+test cache::loom_models::loom_charges_conserve_budget ... ok
+test cache::loom_models::loom_discard_races_with_get ... ok
+test cache::loom_models::loom_evicted_but_held_is_revived_not_duplicated ... ok
+test cache::loom_models::loom_single_flight_opens_once ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.56s

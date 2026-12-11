@@ -20,12 +20,20 @@
 //! discarding any entries from an interrupted update. Global freshness (`index_seq`) is stored
 //! atomically in `meta.json`.
 
+pub mod budget;
+mod cache;
 pub mod fragment;
 mod side;
+mod sync;
+#[doc(hidden)]
+pub use side::fuzz_api;
+pub use budget::{BudgetStats, Exhausted};
 pub use side::CheckpointPolicy;
 
 use fragment::{fragment, looks_like_text, FragParams};
 use nmm_core::enc::Enc;
+use budget::{Budget, Charge};
+use cache::{OpenError, PartCache};
 use side::{NsSide, Occ, T_FRAG, T_OCC};
 use nmm_core::store::{ObjectInfo, Selector, Store};
 use rayon::prelude::*;
@@ -51,6 +59,13 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("index corrupt: {0}")]
     Corrupt(String),
+    /// A resource budget could not admit the operation (P0-B). Retry later; nothing changed.
+    #[error("index busy: {0}")]
+    Busy(#[from] Exhausted),
+    /// This `Index` is not the directory's writer (another process or instance holds
+    /// `WRITER.lock`). It serves committed state but does not update, truncate or checkpoint.
+    #[error("index is read-only: {0}")]
+    ReadOnly(String),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -59,6 +74,18 @@ pub const MAX_INDEX_OBJECT: u64 = 256 << 20;
 
 const INDEX_FORMAT: u32 = 2;
 const DEFAULT_MAX_OPEN_NS: usize = 64;
+/// Default byte budget for cached partitions (heap + mapped checkpoint bytes), `NMM_INDEX_CACHE_BYTES`.
+const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
+/// Default bound on how long an open waits for pinned bytes (P0-B backpressure, `IndexOptions`).
+const DEFAULT_ADMISSION_WAIT_MS: u64 = 100;
+/// Fixed per-partition charge for state not measured by the side table: Tantivy index, reader
+/// and segment metadata, file handles (measured upper bound, RESOURCE_MODEL.md).
+const PARTITION_FIXED_BYTES: u64 = 256 << 10;
+/// Conservative heap bytes per side-log byte replayed into the in-memory delta (estimate used
+/// for admission before an open; the charge is corrected to the measured size afterwards).
+const HEAP_PER_LOG_BYTE: u64 = 4;
+/// Name of the index writer lock file (Phase 1.4, P0-A finding F1).
+pub const WRITER_LOCK: &str = "WRITER.lock";
 /// Tantivy requires >= 15,000,000 bytes of indexing arena per writer thread. Phase 1.1 passed a
 /// fixed 32 MiB total, which only satisfied that on <= 2 threads: on any host with >= 3 cores every
 /// `update` failed with `InvalidArgument` (Phase 1.2 audit A6). 16 MiB/thread keeps the Phase 1.1
@@ -92,6 +119,9 @@ struct NsPartition {
     /// invalidating every cached entry at once.
     vis_epoch: Mutex<(u64, u32)>,
     profile: OpenProfile,
+    /// Bytes charged to the cache budget for this instance. Held until the instance drops,
+    /// that is, until its last holder releases it (pinned instances stay charged).
+    charge: Mutex<Charge>,
 }
 
 impl NsPartition {
@@ -113,10 +143,15 @@ impl NsPartition {
 }
 
 impl NsPartition {
-    fn open_or_create(dir: &Path, policy: CheckpointPolicy) -> Result<Self> {
+    /// Open (or, for the writer, create) the partition in `dir`. A non-writer (`writable =
+    /// false`) never modifies the directory. It does not truncate the log beyond the committed
+    /// length, does not write checkpoints and does not remove files (finding F1).
+    fn open_or_create(dir: &Path, policy: CheckpointPolicy, writable: bool, charge: Charge) -> Result<Self> {
         let t_open = Instant::now();
         let tdir = dir.join("tantivy");
-        fs::create_dir_all(&tdir)?;
+        if writable {
+            fs::create_dir_all(&tdir)?;
+        }
         let mut sb = Schema::builder();
         sb.add_u64_field("fno", FAST | INDEXED);
         sb.add_text_field("body", TEXT);
@@ -136,26 +171,43 @@ impl NsPartition {
             .unwrap_or_default();
         let tantivy_open_us = t_open.elapsed().as_micros() as u64;
         let log_path = dir.join("frags.log");
-        let mut log = File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?;
+        let mut log = if writable {
+            File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?
+        } else {
+            match File::open(&log_path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && payload.log_len == 0 => File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?,
+                Err(e) => return Err(e.into()),
+            }
+        };
         let len = log.metadata()?.len();
         if len < payload.log_len {
             return Err(Error::Corrupt(format!("side log shorter ({len}) than committed ({})", payload.log_len)));
         }
-        if len > payload.log_len {
+        if len > payload.log_len && writable {
+            // An interrupted update of *this* writer's predecessor: discard the uncommitted tail.
             log.set_len(payload.log_len)?;
             log.sync_all()?;
         }
         let t_side = Instant::now();
-        let ckpt = dir.join(side::CKPT_FILE);
-        let (mut side, load) = NsSide::load(&ckpt, &mut log, payload.log_len)?;
+        let (mut side, load) = NsSide::load(dir, &mut log, payload.log_len)?;
         // Bounded replay for indexes that predate checkpoints (or whose checkpoint was rejected):
         // checkpoint once now, so the next open replays at most the policy's tail. A failure here
         // only costs replay time later; the side log remains the source of truth.
         let mut wrote_ckpt = false;
-        if policy.should_checkpoint(side.covered_log_len(), payload.log_len)
-            && side.write_checkpoint(dir, &mut log, payload.log_len).is_ok()
-        {
-            wrote_ckpt = side.rebase(&ckpt).is_ok();
+        let mut keep = load.generation.clone();
+        if writable && policy.should_checkpoint(side.covered_log_len(), payload.log_len) {
+            if let Ok(p) = side.write_checkpoint(dir, &mut log, payload.log_len) {
+                wrote_ckpt = side.rebase(&p).is_ok();
+                if wrote_ckpt {
+                    keep = Some(p);
+                }
+            }
+        }
+        if writable {
+            // I-IX5: superseded, rejected and temporary files go now, so a corrupt generation
+            // costs at most one full replay in a writer.
+            side::gc_generations(dir, keep.as_deref());
         }
         let side_us = t_side.elapsed().as_micros() as u64;
         log.seek(SeekFrom::End(0))?;
@@ -163,6 +215,10 @@ impl NsPartition {
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
         let reader_us = t_reader.elapsed().as_micros() as u64;
         let profile = OpenProfile { tantivy_open_us, side_us, reader_us, load, wrote_checkpoint: wrote_ckpt };
+        let mut charge = charge;
+        // Correct the admission estimate to the measured cost. Growth beyond the estimate must
+        // still fit the budget, or the open fails (C-3): the caller evicts and retries once.
+        charge.try_resize(PARTITION_FIXED_BYTES + side.heap_bytes() + side.mapped_bytes())?;
         Ok(NsPartition {
             index,
             reader,
@@ -173,12 +229,13 @@ impl NsPartition {
             payload: Mutex::new(payload),
             vis_epoch: Mutex::new((u64::MAX, 0)),
             profile,
+            charge: Mutex::new(charge),
         })
     }
 }
 
 /// Where the time of one partition open went (Phase 1.3 cache-churn profiling).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct OpenProfile {
     tantivy_open_us: u64,
     side_us: u64,
@@ -187,81 +244,14 @@ struct OpenProfile {
     wrote_checkpoint: bool,
 }
 
-struct NsCache {
-    max_open: usize,
-    tick: u64,
-    entries: HashMap<String, (u64, Arc<NsPartition>)>,
-    /// Every partition instance alive in this process, cached or not (e.g. evicted while an
-    /// `update` or a search still holds it). A miss first revives a live instance so that at most
-    /// one `NsPartition` per namespace exists at a time (Phase 1.2 audit A5).
-    live: HashMap<String, std::sync::Weak<NsPartition>>,
-    /// Per-namespace single-flight gates for partition opening (Phase 1.3). A miss on one
-    /// namespace no longer waits for an unrelated namespace's open.
-    opening: HashMap<String, Arc<Mutex<()>>>,
-    hits: u64,
-    misses: u64,
-    evictions: u64,
-    opens: u64,
+/// Open-path counters kept beside the generic cache counters.
+#[derive(Default)]
+struct OpenCounters {
     open_us_total: u64,
     open_us_max: u64,
     checkpoint_opens: u64,
     replayed_log_bytes: u64,
     rejected_checkpoints: u64,
-}
-
-impl NsCache {
-    fn new(max_open: usize) -> Self {
-        NsCache {
-            max_open: max_open.max(1),
-            tick: 0,
-            entries: HashMap::new(),
-            live: HashMap::new(),
-            opening: HashMap::new(),
-            hits: 0,
-            misses: 0,
-            evictions: 0,
-            opens: 0,
-            open_us_total: 0,
-            open_us_max: 0,
-            checkpoint_opens: 0,
-            replayed_log_bytes: 0,
-            rejected_checkpoints: 0,
-        }
-    }
-    fn get(&mut self, ns: &str) -> Option<Arc<NsPartition>> {
-        if let Some((t, p)) = self.entries.get_mut(ns) {
-            self.tick += 1;
-            *t = self.tick;
-            self.hits += 1;
-            return Some(p.clone());
-        }
-        self.misses += 1;
-        None
-    }
-    /// Insert (or refresh) `ns`; returns the evicted partitions so the caller can drop them after
-    /// releasing the cache lock (dropping the last handle frees the side table and unmaps files).
-    #[must_use]
-    fn insert(&mut self, ns: String, p: Arc<NsPartition>) -> Vec<Arc<NsPartition>> {
-        self.live.insert(ns.clone(), Arc::downgrade(&p));
-        if self.live.len() > 2 * self.max_open + 16 {
-            self.live.retain(|_, w| w.strong_count() > 0);
-        }
-        self.tick += 1;
-        self.entries.insert(ns, (self.tick, p));
-        self.evict_to_capacity()
-    }
-    #[must_use]
-    fn evict_to_capacity(&mut self) -> Vec<Arc<NsPartition>> {
-        let mut out = Vec::new();
-        while self.entries.len() > self.max_open {
-            let Some(victim) = self.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) else { break };
-            if let Some((_, p)) = self.entries.remove(&victim) {
-                out.push(p);
-            }
-            self.evictions += 1;
-        }
-        out
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -283,12 +273,35 @@ pub struct CacheStats {
     /// memory-mapped checkpoint bytes (file-backed; resident only where touched).
     pub side_heap_bytes: u64,
     pub side_mapped_bytes: u64,
+    /// Opens refused because the cache budget could not admit them (P0-B), and instances found
+    /// alive but uncached and reused (A5 revive).
+    pub rejected_opens: u64,
+    pub revived: u64,
+    /// Opens that waited for pinned bytes to be released (backpressure), and the total wait.
+    pub admission_waits: u64,
+    pub admission_wait_ms_total: f64,
+    /// Byte budgets (P0-B): cached partitions, and index-update working memory.
+    pub cache_budget: BudgetStats,
+    pub writer_budget: BudgetStats,
+    /// Charged bytes of partitions that are cached right now (the rest of `cache_budget.used`
+    /// is evicted-but-pinned instances and in-flight opens).
+    pub cached_charge_bytes: u64,
+    pub overflow_discards: u64,
+    pub read_only: bool,
 }
 
 pub struct Index {
     dir: PathBuf,
     meta: RwLock<IndexMeta>,
-    cache: Mutex<NsCache>,
+    cache: PartCache<NsPartition>,
+    open_c: Mutex<OpenCounters>,
+    /// Working memory of `update` (writer arena, prepared batch data, delta growth).
+    writer_budget: Arc<Budget>,
+    /// Held for the life of a writable `Index`: an OS lock on `WRITER.lock` (F1).
+    _writer_lock: Option<File>,
+    read_only: bool,
+    /// Partitions uncached after an update because their grown charge did not fit (P0-B).
+    overflow_discards: std::sync::atomic::AtomicU64,
     update_lock: Mutex<()>,
     pub params: FragParams,
     pub threads: usize,
@@ -391,8 +404,29 @@ pub struct SearchResponse {
     pub timings: Timings,
 }
 
+/// Explicit configuration for [`Index::open_with`]. `None` falls back to the environment variable
+/// named on each field, then to the built-in default.
+#[derive(Debug, Clone, Default)]
+pub struct IndexOptions {
+    /// `NMM_INDEX_CACHE_NS`: maximum cached partitions (bounds open file descriptors).
+    pub max_open: Option<usize>,
+    /// `NMM_INDEX_CACHE_BYTES`: cache byte budget (heap + mapped bytes of partitions).
+    pub cache_bytes: Option<u64>,
+    /// `NMM_INDEX_WRITER_BYTES`: budget for update working memory.
+    pub writer_bytes: Option<u64>,
+    /// Open read-only even if the writer lock is free (`NMM_INDEX_READ_ONLY=1`).
+    pub read_only: bool,
+    /// `NMM_INDEX_ADMISSION_WAIT_MS`: how long a partition open may wait for pinned bytes to be
+    /// released before it is rejected with `Busy` (default 100 ms; 0 rejects at once).
+    pub admission_wait_ms: Option<u64>,
+}
+
 impl Index {
     pub fn open_or_create(dir: &Path) -> Result<Index> {
+        Index::open_with(dir, IndexOptions::default())
+    }
+
+    pub fn open_with(dir: &Path, opts: IndexOptions) -> Result<Index> {
         fs::create_dir_all(dir.join("ns"))?;
         let meta_path = dir.join("meta.json");
         let meta: IndexMeta = if meta_path.exists() {
@@ -405,17 +439,41 @@ impl Index {
         } else {
             IndexMeta { format: INDEX_FORMAT, seq: 0, ns_stats: HashMap::new() }
         };
-        let max_open = std::env::var("NMM_INDEX_CACHE_NS")
+        let max_open = opts.max_open.unwrap_or_else(|| std::env::var("NMM_INDEX_CACHE_NS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_MAX_OPEN_NS);
+            .unwrap_or(DEFAULT_MAX_OPEN_NS));
+        let env_u64 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8);
+        let cache_bytes = opts.cache_bytes.or_else(|| env_u64("NMM_INDEX_CACHE_BYTES")).unwrap_or(DEFAULT_CACHE_BYTES);
+        // writer arena + one prepared batch (< 128 MiB + one object of at most MAX_INDEX_OBJECT)
+        // + delta growth headroom; see RESOURCE_MODEL.md. Default never binds a normal update.
+        let writer_bytes = opts.writer_bytes.or_else(|| env_u64("NMM_INDEX_WRITER_BYTES")).unwrap_or((threads * WRITER_ARENA_PER_THREAD) as u64 + (128 << 20) + MAX_INDEX_OBJECT + (64 << 20));
+        // F1: one writer per index directory. Any other instance (another process, or a second
+        // `Index` in this process) is read-only and never mutates the directory.
+        let lockf = File::options().create(true).truncate(false).write(true).open(dir.join(WRITER_LOCK))?;
+        let writer_lock = match lockf.try_lock() {
+            Ok(()) => Some(lockf),
+            Err(std::fs::TryLockError::WouldBlock) => None,
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        };
+        let read_only = opts.read_only || writer_lock.is_none() || std::env::var("NMM_INDEX_READ_ONLY").is_ok_and(|v| v == "1");
+        let writer_lock = if read_only { None } else { writer_lock };
+        let cache = PartCache::new(max_open, Budget::new("index-cache", cache_bytes));
+        let wait_ms = opts.admission_wait_ms.or_else(|| env_u64("NMM_INDEX_ADMISSION_WAIT_MS")).unwrap_or(DEFAULT_ADMISSION_WAIT_MS);
+        cache.set_admission_wait(std::time::Duration::from_millis(wait_ms));
         Ok(Index {
             dir: dir.to_owned(),
             meta: RwLock::new(meta),
-            cache: Mutex::new(NsCache::new(max_open)),
+            cache,
+            open_c: Mutex::new(OpenCounters::default()),
+            writer_budget: Budget::new("index-writer", writer_bytes),
+            _writer_lock: writer_lock,
+            read_only,
+            overflow_discards: Default::default(),
             update_lock: Mutex::new(()),
             params: FragParams::default(),
-            threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8),
+            threads,
             // NMM_INDEX_CKPT=0 disables writing side-table checkpoints (existing ones still load)
             ckpt_policy: if std::env::var("NMM_INDEX_CKPT").is_ok_and(|v| v == "0") {
                 CheckpointPolicy { min_tail: u64::MAX, max_tail: u64::MAX }
@@ -426,38 +484,45 @@ impl Index {
     }
 
     pub fn set_max_open_ns(&self, max_open: usize) {
-        let victims = {
-            let mut c = self.cache.lock().unwrap();
-            c.max_open = max_open.max(1);
-            c.evict_to_capacity()
-        };
-        drop(victims);
+        self.cache.set_max_open(max_open);
+    }
+
+    /// True when this instance is not the directory's writer (see [`Error::ReadOnly`]).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn cache_stats(&self) -> CacheStats {
-        let (mut st, parts) = {
-            let c = self.cache.lock().unwrap();
-            let st = CacheStats {
-                open_partitions: c.entries.len(),
-                max_open: c.max_open,
-                hits: c.hits,
-                misses: c.misses,
-                evictions: c.evictions,
-                opens: c.opens,
-                open_ms_total: c.open_us_total as f64 / 1e3,
-                open_ms_max: c.open_us_max as f64 / 1e3,
-                checkpoint_opens: c.checkpoint_opens,
-                replayed_log_bytes: c.replayed_log_bytes,
-                rejected_checkpoints: c.rejected_checkpoints,
-                side_heap_bytes: 0,
-                side_mapped_bytes: 0,
-            };
-            (st, c.entries.values().map(|e| e.1.clone()).collect::<Vec<_>>())
+        let (c, open_partitions, max_open) = self.cache.counters();
+        let oc = self.open_c.lock().unwrap();
+        let mut st = CacheStats {
+            open_partitions,
+            max_open,
+            hits: c.hits,
+            misses: c.misses,
+            evictions: c.evictions,
+            opens: c.opens,
+            open_ms_total: oc.open_us_total as f64 / 1e3,
+            open_ms_max: oc.open_us_max as f64 / 1e3,
+            checkpoint_opens: oc.checkpoint_opens,
+            replayed_log_bytes: oc.replayed_log_bytes,
+            rejected_checkpoints: oc.rejected_checkpoints,
+            rejected_opens: c.rejected_opens,
+            revived: c.revived,
+            admission_waits: c.admission_waits,
+            admission_wait_ms_total: c.admission_wait_us as f64 / 1000.0,
+            cache_budget: self.cache.budget().stats(),
+            writer_budget: self.writer_budget.stats(),
+            read_only: self.read_only,
+            overflow_discards: self.overflow_discards.load(std::sync::atomic::Ordering::Relaxed),
+            ..Default::default()
         };
-        for p in parts {
+        drop(oc);
+        for p in self.cache.cached() {
             let side = p.side.read().unwrap();
             st.side_heap_bytes += side.heap_bytes();
             st.side_mapped_bytes += side.mapped_bytes();
+            st.cached_charge_bytes += p.charge.lock().unwrap().bytes();
         }
         st
     }
@@ -466,72 +531,62 @@ impl Index {
         self.dir.join("ns").join(ns)
     }
 
-    /// Cached partition, or open it. Invariant A5 (one instance per namespace per process): opens
-    /// of one namespace are serialized by its single-flight gate, and under the gate a live
-    /// instance (cached or evicted-but-held) is always reused before opening from disk.
-    fn get_or_open_ns(&self, ns: &str, create: bool) -> Result<Option<Arc<NsPartition>>> {
-        let gate = {
-            let mut c = self.cache.lock().unwrap();
-            if let Some(p) = c.get(ns) {
-                return Ok(Some(p));
-            }
-            c.opening.entry(ns.to_string()).or_default().clone()
-        };
-        let _flight = gate.lock().unwrap();
-        let release = |c: &mut NsCache| {
-            // the map's handle + ours: nobody else waits on this gate, so retire it
-            if c.opening.get(ns).is_some_and(|g| Arc::ptr_eq(g, &gate) && Arc::strong_count(g) == 2) {
-                c.opening.remove(ns);
-            }
-        };
-        let victims;
-        {
-            let mut c = self.cache.lock().unwrap();
-            let found = c.entries.get(ns).map(|e| e.1.clone()).or_else(|| c.live.get(ns).and_then(|w| w.upgrade()));
-            if let Some(p) = found {
-                // opened by another thread while we waited, or evicted but still held: reuse it
-                victims = c.insert(ns.to_string(), p.clone());
-                release(&mut c);
-                drop(c);
-                drop(victims);
-                return Ok(Some(p));
-            }
-        }
+    /// Admission estimate for opening `ns` (C-3): the newest checkpoint generation's size
+    /// (mapped) plus a conservative heap cost for replaying the rest of the log.
+    fn open_estimate(&self, ns: &str) -> u64 {
         let d = self.ns_dir(ns);
-        if !create && !d.join("tantivy").join("meta.json").exists() {
-            release(&mut self.cache.lock().unwrap());
-            return Ok(None);
+        let log = fs::metadata(d.join("frags.log")).map(|m| m.len()).unwrap_or(0);
+        let (ck_len, ck_size) = side::newest_generation(&d);
+        let tail = log.saturating_sub(ck_len);
+        PARTITION_FIXED_BYTES + ck_size + tail.saturating_mul(HEAP_PER_LOG_BYTE) + (tail.min(side::REPLAY_CHUNK as u64))
+    }
+
+    /// Cached partition, or open it. Single-flight, revive-before-open and byte admission are
+    /// in [`PartCache::get_or_open`] (C-1..C-4).
+    fn get_or_open_ns(&self, ns: &str, create: bool) -> Result<Option<Arc<NsPartition>>> {
+        let d = self.ns_dir(ns);
+        let writable = !self.read_only;
+        let create = create && writable;
+        let r = self.cache.get_or_open(
+            ns,
+            || self.open_estimate(ns),
+            |charge| -> Result<Option<NsPartition>> {
+                if !create && !d.join("tantivy").join("meta.json").exists() {
+                    return Ok(None);
+                }
+                let t0 = Instant::now();
+                let p = match NsPartition::open_or_create(&d, self.ckpt_policy, writable, charge) {
+                    // the measured cost exceeded the estimate and did not fit: make room, retry once
+                    Err(Error::Busy(e)) if self.cache.make_room(e.requested) => {
+                        let charge = self.cache.reserve(self.open_estimate(ns))?;
+                        NsPartition::open_or_create(&d, self.ckpt_policy, writable, charge)?
+                    }
+                    r => r?,
+                };
+                let us = t0.elapsed().as_micros() as u64;
+                let mut oc = self.open_c.lock().unwrap();
+                oc.open_us_total += us;
+                oc.open_us_max = oc.open_us_max.max(us);
+                let load = &p.profile.load;
+                oc.checkpoint_opens += load.from_checkpoint as u64;
+                oc.replayed_log_bytes += load.replayed_bytes;
+                oc.rejected_checkpoints += load.rejected_checkpoint as u64;
+                drop(oc);
+                if std::env::var_os("NMM_INDEX_PROFILE_OPEN").is_some() {
+                    let pr = &p.profile;
+                    eprintln!(
+                        "nmm-index open ns={ns} total_us={us} tantivy_us={} side_us={} reader_us={} ckpt={} ckpt_log={} replayed={} rejected={} wrote_ckpt={} charge={}",
+                        pr.tantivy_open_us, pr.side_us, pr.reader_us, load.from_checkpoint, load.checkpoint_log_len, load.replayed_bytes, load.rejected_checkpoint, pr.wrote_checkpoint, p.charge.lock().unwrap().bytes()
+                    );
+                }
+                Ok(Some(p))
+            },
+        );
+        match r {
+            Ok(p) => Ok(p),
+            Err(OpenError::Exhausted(e)) => Err(Error::Busy(e)),
+            Err(OpenError::Open(e)) => Err(e),
         }
-        let t0 = Instant::now();
-        let opened = NsPartition::open_or_create(&d, self.ckpt_policy);
-        let us = t0.elapsed().as_micros() as u64;
-        let mut c = self.cache.lock().unwrap();
-        let part = match opened {
-            Ok(p) => Arc::new(p),
-            Err(e) => {
-                release(&mut c);
-                return Err(e);
-            }
-        };
-        c.opens += 1;
-        c.open_us_total += us;
-        c.open_us_max = c.open_us_max.max(us);
-        let load = part.profile.load;
-        c.checkpoint_opens += load.from_checkpoint as u64;
-        c.replayed_log_bytes += load.replayed_bytes;
-        c.rejected_checkpoints += load.rejected_checkpoint as u64;
-        victims = c.insert(ns.to_string(), part.clone());
-        release(&mut c);
-        drop(c);
-        drop(victims);
-        if std::env::var_os("NMM_INDEX_PROFILE_OPEN").is_some() {
-            let p = part.profile;
-            eprintln!(
-                "nmm-index open ns={ns} total_us={us} tantivy_us={} side_us={} reader_us={} ckpt={} ckpt_log={} replayed={} rejected={} wrote_ckpt={}",
-                p.tantivy_open_us, p.side_us, p.reader_us, load.from_checkpoint, load.checkpoint_log_len, load.replayed_bytes, load.rejected_checkpoint, p.wrote_checkpoint
-            );
-        }
-        Ok(Some(part))
     }
 
     fn save_meta(&self, meta: &IndexMeta) -> Result<()> {
@@ -585,6 +640,9 @@ impl Index {
     /// Only namespaces with new object versions since `indexed_seq()` are opened and updated.
     pub fn update(&self, store: &Store) -> Result<UpdateStats> {
         let t0 = Instant::now();
+        if self.read_only {
+            return Err(Error::ReadOnly(format!("{} is locked by another index writer", self.dir.join(WRITER_LOCK).display())));
+        }
         let _guard = self.update_lock.lock().unwrap();
         let from_seq = self.meta.read().unwrap().seq;
         let to = store.seq();
@@ -627,7 +685,14 @@ impl Index {
                 continue;
             }
             let (nf, no) = match self.update_partition(store, &ns, &part, &todo, to, &mut stats) {
-                Ok(c) => c,
+                Ok((nf, no, fits)) => {
+                    if !fits {
+                        // grown beyond the cache budget: uncache it (released when we drop it)
+                        self.overflow_discards.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.cache.discard(&ns, &part);
+                    }
+                    (nf, no)
+                }
                 Err(e) => {
                     // The in-memory side table may hold entries whose log records were never made
                     // durable (and Tantivy documents that were never committed). Discard this
@@ -653,7 +718,11 @@ impl Index {
     }
 
     /// Index `todo` (versions of one namespace, ascending seq) into `part` and commit it at `to`.
-    fn update_partition(&self, store: &Store, ns: &str, part: &NsPartition, todo: &[Arc<ObjectInfo>], to: u64, stats: &mut UpdateStats) -> Result<(u64, u64)> {
+    /// Returns `(fragments, occurrences, charge_fits)`.
+    fn update_partition(&self, store: &Store, ns: &str, part: &NsPartition, todo: &[Arc<ObjectInfo>], to: u64, stats: &mut UpdateStats) -> Result<(u64, u64, bool)> {
+        // P0-B: reserve the writer arena before Tantivy allocates it, plus headroom for the
+        // delta growth of this update (bounded by the checkpoint policy, RESOURCE_MODEL.md).
+        let _arena = self.writer_budget.try_reserve((self.threads * WRITER_ARENA_PER_THREAD) as u64 + (16 << 20))?;
         let mut writer: tantivy::IndexWriter<TantivyDocument> =
             part.index.writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
         let mut log = Enc::new();
@@ -666,6 +735,8 @@ impl Index {
                 bytes += todo[j].size.min(MAX_INDEX_OBJECT);
                 j += 1;
             }
+            // object bytes this batch will hold in memory, reserved before they are read
+            let _batch = self.writer_budget.try_reserve(bytes)?;
             type Prepared = Option<(Vec<u8>, Vec<(fragment::Frag, [u8; 16])>)>;
             let prepared: Vec<std::result::Result<Prepared, nmm_core::Error>> = todo[i..j]
                 .par_iter()
@@ -740,13 +811,16 @@ impl Index {
         let new_len = {
             let mut lf = part.log.lock().unwrap();
             lf.write_all(&log.buf)?;
+            nmm_core::fault::hit("index.update.before_log_sync")?;
             lf.sync_all()?;
+            nmm_core::fault::hit("index.update.after_log_sync")?;
             lf.stream_position()?
         };
         let payload = Payload { format: INDEX_FORMAT, seq: to, log_len: new_len };
         let mut pc = writer.prepare_commit()?;
         pc.set_payload(&serde_json::to_string(&payload).unwrap());
         pc.commit()?;
+        nmm_core::fault::hit("index.update.after_commit")?;
         writer.wait_merging_threads()?;
         part.reader.reload()?;
         *part.payload.lock().unwrap() = payload;
@@ -760,19 +834,30 @@ impl Index {
         // that the checkpoint describes the current table).
         let ckpt_written = {
             let side = part.side.read().unwrap();
-            let mut written = false;
+            let mut written = None;
             if self.ckpt_policy.should_checkpoint(side.covered_log_len(), new_len) {
                 let mut lf = part.log.lock().unwrap();
-                written = side.write_checkpoint(&self.ns_dir(ns), &mut lf, new_len).is_ok();
+                written = side.write_checkpoint(&self.ns_dir(ns), &mut lf, new_len).ok();
                 lf.seek(SeekFrom::End(0))?;
             }
             written
         };
         let mut side = part.side.write().unwrap();
-        if ckpt_written {
-            let _ = side.rebase(&self.ns_dir(ns).join(side::CKPT_FILE));
+        if let Some(p) = ckpt_written {
+            // rebase opens exactly the generation just written (no name race, I-IX2)
+            if side.rebase(&p).is_ok() {
+                side::gc_generations(&self.ns_dir(ns), Some(&p));
+            }
         }
-        Ok((side.n_frags() as u64, side.n_occs() as u64))
+        let counts = (side.n_frags() as u64, side.n_occs() as u64);
+        let actual = PARTITION_FIXED_BYTES + side.heap_bytes() + side.mapped_bytes();
+        drop(side);
+        // Move the partition's charge to its new measured cost. If growth does not fit even after
+        // evicting unpinned partitions, the instance is dropped from the cache once this update
+        // releases it (its next open loads the fresh checkpoint), so the budget is exceeded only
+        // transiently by at most the update headroom reserved above.
+        let fits = part.charge.lock().unwrap().try_resize(actual).is_ok() || (self.cache.make_room(actual) && part.charge.lock().unwrap().try_resize(actual).is_ok());
+        Ok((counts.0, counts.1, fits))
     }
 
     /// Check the whole-body checksum of every partition's side-table checkpoint (O(index size)).
@@ -794,17 +879,7 @@ impl Index {
 
     /// Drop a partition instance from the cache and the live set (after a failed update).
     fn discard_partition(&self, ns: &str, part: &Arc<NsPartition>) {
-        let victim = {
-            let mut c = self.cache.lock().unwrap();
-            if c.live.get(ns).and_then(|w| w.upgrade()).is_some_and(|p| Arc::ptr_eq(&p, part)) {
-                c.live.remove(ns);
-            }
-            match c.entries.get(ns) {
-                Some(e) if Arc::ptr_eq(&e.1, part) => c.entries.remove(ns),
-                _ => None,
-            }
-        };
-        drop(victim);
+        self.cache.discard(ns, part);
     }
 
     /// Lexical (BM25) / exact search over a single namespace partition with pure Block-Max WAND

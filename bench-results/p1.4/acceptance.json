@@ -1,0 +1,273 @@
+{
+ "phase": "1.4",
+ "branch": "claude/gifted-einstein-hze4ul",
+ "baseline": "4355268",
+ "plan": "docs/PHASE1.4_PLAN.md",
+ "report": "docs/PHASE1.4.md",
+ "verdict": "PARTIAL",
+ "verdict_reason": "P0 gates not all PASS: B2",
+ "open_critical_defects": [],
+ "gates": [
+  {
+   "id": "A1",
+   "tier": "P0-A",
+   "status": "PASS",
+   "summary": "unsafe inventory U1-U5 with preconditions and enforcement; U1 qualified (external mutation)",
+   "evidence": "docs/CONCURRENCY.md \u00a76"
+  },
+  {
+   "id": "A2",
+   "tier": "P0-A",
+   "status": "PASS",
+   "summary": "invariants I-IX2, I-IX3a, I-IX5, I-IX6, I-B1, I-B2 tested or qualified",
+   "evidence": "docs/INVARIANTS.md"
+  },
+  {
+   "id": "A3",
+   "tier": "P0-A",
+   "status": "PASS",
+   "summary": "ENOSPC/EIO at 4 checkpoint points (lifecycle.rs) and SIGKILL at the same points",
+   "evidence": "crates/nmm-index/tests/lifecycle.rs; correctness/sigkill-ckpt.json.gz"
+  },
+  {
+   "id": "A4",
+   "tier": "P0-A",
+   "status": "PASS",
+   "summary": "bounded recovery: one replay per corrupt generation, <= 3 candidates, replay memory <= 4 MiB + 64 KiB",
+   "evidence": "docs/FAILURE_MODEL.md"
+  },
+  {
+   "id": "A5",
+   "tier": "P0-A",
+   "status": "PASS",
+   "summary": "F1, F2 fixed with regression tests failing on 4355268; no sanitizer finding in NMM code",
+   "evidence": "baseline-regressions.txt; docs/AUDIT.md"
+  },
+  {
+   "id": "B1",
+   "tier": "P0-B",
+   "status": "PASS",
+   "summary": "strict byte budgets enforced (unit tests, Loom, lifecycle admission test)",
+   "evidence": "crates/nmm-index/src/{budget,cache}.rs"
+  },
+  {
+   "id": "B2",
+   "tier": "P0-B",
+   "status": "FAIL",
+   "summary": "candidate churn p95 per rep 10.57/9.57/9.92/9.64/9.85 ms: rep 1 > 10 ms; median 9.85 vs baseline 9.99 ms (no regression); VmHWM <= 234 MiB; hit lists identical in 10/10 runs",
+   "evidence": "b2.tar.gz"
+  },
+  {
+   "id": "B3",
+   "tier": "P0-B",
+   "status": "PASS",
+   "summary": "60 cells: 0 of 1,226 budget samples over limit; 0 rejections in real-namespace cells",
+   "evidence": "b3.tar.gz"
+  },
+  {
+   "id": "B4",
+   "tier": "P0-B",
+   "status": "PASS",
+   "summary": "1,500 s, 340,692 queries: RSS +6.1 MiB (limit +16 MiB), 0 budget samples over limit",
+   "evidence": "b4/verdict.json"
+  },
+  {
+   "id": "B5",
+   "tier": "P0-B",
+   "status": "PASS",
+   "summary": "cgroup v1 peak reported next to VmHWM for every B2/B3/B4 run",
+   "evidence": "b2.tar.gz, b3.tar.gz, b4/"
+  },
+  {
+   "id": "C1",
+   "tier": "P0-C",
+   "status": "PASS",
+   "summary": "store model seeds 0-9,999 pass with fault injection; index model seeds 0-323 pass",
+   "evidence": "correctness/model-shards.txt"
+  },
+  {
+   "id": "C2",
+   "tier": "P0-C",
+   "status": "PASS",
+   "summary": "5 Loom models at preemption bound 3 on production cache code; 3 mutations caught",
+   "evidence": "correctness/loom.txt"
+  },
+  {
+   "id": "C3",
+   "tier": "P0-C",
+   "status": "PASS",
+   "summary": "Miri (Stacked Borrows): nmm-core record/manifest/segment/fault 5/5; nmm-index budget/cache/side checkpoints 7/7; zstd FFI test unsupported; third-party crossbeam-epoch SB report avoided under cfg(miri) (R-12)",
+   "evidence": "correctness/miri.txt"
+  },
+  {
+   "id": "C4",
+   "tier": "P0-C",
+   "status": "PASS",
+   "summary": "7 fuzz targets x 1,801 s with ASan, ~286M executions, 0 crashes, 0 oracle failures",
+   "evidence": "correctness/fuzz-*.gz"
+  },
+  {
+   "id": "C5",
+   "tier": "P0-C",
+   "status": "PASS",
+   "summary": "TSan 59/59 tests; 8 reports, all in third-party oneshot (classified false positives); ASan via fuzzing",
+   "evidence": "correctness/tsan-full.log.gz"
+  },
+  {
+   "id": "C6",
+   "tier": "P0-C",
+   "status": "PASS",
+   "summary": "SIGKILL at 14 points: 37/42 targeted kills in the main campaign + 12/12 in the checkpoint supplement, which covers the 5 misses; 137,816 acknowledged PUTs, 0 lost, 0 verify errors before and after GC",
+   "evidence": "correctness/sigkill-main.json.gz, sigkill-ckpt.json.gz"
+  },
+  {
+   "id": "P1-A",
+   "tier": "P1",
+   "status": "PASS",
+   "summary": "cache.rs, budget.rs, sync.rs, fault.rs extracted; lock order defined; store.rs not split (justified)",
+   "evidence": "docs/ENGINEERING.md \u00a75"
+  },
+  {
+   "id": "P1-B",
+   "tier": "P1",
+   "status": "PASS",
+   "summary": "fio 5 reps + commit-path probe; profiling limited to wall clock (no perf, no PMU)",
+   "evidence": "fio.tar.gz"
+  },
+  {
+   "id": "P1-C",
+   "tier": "P1",
+   "status": "PASS",
+   "summary": "open loop 25-120 % x concurrency 1-128 plus 200 % overload and recovery; defect H1 found and fixed; no 503 at any load (O5)",
+   "evidence": "p1c-r2.tar.gz, p1c-r1.tar.gz, h1-conn-burst.txt"
+  },
+  {
+   "id": "P1-D",
+   "tier": "P1",
+   "status": "NOT-RUN",
+   "summary": "10M fragments, competitors, LongMemEval not run in this session",
+   "evidence": "docs/PHASE1.4.md \u00a7P1-D"
+  },
+  {
+   "id": "P1-E.cloud",
+   "tier": "P1",
+   "status": "BLOCKED",
+   "summary": "real R2/S3: no authorized credentials or bucket provided",
+   "evidence": "docs/PHASE1.4.md \u00a7P1-E"
+  },
+  {
+   "id": "P1-E.emulator",
+   "tier": "P1",
+   "status": "PASS",
+   "summary": "S3 emulator tests 7/7",
+   "evidence": "workspace-tests.txt"
+  },
+  {
+   "id": "P1-E.aarch64-linux",
+   "tier": "P1",
+   "status": "PASS",
+   "summary": "77 passed, 0 failed under qemu-user (2 s3_real early returns)",
+   "evidence": "portability.txt"
+  },
+  {
+   "id": "P1-E.windows",
+   "tier": "P1",
+   "status": "NOT-RUN",
+   "summary": "13 test executables compiled with mingw; not executed (Wine 9.0 broken)",
+   "evidence": "portability.txt"
+  },
+  {
+   "id": "P1-E.macos",
+   "tier": "P1",
+   "status": "NOT-RUN",
+   "summary": "not compiled (no SDK)",
+   "evidence": "docs/PORTABILITY.md"
+  }
+ ],
+ "counts": {
+  "PASS": 20,
+  "FAIL": 1,
+  "BLOCKED": 1,
+  "NOT-RUN": 3
+ },
+ "risks": [
+  {
+   "id": "R-1",
+   "risk": "external process truncates a mapped checkpoint (SIGBUS)",
+   "likelihood": "low",
+   "impact": "high"
+  },
+  {
+   "id": "R-2",
+   "risk": "Windows checkpoint path never executed",
+   "likelihood": "medium",
+   "impact": "medium"
+  },
+  {
+   "id": "R-3",
+   "risk": "B2 latency margin: p95 ~10 ms on this host",
+   "likelihood": "high",
+   "impact": "low"
+  },
+  {
+   "id": "R-4",
+   "risk": "Tantivy mmaps and heap uncharged (RSS > budget)",
+   "likelihood": "high",
+   "impact": "medium"
+  },
+  {
+   "id": "R-5",
+   "risk": "Store instance stays in conflict after an ambiguous commit error",
+   "likelihood": "low",
+   "impact": "medium"
+  },
+  {
+   "id": "R-P1",
+   "risk": "search on a namespace with no visible fragments scans every candidate",
+   "likelihood": "medium",
+   "impact": "medium"
+  },
+  {
+   "id": "R-6",
+   "risk": "fuzz range/codec targets plateau early",
+   "likelihood": "-",
+   "impact": "low"
+  },
+  {
+   "id": "R-7",
+   "risk": "no power-loss test with page-cache loss on real hardware; host flush semantics unverifiable",
+   "likelihood": "-",
+   "impact": "high"
+  },
+  {
+   "id": "R-8",
+   "risk": "no perf/PMU: wall-clock profiling only",
+   "likelihood": "-",
+   "impact": "low"
+  },
+  {
+   "id": "R-9",
+   "risk": "disk grows without bound under sustained writes: full manifest per commit, no GC in serve",
+   "likelihood": "high",
+   "impact": "high"
+  },
+  {
+   "id": "R-10",
+   "risk": "vendored tiny_http fork must track upstream",
+   "likelihood": "medium",
+   "impact": "low"
+  },
+  {
+   "id": "R-11",
+   "risk": "load shedding starts only beyond --queue-depth in-flight requests",
+   "likelihood": "medium",
+   "impact": "medium"
+  },
+  {
+   "id": "R-12",
+   "risk": "Miri Stacked Borrows report inside crossbeam-epoch 0.9.21 (via rayon/BLAKE3 update_rayon)",
+   "likelihood": "unknown",
+   "impact": "unknown"
+  }
+ ]
+}

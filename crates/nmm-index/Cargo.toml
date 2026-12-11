@@ -21,3 +21,9 @@ memmap2 = "0.9"
 tempfile.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(fuzzing)'] }

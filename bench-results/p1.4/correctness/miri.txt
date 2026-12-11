@@ -1,0 +1,27 @@
+# Phase 1.4 gate C3 (Miri). rustc 1.102.0-nightly (e25a27c33 2026-12-10); miri 0.1.0 (e25a27c333 2026-12-10)
+# MIRIFLAGS=-Zmiri-disable-isolation (default Stacked Borrows unless noted), PROPTEST_CASES=16, NMM_FUZZ_ITERS=20
+
+## nmm-core --lib -- record:: manifest:: segment:: fault::  (run 2)
+test fault::tests::parse_rules_and_fire_on_the_nth_hit_only ... ok
+test manifest::tests::checksum_detects_tear ... ok
+test record::tests::decode_never_panics ... ok
+test record::tests::roundtrip ... ok
+test segment::tests::parse_never_panics ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 35.14s
+segment::tests::write_parse_roundtrip: UNSUPPORTED under Miri (zstd C FFI: ZSTD_createCCtx), excluded (run 1)
+
+## nmm-index --lib -- side::tests budget:: cache::tests  (runs 1-3: findings)
+run 1: side tests stopped at a directory fsync (unsupported) -> sync_dir is a no-op under cfg(miri)
+run 2: Stacked Borrows UB reported inside crossbeam-epoch 0.9.21 (Local::element_of), reached via rayon from blake3::Hasher::update_rayon in side.rs verify_body. Third-party.
+error: Undefined Behavior: trying to retag from <14344655> for SharedReadWrite permission at alloc4492987[0x8], but that tag does not exist in the borrow stack for this location
+run 3: -Zmiri-tree-borrows: passed the point of the SB report with only an integer-to-pointer-cast warning (crossbeam-epoch atomic.rs:204); stopped unfinished after >2 h on the 40-seed test (rayon threads under Miri)
+
+## nmm-index --lib, final (verify_body hashes single-threaded under cfg(miri); same digest; seeds/stride reduced under cfg(miri))
+test budget::tests::reservations_are_strict_and_released_on_drop ... ok
+test cache::tests::admission_waits_for_a_pin_to_be_released_then_rejects_after_the_deadline ... ok
+test cache::tests::byte_admission_evicts_unpinned_and_rejects_when_only_pinned_remain ... ok
+test side::tests::checkpoint_generations_match_flat_reference ... ok
+test side::tests::checkpoint_parser_survives_mutations ... ok
+test side::tests::checkpoint_policy_bounds_tail ... ok
+test side::tests::corrupt_or_unbound_checkpoint_is_rejected_and_log_replayed ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 504.54s   (separate run of the last test with the cfg(miri) stride 61; the combined run was stopped on it at stride 7)
