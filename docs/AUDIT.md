@@ -1,7 +1,7 @@
 # NMM — Phase 1.3 Audit (baseline `ae04bd3` = Phase 1.2 merged + Rust 2024 migration)
 
 Audited on a 4-vCPU Xeon @ 2.3 GHz (AVX-512, no hardware perf counters), 15 GiB RAM, Linux 6.18,
-ext4-class `/dev/vda`, rustc/cargo 1.99.0 (`rust-toolchain.toml`). Baseline binary
+ext4 `/dev/vda`, rustc/cargo 1.99.0 (`rust-toolchain.toml`). Baseline binary
 `/home/user/stores/nmm-base`, sha256 `ada6a1b7…cb31`, built from `ae04bd3` here.
 
 ## 1. Baseline state verified before changes

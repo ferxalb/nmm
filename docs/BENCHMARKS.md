@@ -1,3 +1,121 @@
+# Phase 1.3 benchmarks (2026-12-11)
+
+**Environment.** 4 vCPU Xeon @ 2.3 GHz (AVX-512; no PMU), 15 GiB RAM, no swap, Linux 6.18,
+`/dev/vda` ext4 (252 GB), no cgroup CPU quota exposed (`/sys/fs/cgroup/cpu.max` absent;
+`bench-results/p1.3/validate/env.txt`), rustc 1.99.0, release profile (thin LTO,
+codegen-units=1). Every measured executable is hashed next to its results:
+
+| binary | sha256 | source |
+|---|---|---|
+| `nmm-base` | `ada6a1b742436f8321eedda3a6b0f32362506b2eac53f1ab61b48deb9190cb31` | `ae04bd3` (baseline) |
+| `nmm-c1` | `e5e3eecd…8fa83` | first candidate (churn reps) |
+| `nmm-c2` | `8056ad21…a7ac` | `0d725cb` (validation batch) |
+| `nmm-c3` | `09d94260…d5fb` | `0d725cb` + K1 kernel (hot-path reps, K1 gate) |
+| `nmm-c3-scalar` | `53a33a66…d78e` | same source with the scalar scan (K1 gate) |
+
+The read path of c1, c2 and c3 is the same apart from K1, which was rejected because it made no
+end-to-end difference. c2 adds E2 and the read-lock checkpoint write to the update path, which
+these query benchmarks do not exercise.
+
+**Store.** The Phase 1.2 scale store was rebuilt here with `nmm-base`
+(`bench/p13_build_scale.sh`, `scale-build-base.jsonl`): 8 namespaces, 171,715 objects, 13.01 GiB
+logical, 2.52 GiB physical, **5,529,677 fragments / 7,778,655 occurrences** (identical to
+Phase 1.2). Corpora verified against the Phase 1.2 manifest hashes (`datasets-verify.txt`).
+Page cache warm unless stated.
+
+## B1. Exact Phase 1.2 churn workload (cache 2, 8 namespaces, 1,200 round-robin queries)
+
+`bench/p13_churn_reps.sh` (= `bench/p12/cache_churn.py` × 5 alternating reps). Raw:
+`bench-results/p1.3/churn/`, summary `churn/summary.json`.
+
+| | baseline median (range) | Phase 1.3 median (range) | change |
+|---|---:|---:|---:|
+| churn p50 | 186.2 ms (179.0–195.1) | 4.28 ms (3.87–4.97) | 43× |
+| **churn p95** | **395.9 ms (381.2–410.4)** | **8.98 ms (8.83–10.33)** | **44×, disjoint** |
+| churn p99 | 445.5 ms | 14.7 ms | 30× |
+| churn max | 511 ms | 20.5 ms | 25× |
+| peak RSS under churn | 1,007 MiB | 241 MiB | −76 % |
+| reference (cache 64) p95 | 4.79 ms | 4.58 ms | — |
+| reference peak RSS | 1,662 MiB | 1,220 MiB | −27 % |
+| differing hit lists (churn vs reference) | 0 × 5 | 0 × 5 | — |
+
+The proposed targets were a ≥ 10× reduction and ≤ 20 ms p95 with a warm filesystem cache.
+**Both are met.** The K1 gate reps (`k1-gate/`, same workload, a later session state) measured
+churn p95 at 6.9–7.7 ms.
+
+## B2. Partition open cost (`NMM_INDEX_PROFILE_OPEN=1`)
+
+| namespace | side log | replay (Phase 1.2 path) | first open + migration | checkpoint open, warm | checkpoint open, **cold page cache** |
+|---|---:|---:|---:|---:|---:|
+| source | 10.9 MB | 63 ms | 134 ms | 1.3 ms | 8.4 ms |
+| trajs | 11.4 MB | 66 ms | 136 ms | 1.4 ms | 8.2 ms |
+| swesmith | 5.8 MB | 35 ms | 68 ms | 1.2 ms | 8.0 ms |
+| trajs_extra | 17.7 MB | 107 ms | 243 ms | 2.1 ms | 12.9 ms |
+| nebius5_11 | 42.0 MB | 378 ms | 804 ms | 3.5 ms | 14.7 ms |
+| swesmith1_7 | 37.9 MB | 297 ms | 637 ms | 3.0 ms | 11.2 ms |
+| swezero | 32.2 MB | 289 ms | 575 ms | 2.5 ms | 10.3 ms |
+| swezero4_9 | 48.7 MB | 440 ms | 1,026 ms | 3.9 ms | 15.5 ms |
+
+Tantivy open plus reader creation takes 0.5–1.0 ms warm and 6.3–10.5 ms cold, which is most of a cold open. Cold runs follow
+`echo 3 > /proc/sys/vm/drop_caches`. Whole CLI `nmm search` cold vs warm wall time is in
+`validate/cold-open.txt`: the CLI spends ~250 ms opening the store either way (AUDIT §5).
+
+## B3. Working sets larger than the cache (`bench/p13_cache_dist.py`, 1,200 queries, seed 13)
+
+Closed loop, one client. Each Phase 1.3 run is compared with a no-eviction reference run of the
+same binary. Raw: `bench-results/p1.3/validate/dist-*.json`.
+
+| distribution | cache | baseline p50 / p95 / p99 (ms) | Phase 1.3 p50 / p95 / p99 / p99.9 (ms) | P1.3 opens | P1.3 peak RSS | diff |
+|---|---:|---|---|---:|---:|---:|
+| sequential | 2 | 192.0 / 373.3 / 450.2 | 4.11 / 9.37 / 16.5 / 24.2 | 1,200 | 211 MiB (base 998) | 0 |
+| sequential | 4 | — | 3.75 / 8.73 / 15.0 / 16.6 | 1,200 | 249 MiB | 0 |
+| uniform | 2 | 70.9 / 362.6 / 436.0 | 3.66 / 9.72 / 16.0 / 20.2 | 903 | 225 MiB (base 1,170) | 0 |
+| uniform | 4 | — | 2.68 / 8.80 / 14.1 / 19.3 | 592 | 280 MiB | 0 |
+| zipf (s=1.1) | 2 | 54.7 / 358.3 / 419.0 | 2.35 / 7.31 / 10.1 / 23.4 | 670 | 218 MiB (base 874) | 0 |
+| zipf | 4 | — | 1.47 / 7.14 / 10.5 / 17.5 | 332 | 286 MiB | 0 |
+| bursty (runs 1–32) | 2 | 1.15 / 15.9 / 305.3 | 1.12 / 5.85 / 11.3 / 14.8 | 57 | 311 MiB (base 992) | 0 |
+| bursty | 4 | — | 1.00 / 5.19 / 10.5 / 13.4 | 37 | 494 MiB | 0 |
+
+Side-table **anonymous** memory of the cached partitions at the end of each run: 0.27–0.94 MB.
+Mapped checkpoint bytes: 51–282 MB, which is file-backed and resident only where touched.
+Baseline runs used `--no-ref` (1 run per distribution).
+
+These are closed-loop latencies. An open-loop overload test (fixed arrival rate) was **not**
+run in Phase 1.3. Phase 1.2's concurrency sweep showed pure queueing above 4 cores.
+
+## B4. Hot path and ranking equivalence vs baseline (held-out seed 2, 300 queries/ns, 5 alternating reps)
+
+`bench/p12/reps.sh nmm-base nmm-c3 …`, raw `bench-results/p1.3/heldout-reps/`, summary
+`summary.txt`. **0 of 24,000 hit lists differ** (key, version, offset, len, score, text sha256,
+also_in, ref). HTTP p95 medians in ms. An asterisk marks disjoint ranges.
+
+| ns | refs base → P1.3 | text base → P1.3 |
+|---|---|---|
+| source | 0.84 → 0.74 | 1.19 → 1.18 |
+| trajs | 1.98 → 1.84 * | 2.34 → 1.97 |
+| swesmith | 1.71 → 1.77 | 2.11 → 2.12 |
+| trajs_extra | 3.52 → 3.01 * | 3.63 → 3.21 |
+| nebius5_11 | 5.88 → 5.16 * | 6.20 → 5.18 * |
+| swesmith1_7 | 5.67 → 5.57 | 6.01 → 6.08 |
+| swezero | 4.66 → 4.50 | 5.18 → 4.75 |
+| swezero4_9 | 8.62 → 8.34 | 8.84 → 8.72 |
+
+No namespace or mode regressed beyond variance. The improvements are consistent with contiguous
+(CSR) occurrence lists replacing the per-fragment linked list (hypothesis, not isolated).
+Cross-namespace (8 ns, 5.53M fragments, 1 rep, `validate/union-*.json`): refs p95 10.33 → 10.12 ms,
+text 9.88 → 10.31 ms, **0/1,600 lists differ**. The ≤ 10 ms global p95 target is therefore at the
+boundary: met for refs, missed by 0.3 ms for text, from a single rep.
+
+## B5. Other
+
+- Tests: 64/64 pass (native and aarch64 under qemu). Storage model: `NMM_MODEL_SEEDS=400` passes
+  (101.8 s).
+- Checkpoint parser fuzz: 100,000 seeded mutations, 56,344 structurally valid and fully walked,
+  43,656 rejected, 0 panics (`fuzz-checkpoint.txt`).
+- Index disk: +364 MB of checkpoints on a 2.72 GiB index (+13 %).
+
+---
+
 # NMM — Phase 1.2 Benchmarks
 
 Host: 4-vCPU Intel Xeon @ 2.30 GHz (AVX-512, no hardware performance counters exposed), 15 GiB

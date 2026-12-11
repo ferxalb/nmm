@@ -5,7 +5,7 @@ content-addressed storage, adaptive compression, deduplication, versioning and s
 lexical/exact/metadata/temporal search, and budget-aware delivery of verifiable context to AI
 agents. Deterministic storage and retrieval paths never call an LLM or an embedding model.
 
-**Status: Phase 1.2 (Core Optimization & Independent Validation).** An independent audit found and fixed 9 defects in the Phase 1.1 baseline ([AUDIT.md](docs/AUDIT.md)); retrieval is faster with byte-identical results on held-out queries, including cross-namespace search with global BM25, measured up to 5.5M real fragments. Local filesystem backend validated (randomized model test, fault injection, SIGKILL); S3/R2 backend emulator-verified only (real bucket validation pending). Read [PHASE1.2.md](docs/PHASE1.2.md) and [BENCHMARKS.md](docs/BENCHMARKS.md) for measured results and [ARCHITECTURE.md](docs/ARCHITECTURE.md) for invariants and open risks.
+**Status: Phase 1.3 (Precision Engineering).** Partition reopen under cache churn is now 44× faster: side-table checkpoints cut churn p95 from 396 ms to 9 ms on 5.53M real fragments, with byte-identical hit lists and lower RSS. Two index-recovery defects in the Phase 1.2 baseline were fixed ([AUDIT.md](docs/AUDIT.md)). Native kernels were evaluated; none was accepted. The S3/R2 backend is still emulator-verified only. Read [PHASE1.3.md](docs/PHASE1.3.md) for per-workstream verdicts, [BENCHMARKS.md](docs/BENCHMARKS.md) for measurements and [INVARIANTS.md](docs/INVARIANTS.md) for the invariants.
 
 NMM uses Rust 2024. The repository pins Rust and Cargo 1.99.0 in [rust-toolchain.toml](rust-toolchain.toml).
 
@@ -33,10 +33,15 @@ export NMM_STORE=./.nmm
 | [ROADMAP.md](docs/ROADMAP.md) | Project roadmap and phase status |
 | [PHASE1.md](docs/PHASE1.md) | Phase 1 report: cross-object ingest pipeline, grouped frames, per-namespace policies |
 | [PHASE1.1.md](docs/PHASE1.1.md) | Phase 1.1 experimental report: competitive validation, per-workstream GO/PARTIAL/NO-GO verdicts, reproducibility |
+| [PHASE1.3.md](docs/PHASE1.3.md) | Phase 1.3 report: baseline reproduction, cache-churn fix, native-kernel gate, correctness fixes, per-workstream verdicts |
+| [INVARIANTS.md](docs/INVARIANTS.md) | storage and index invariants, where each is enforced, and the tests that check it |
+| [ENGINEERING.md](docs/ENGINEERING.md) | module responsibilities, partition lifecycle, resource accounting, checkpoint format, `unsafe` inventory |
+| [NATIVE_KERNELS.md](docs/NATIVE_KERNELS.md) | native-acceleration laboratory: measurement limits, hotspot map, evaluated and rejected kernels, policy |
+| [PORTABILITY.md](docs/PORTABILITY.md) | per-target evidence: native, emulated, compiled, not compiled |
 | [PHASE1.2.md](docs/PHASE1.2.md) | Phase 1.2 report: audit, reproduction of Phase 1.1 claims, optimizations, 5.5M-fragment scale, per-workstream verdicts |
-| [AUDIT.md](docs/AUDIT.md) | Phase 1.2 independent audit: defects found in the Phase 1.1 baseline, their tests and fixes |
-| [BENCHMARKS.md](docs/BENCHMARKS.md) | Phase 1.2 benchmarks (held-out, 5 alternating reps, scale) followed by the auto-generated Phase 1.1 benchmarks (storage, trajectories, 1.83M-fragment retrieval, concurrency, LongMemEval) |
-| [REGRESSIONS.md](docs/REGRESSIONS.md) | Phase 1.2 rejected experiments and negative findings, then the auto-generated Phase 1 vs Phase 1.1 performance and correctness regression matrix |
+| [AUDIT.md](docs/AUDIT.md) | Phase 1.3 and Phase 1.2 independent audits: defects found in the Phase 1.1 baseline, their tests and fixes |
+| [BENCHMARKS.md](docs/BENCHMARKS.md) | Phase 1.3 and Phase 1.2 benchmarks (held-out, 5 alternating reps, scale) followed by the auto-generated Phase 1.1 benchmarks (storage, trajectories, 1.83M-fragment retrieval, concurrency, LongMemEval) |
+| [REGRESSIONS.md](docs/REGRESSIONS.md) | Phase 1.3 and Phase 1.2 rejected experiments and negative findings, then the auto-generated Phase 1 vs Phase 1.1 performance and correctness regression matrix |
 | [EXPERIMENTS.md](docs/EXPERIMENTS.md) | pre-registered hypotheses, pinned real datasets, methodology |
 | [RESEARCH.md](docs/RESEARCH.md) | Phase 1.2 evidence ledger (technique → source → measurement) and expanded primary-source research (Lucene BMW, FTS5, RocksDB, SlateDB, Restic, Borg, Git, Zstd, VCDIFF, CrashMonkey, R2/S3, LongMemEval) |
 | [HISTORY_TRACKER.md](docs/HISTORY_TRACKER.md) | newest-first investigation history: decisions, errors, dead ends, limitations, session handoffs |

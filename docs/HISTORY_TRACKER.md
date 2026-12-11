@@ -36,6 +36,111 @@
 
 ---
 
+## Session 5 — 2026-12-11 — Phase 1.3: Precision Engineering & Native Core Optimization
+
+- **Branch:** `claude/festive-franklin-fpf2dl`. The brief named `phase-1.3`, but this session can
+  push only to its assigned branch. Not merged, no PR.
+- **Start:** `ae04bd3` (= `origin/main`; Phase 1.2 merged as `af9dae9`).
+- **Goal (from the brief):** freeze and reproduce Phase 1.2, then remove the cache-churn
+  blocker (384 ms p95). Evaluate native kernels, harden correctness, check portability, and
+  issue verdicts per workstream.
+- **Environment:** cloud VM, Xeon @ 2.3 GHz (AVX-512), 4 vCPU, 15 GiB, Linux 6.18, ext4,
+  rustc 1.99.0. **No `perf` and no PMU** (Phase 1.2 had `perf` with cpu-clock; this container has
+  neither). `drop_caches` works, so cold page-cache runs were possible. No S3/R2 credentials.
+- **Report:** [PHASE1.3.md](PHASE1.3.md).
+
+### Timeline of events
+
+**S5-E01 · RESULT [measured].** Baseline frozen and reproduced. 57/57 tests pass. 28/28 downloads
+and 8/8 corpus manifest hashes match `bench-results/p1.2/datasets.json`. The scale store rebuilt
+with `nmm-base` (sha256 `ada6a1b7…`) has exactly 5,529,677 fragments. Churn p95 is 405.8 ms on the
+first run and 381–410 ms over 5 reps (Phase 1.2: 384 ms). Evidence: `bench-results/p1.3/`
+(`datasets-verify.txt`, `scale-build-base.jsonl`, `churn-base-r1.json`, `churn/`).
+
+**S5-E02 · EXPERIMENT [measured].** Profiled a partition open with new instrumentation
+(`NMM_INDEX_PROFILE_OPEN`). Tantivy `open_in_dir` plus reader creation costs 0.5–1.0 ms. Side-log
+replay costs **64–440 ms** (≈ 9 ms per MB of log: varint decoding, two SipHash maps, Vec growth).
+Conclusion: the churn cost is NMM's derived side table, not Tantivy. Phase 1.2's suggestion
+("persisted side-table snapshot") targeted the right component.
+
+**S5-E03 · DECISION.** Chose an immutable, mmapped checkpoint generation plus an in-memory delta
+over the alternatives below ([RESEARCH.md](RESEARCH.md) R13-1…R13-3).
+- Faster replay: still O(log).
+- Heap-loading a snapshot: copies 85 MB and adds the RSS.
+- Bigger cache: forbidden by the brief.
+- Admission policy: does not lower the cost of a miss.
+
+Design points:
+- The layout lets search read straight from the mapped bytes (CSR occurrences, sorted
+  hash/key indexes for writer dedup).
+- The checkpoint is bound to the side log by its length and a tail hash, and the log stays
+  authoritative.
+- The body checksum is deliberately *not* checked on open (O(size)). Instead: structure checks, a
+  header checksum, explicit `verify_checkpoints`, and verified delivery downstream (INVARIANTS I-IX3).
+
+**S5-E04 · ERROR (baseline defect E1) [measured].** Found while restructuring `update` for
+checkpointing. A failed update left in-memory side entries that had no log records. Retrying then
+made fragments unsearchable and the partition unopenable. Detected by reasoning about
+when a checkpoint may be taken, then confirmed by `failed_update_leaves_partition_consistent_with_its_log`,
+which fails on `ae04bd3` (0 of 10 hits). **FIX:** discard the failed instance ([AUDIT.md](AUDIT.md)).
+
+**S5-E05 · ERROR (baseline defect E2) [measured].** A crash between partition commits and
+`meta.json` made the retry index committed versions twice. Test
+`update_after_crash_before_meta_save_does_not_duplicate_occurrences` fails on `ae04bd3`
+(25 vs 13 occurrences). **FIX:** the partition payload seq is authoritative.
+
+**S5-E06 · RESULT [measured].** Exact Phase 1.2 churn workload, 5 alternating reps:
+- p95 395.9 → **8.98 ms** (44×, disjoint ranges).
+- Peak RSS 1,007 → 241 MiB.
+- 0 differing hit lists.
+
+Checkpoint opens take 1.2–3.9 ms warm and 8–15 ms cold. The one-time migration takes ≤ 1.03 s per
+namespace, and the checkpoints add 364 MB to disk (+13 % of the index).
+
+**S5-E07 · RESULT [measured].** Held-out equivalence against the baseline: 0/24,000 single-namespace
+lists (5 reps) and 0/1,600 union lists. Hot-path p95 is unchanged or faster: trajs, trajs_extra
+and nebius5_11 are faster beyond variance. The CSR-locality explanation is a **hypothesis**, not
+isolated. Working sets larger than the cache: p95 at cache 2 is 5.9–9.7 ms across the four
+distributions (baseline 358–373 ms, except bursty at 15.9 ms with a 305 ms p99).
+
+**S5-E08 · EXPERIMENT → DEAD-END [measured].** K1, a blocked branch-free monotonic scan in
+checkpoint validation. It was 2× faster in isolation (404 vs 695–863 µs) but made no end-to-end
+difference (p95 7.43 vs 7.50 ms; 5 alternating reps, `k1-gate/`). Rejected under the pre-fixed
+gate, and the scalar loop kept ([NATIVE_KERNELS.md](NATIVE_KERNELS.md)). Lesson: after B, a miss
+costs only a few ms, spread over many small parts.
+
+**S5-E09 · ERROR (own, process).** While building the K1 scalar variant, `git checkout` of
+`side.rs` silently dropped uncommitted kernel edits. The measured binaries had been built before
+the revert, so they were unaffected. The edit was re-applied from a saved script and the
+candidate binary rebuilt and re-hashed (`nmm-c3`), so the hashes in BENCHMARKS.md match what was
+measured. **Lesson:** build experiment variants from a copy, never by reverting the working tree.
+
+**S5-E10 · RESULT [measured].** Portability:
+- Native x86_64: 64/64.
+- aarch64 under qemu-user: 64/64.
+- Pre-AVX Westmere (emulated): init/put/search/verify all OK.
+- Windows x86_64: compiles.
+- macOS and Windows ARM64: blocked by C SDKs.
+
+Fuzz: 100k checkpoint mutations, 0 panics. Storage model: 400 seeds pass.
+
+**S5-E11 · LIMITATION.** Not done this session:
+- Workstream D, ingest/reconstruction work.
+- 10M fragments and the external corpora/engines.
+- Open-loop overload tests.
+- Loom, Miri, cargo-fuzz and sanitizers.
+- Byte-weighted cache capacity.
+- The `store.rs` split.
+- Real S3/R2.
+
+These are listed with next steps in PHASE1.3.md §4.
+
+### Handoff
+
+State: Workstream B is solved and validated; correctness fixes E1/E2 are in, and all docs are updated.
+The next session should start with 10M-fragment scale (disk now allows it) and profiling of
+`search_multi` against the ≤ 10 ms global target. Then Workstream D.
+
 ## Session 4 · 2026-12-11 · Rust 2024 and documentation organization
 
 - Migrated the workspace to Rust 2024 and Cargo resolver 3. Pinned Rust and Cargo to
