@@ -15,7 +15,7 @@ Machine-readable matrix: `bench-results/p1.5/acceptance.json`.
 
 | Verdict | Status | Basis |
 |---|---|---|
-| **Local core stability** | <<LOCALVERDICT>> | <<LOCALBASIS>> |
+| **Local core stability** | **FAIL** | Integrity and crash-consistency gates pass: R-5, R9-1, R9-2, R9-4/V3, R-11 intake, R-12, C-REG, V2. Four pre-registered criteria fail: R9-3 write amplification (0.789 vs ≤ 0.2), R11-3/V4 recovery (periodic latency spikes from inline merges), and V5 rebuild equality (71/280 hit lists). V6 is PARTIAL. These are performance and determinism failures. No data-loss, corruption or memory-safety defect is open. |
 | **Remote durability** | **BLOCKED** | No authorized R2/S3 credentials or bucket. Conditional-create semantics, the R-5 reconciliation and GC are validated only against the in-process S3 emulator (`s3_emulated.rs`), including lost responses and late-landing creates. `s3_real.rs` exists and is unrun. |
 | **Portability** | **PARTIAL** | Linux x86_64 tested. Windows (mingw) compiles in Phase 1.4 and was not executed; macOS not built. Phase 1.5 added only Unix `cfg`-gated `libc::statvfs` to platform code. [PORTABILITY.md](PORTABILITY.md). |
 | **Production readiness** | **NO-GO** | V1 (24 h endurance) is DEFERRED to external validation; remote durability is BLOCKED; power-loss durability is untested (SIGKILL is not power loss); and local core stability is not GO. |
@@ -32,8 +32,8 @@ is GO only if every P0 gate and V2–V6 pass. No threshold was changed after a r
   lease; every commit outcome is `Ok`, `Aborted` or `Indeterminate`, decided from authoritative
   state without a restart (R-5). Store model: 10,000 seeds with faults, merges, GC, pins and
   snapshots, 0 failures.
-- **Crash consistency under SIGKILL.** <<SIGKILLLINE>>
-- **Disk pressure.** <<DISKLINE>>
+- **Crash consistency under SIGKILL.** On the final binary, 49 kill points (commit, reconcile, merge, GC, index): 0 lost acknowledged writes, deep verify clean before and after GC, and the index catches up. Eight index-checkpoint points were not reached and are not claimed.
+- **Disk pressure.** On the final binary: real ENOSPC and 8 injected I/O faults. In all 9 runs, 0 acknowledged writes were lost, every failed write carried an explicit outcome (`rejected`, `aborted`, `indeterminate`), writes recovered, and verify was clean.
 - **Bounded obsolete storage.** Obsolete bytes stay under the configuration bound
   (grace + 2 × interval) × write rate × record cost (R9-2, measured 49.5 MB vs a 105.3 MB bound).
 - **Overload.** Connections, queue, bodies, idle time, queueing time and write wait are bounded;
@@ -52,11 +52,22 @@ is GO only if every P0 gate and V2–V6 pass. No threshold was changed after a r
 | Windows and macOS execution | NOT-RUN | PORTABILITY.md |
 | 10M-fragment scale, competitive engines (V7) | NOT-RUN | PHASE1.5.md §4 |
 | Cross-build retrieval determinism | not a guarantee (I-R1 holds per index generation) | risk R-20 |
-<<GAPEXTRA>>
+| Write latency under maintenance | p99 PUT latency ×2.0 and periodic spikes from inline merges (R-16) | PHASE1.5.md §3 |
+| Write amplification in mixed load | 0.79× the baseline; per-commit index writes dominate | PHASE1.5.md §3, R9-3 |
 
 ## 4. Failed or partial Phase 1.5 gates (kept as recorded)
 
-<<FAILS>>
+| Gate | Status | Criterion → result |
+|---|---|---|
+| R9-3 | FAIL | write bytes per acknowledged PUT ≤ 0.2 × baseline in the P1-C mix → 0.789 [0.744, 0.865] |
+| R11-3 / V4 | FAIL | p99 back under 2 × steady from 10 s after overload → spikes recur at about 1 per 2.7 s (one per merge) on `nmm-final`; the baseline passes. Accounting, 503 + `Retry-After` and goodput (1.013) pass. |
+| V5 | FAIL | hit lists after quiescence equal a fresh rebuild → 71/280 differ; the baseline's own fresh builds differ too (R-20) |
+| V6 | PARTIAL | hit lists identical on the same store, citations byte-exact, ingest P-NI pass; "stored bytes identical" not met (the baseline varies by 2.2 KB between its own runs; manifests +41 B for the operation id) |
+| V1 | DEFERRED — EXTERNAL VALIDATION REQUIRED | not run (amendment M2) |
+
+**Observed p99 write-latency regression (reported, not waived):** sequential 4 KiB PUTs, 5 ABBA
+reps: p99 ratio 2.00 [1.85, 2.12] (baseline 5.8–6.1 ms, candidate 11.3–11.7 ms per rep). PUT p99
+at 50 % mixed load after overload is 320.8 ms on `nmm-final`.
 
 Phase 1.4's B2 FAIL (latency, against the Phase 1.3 binary) is historical and stays FAIL; Phase
 1.5's own B2 P-NI measurement passes (p95 ratio 0.983 [0.953, 1.077]).

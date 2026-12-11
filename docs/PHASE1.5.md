@@ -35,7 +35,37 @@ Commits after `90e446c` change only documentation and evidence.
 
 ## 1. Outcome
 
-<<OUTCOME>>
+| | Status |
+|---|---|
+| P0 gates | 12 PASS (R5-1..3, R9-1, R9-2, R9-4, R11-1, R11-2, R11-4, R12-1, R12-2, C-REG); **2 FAIL (R9-3, R11-3)** |
+| Validation | V2, V3 PASS; **V4 FAIL (= R11-3), V5 FAIL**; V6 PARTIAL; V1 DEFERRED — EXTERNAL VALIDATION REQUIRED; V7 NOT-RUN |
+| Infrastructure | remote R2/S3 BLOCKED; Windows/macOS NOT-RUN |
+
+**Verdicts** (rule frozen in PHASE1.5_PLAN.md §3; detail in PHASE1_CLOSURE.md):
+
+| Verdict | Status |
+|---|---|
+| Local core stability | **FAIL**: R9-3, R11-3/V4 and V5 failed their pre-registered criteria; V6 partial |
+| Remote durability | **BLOCKED** (no credentials) |
+| Portability | **PARTIAL** (Linux only executed) |
+| Production readiness | **NO-GO** (V1 deferred, remote blocked, power loss untested, local FAIL) |
+
+What holds: no acknowledged write was lost and no store failed verification in any run: 49
+SIGKILL points, 9 disk-pressure runs, 10,000 model seeds twice, concurrent load. Ambiguous commits
+are decided in place without a restart. Obsolete storage is bounded by configuration. Overload
+yields accounted 503s with `Retry-After`. The descriptor-exhaustion and full-disk outages are
+fixed with regression tests.
+
+What fails:
+- R9-3: write amplification in the mixed workload is 0.79× the baseline, not ≤ 0.2×; the
+  manifests were not the dominant cost there.
+- R11-3: the inline merges cause periodic latency spikes, so the recovery criterion fails. The
+  same merges double p99 PUT latency on sequential writes — **the observed p99 write-latency
+  regression**.
+- V5: an incrementally maintained index does not reproduce a fresh rebuild's hit lists. The
+  baseline shows the same build dependence.
+
+No threshold was changed after a result.
 
 ## 2. What changed (production code)
 
@@ -116,7 +146,7 @@ not waived (risk R-16).
 
 **R9-4 PASS** — see V3 (§4).
 
-### R-11 — overload (R11-1, R11-2, R11-4: PASS; R11-3: <<R113STATUS>>)
+### R-11 — overload (R11-1, R11-2, R11-4: PASS; R11-3: FAIL)
 
 - R11-1: `connections_beyond_the_cap_get_503_with_retry_after_and_are_counted` (now also checks
   `X-NMM-Outcome: rejected`).
@@ -127,7 +157,27 @@ not waived (risk R-16).
 - R11-3 open-loop (`bench/p15/r11_verdict.py`; capacity measured per binary, then 30 s at 100 %,
   120 %, 200 % and 50 %, client concurrency uncapped):
 
-<<R113>>
+| | baseline (`r11/base`) | candidate `nmm-cand4` (`r11/cand`) | **final `nmm-final` (`r11/final`)** |
+|---|---|---|---|
+| measured capacity (closed loop, 32 connections, one calibration run) | 1,367.6 req/s | 1,238.7 req/s | 1,224.7 req/s |
+| every offered request accounted for (all phases) | yes | yes | yes |
+| 100 %: 503s | 38 | 1,613 | 2,766 |
+| 200 %: ok / 503 (all with `Retry-After`) | 40,755 / 41,301 | 34,742 / 39,438 | 37,416 / 35,919 |
+| 200 %: client connection errors = server sheds | 0 = 0 | 142 = 142 | 147 = 147 |
+| 200 %: goodput / capacity (≥ 0.9) | 0.987 | 0.927 | 1.013 |
+| 50 % after overload: steady p99 | 19.5 ms | 25.7 ms | 20.5 ms |
+| **recovery: seconds after the 10th with p99 > 2 × steady** | **none** | s 19, 21 | **s 11, 16, 19, 21, 23, 26, 29 (up to 100.7 ms)** |
+| 50 %: PUT p99 | | 347.7 ms | 320.8 ms |
+
+Accounting, 503 with `Retry-After` and goodput pass on every binary. **R11-3 fails on the
+recovery criterion** (written before the run: every second from the 10th on has p99 ≤ 2 × the
+phase's steady p99). The slow seconds are not a recovery transient: they recur through the
+whole 50 % phase at about one per 2.7 s, and the server performed 12 commit-count merges in that
+30 s phase (11 on `nmm-cand4`): 2 % PUTs at about 612 req/s give about 12 commits/s, and a merge
+every 32 commits. The baseline, which has no merges, passes. The candidate also sheds earlier: at
+100 % of its own measured capacity it returns 1,613–2,766 503s against the baseline's 38, and its
+measured capacity is about 10 % lower (single calibration runs, not a P-NI measurement). Both are
+attributed to the same inline merges (risk R-16); per-merge timing was not instrumented.
 
 ### R-12 — third-party analysis reports (PASS)
 
@@ -214,7 +264,15 @@ difference (0.993), so these are recorded as single observations only.
 | R-22 | V1 (24 h endurance) not run | — | high | external run per V1_ENDURANCE_HANDOFF.md |
 | R-P1 | a search on a namespace with no visible fragment widens to exhaustion (from Phase 1.4) | medium | low | open |
 
-## 6. Reproduce
+## 6. Evidence
+
+All raw results are in `bench-results/p1.5/` (about 1.1 MB). Text outputs larger than 64 KB are
+gzip-compressed (`r12/oneshot-tsan-0.1.13.txt.gz`); the rest are small JSON/text files kept
+uncompressed so they diff in review. The acceptance matrix is
+`bench-results/p1.5/acceptance.json`. Binary hashes: `campaign-binaries.sha256`,
+`r11/*/binary.sha256`, and `bin_sha256` in every JSON line.
+
+## 7. Reproduce
 
 ```sh
 cargo build --release                                   # nmm-final = target/release/nmm at 90e446c

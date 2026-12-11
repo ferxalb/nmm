@@ -207,7 +207,7 @@ to its pointee; Tree Borrows accepts it.
 **oneshot 0.1.13, TSan, 8 reports in Phase 1.4.** Reproduced in 40 lines without Tantivy: the
 receiver takes a message already sent by a thread that is never joined (Tantivy's
 `FutureResult::wait` with a rayon worker as sender). TSan reports the same lines (668, 1327, 1472)
-7 times (`oneshot-tsan-0.1.13.txt`). A first version that joined the sender before `recv` reported
+7 times (`oneshot-tsan-0.1.13.txt.gz`). A first version that joined the sender before `recv` reported
 nothing, because the join itself orders the accesses.
 - *Protocol:* the sender writes the message and then `fetch_add(1, AcqRel)` on the state. The
   receiver does `load(Relaxed)` and sees `MESSAGE`, then `fence(Acquire)`, then reads the message.

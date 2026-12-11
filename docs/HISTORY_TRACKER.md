@@ -36,6 +36,168 @@
 
 ---
 
+## Session 7 — 2026-12-11 — Phase 1.5: Architectural Closure & Operational Resilience
+
+- **Branch:** `claude/zen-einstein-rb9162`. Not merged, no PR.
+- **Start:** `e8eeafa` (= `origin/main`, Phase 1.4 merged as PR #5).
+- **Goal (from the brief):** close the four open P0 risks without new features.
+  - R-5: decide ambiguous commits in place.
+  - R-9: bound obsolete storage and cut write amplification.
+  - R-11: bound intake with real 503s.
+  - R-12: triage the Miri and TSan third-party reports.
+  - Then the V1–V7 validation campaign, closure documents and four separate verdicts.
+- **Scope amendment (project owner, mid-session):** V1 (24 h endurance) is not run here, and no
+  shortened soak is run. Its status is DEFERRED — EXTERNAL VALIDATION REQUIRED (PHASE1.5_PLAN.md
+  M2). The outcome-header change was held back until the timing campaign ended. After it, the
+  final candidate was frozen and revalidated.
+- **Environment:** the Phase 1.4 host (4 vCPU, 15 GiB, Linux 6.18, ext4 on a virtual disk),
+  rustc 1.99.0 plus nightly for Miri and TSan. No S3/R2 credentials (none were looked for), no
+  Windows or macOS host, no physical power cuts.
+- **Report:** [PHASE1.5.md](PHASE1.5.md). **Phase 1 closure:** [PHASE1_CLOSURE.md](PHASE1_CLOSURE.md).
+  **Plan with frozen gates:** [PHASE1.5_PLAN.md](PHASE1.5_PLAN.md). **Acceptance matrix:**
+  `bench-results/p1.5/acceptance.json`. **Endurance handoff:**
+  [V1_ENDURANCE_HANDOFF.md](V1_ENDURANCE_HANDOFF.md).
+- **Final candidate:** `90e446c`, `nmm-final` sha256 `32671442c6a1…7632`.
+
+### Timeline of events
+
+**S7-E01 · DECISION.** Baseline `nmm-base` (`409d14e9…`) was built from `e8eeafa`, and its tests
+pass. Hypotheses H1–H4 and every gate were written to PHASE1.5_PLAN.md before any production
+change (`74a44b0`).
+
+**S7-E02 · RESULT [measured] (R-5).** `same_store_commits_again_after_an_ambiguous_commit_error`
+fails on the baseline ("manifest 2 already exists", `r5-regression-on-baseline.txt`). It passes
+after operation ids in manifests and in-place reconciliation (`36e4696`): every commit is `Ok`,
+`Aborted` or `Indeterminate`. The store model, run for 10,000 seeds with faults, found 0
+failures (`model/gate-e7cc51a.txt`).
+
+**S7-E03 · RESULT [measured] (R-12).** Both third-party reports were reproduced and minimized.
+- crossbeam-epoch 0.9.21 Stacked Borrows: fixed on upstream `main`, not on `v0.8-next`.
+- oneshot TSan: replacing the fences with acquire loads gives 0 reports, and Miri's race
+  detector is clean, so it is classified as a fence-modelling false positive with that evidence.
+
+Details in CONCURRENCY.md §7.
+
+**S7-E04 · ERROR → FIX (F15-6).** `descriptor_exhaustion_does_not_stop_the_server` failed
+intermittently (1/3, then 1/15). The cause was `try_clone().unwrap()` in tiny_http's socket split,
+which panics the accept thread under `EMFILE`. The test was made deterministic at descriptor
+limits 63 and 64, where it fails 4/4 without the fix. tiny_http patch 3 fixed it (`f0c70fe`,
+`r11-clone-emfile-before-fix.txt`).
+
+**S7-E05 · ERROR → FIX (F15-7).** The first real-ENOSPC run gave 887 "writer unavailable"
+responses. `eprintln!` panicked the writer thread because the log was on the full disk.
+`elog!` replaced it, and the test with stderr on `/dev/full` fails 3/3 before the fix and
+passes after (`4907c42`). ENOSPC during a commit now answers 507 `aborted` (F15-8).
+
+**S7-E06 · ERROR (own).** The first space-reclaim test passed trivially: the retried body was
+smaller and fitted under the budget. It now retries with the same size. Likewise, the first
+R9-2 growth check was tautological; it now compares the total against live bytes (±10 %).
+
+**S7-E07 · RESULT [measured] (R9-1, R9-2).**
+- Model with merges, GC and GC faults, 10,000 seeds: 0 failures (`model/gate-d4bc066.txt`).
+- Bounded run: obsolete bytes peaked at 49.5 MB against a 105.3 MB bound (`r9/bounded.json`).
+
+**S7-E08 · RESULT [measured] (R9-3 secondary).** Sequential 4 KiB PUTs into an empty store,
+5 ABBA reps (`r9/sustained.jsonl`):
+- bytes written: 0.106× the baseline;
+- **p99 PUT latency 2.00× [1.85, 2.12]**, caused by merges inline on the writer thread (R-16).
+
+**S7-E09 · RESULT [measured] (R9-3 primary) — FAIL.** P1-C mix on the scale store, 5 ABBA reps
+(M1): bytes per acknowledged PUT 0.789× [0.744, 0.865] against a threshold of ≤ 0.2
+(`r9/mix.jsonl`).
+
+**S7-E10 · HYPOTHESIS refuted (H2).** H2 assumed that manifest bytes dominate the bytes written
+per commit. They do on an empty store, but not under the mix, where manifests are about 50 MB of
+about 630 MB **[modelled]** and most of the rest is the per-commit index update.
+
+**S7-E11 · RESULT [measured] (R11-3).** Capacity was 1,238.7 req/s for the candidate and
+1,367.6 req/s for the baseline (one calibration run each). At 200 %:
+- every request accounted for, every 503 with `Retry-After`;
+- goodput 0.927 (candidate) vs 0.987 (baseline).
+
+**Recovery at 50 % fails for the candidate:** about 11 p99 spikes in 30 s (up to 125 ms) against
+11 commit-count merges in the same window. The baseline passes (`r11/`).
+
+**S7-E11b · RESULT [measured] (R11-3 on `nmm-final`) — FAIL.** Capacity 1,224.7 req/s.
+- Every request accounted for; at 200 %: 35,919 × 503, all with `Retry-After`; 147 client
+  connection errors = 147 server sheds; goodput 1.013.
+- Recovery fails again: 7 late seconds, up to 100.7 ms, with 12 merges in the 30 s phase.
+- At 100 % of measured capacity: 2,766 × 503 against the baseline's 38 (`r11/final/`).
+
+**S7-E12 · RESULT [measured] (V5) — FAIL.** 120 s of concurrent load had 0 errors, 82,277
+byte-exact citations and every acknowledged token found. But 71 of 280 hit lists differ from a
+fresh rebuild (`v5/v5.json`).
+
+**S7-E13 · EXPERIMENT → RESULT [measured] (V6 hit lists).** The B2 hit-list hashes differed
+between binaries. Swapping stores showed that the baseline on the candidate's store gives the
+candidate's hash, and the reverse also holds (`b2/*-on-*store.json`). The difference comes from
+separately built stores, not from the code.
+
+**S7-E14 · RESULT [measured].** The baseline's own fresh LongMemEval builds from identical input
+differ in context-budget output and index size (`v6/lme-base-repeat.txt`). This supports S7-E12
+and S7-E13 being a pre-existing build-dependence of the index (risk R-20). The mechanism is not
+isolated.
+
+**S7-E15 · RESULT [measured] (V6).** V6 is PARTIAL:
+- passing parts: ingest P-NI 1.054 [0.936, 1.054]; B2 p95 0.983 [0.953, 1.077]; recall identical;
+  citations byte-exact;
+- clause not met: "stored bytes identical". The baseline varies by 2.2 KB between its own runs,
+  and manifests grew 41 B each from the operation id.
+
+**S7-E16 · DECISION (scope amendment M2).** The project owner deferred V1 to external
+infrastructure. No soak was run, and `soak.py` reports `NOT-A-V1-RESULT` below 24 h.
+
+**S7-E17 · RESULT [measured] (final candidate).** The outcome-header change (F15-8) was applied
+after the timing campaign and frozen as `90e446c`. On `nmm-final`:
+- workspace tests pass (`workspace-tests-final-candidate.txt`), including the 9 overload tests;
+- disk pressure 9/9 (`disk-final/`);
+- SIGKILL: 49 of 57 point/hit pairs, all invariants hold (`crash/sigkill-final.json`);
+- R11-3 rerun: see S7-E11.
+
+**S7-E18 · LIMITATION.** Not done:
+- V1 (deferred);
+- real R2/S3 (no credentials);
+- power loss;
+- Windows and macOS execution;
+- V7 at 10M fragments and competitive engines;
+- 8 index-checkpoint kill points not reached;
+- R-21 (verify's checkpoint fallback after merges) not investigated.
+
+### Decisions and rejected approaches
+- **Kept despite FAIL:** every pre-registered threshold. No threshold was changed after a
+  result.
+  - R9-3, V5 and the R11-3 recovery are reported as FAIL.
+  - V6 is reported as PARTIAL.
+- **Rejected:**
+  - moving merges off the writer thread to remove the latency spikes: it needs a new ordering
+    argument, and the brief forbids new architecture;
+  - shortening V1 into a substitute soak (owner's amendment).
+- **Method:** the outcome-header change was kept as a patch file during the campaign, so the
+  timing runs used one binary (`nmm-cand4`). The change touches only response codes and headers,
+  and every gate it affects was rerun on the final binary.
+
+### Handoff
+
+**State:** final candidate `90e446c` / `32671442…`.
+- Local core stability: **FAIL**. R9-3, R11-3 and V5 fail; V6 is partial.
+- Remote durability: **BLOCKED**.
+- Portability: **PARTIAL**.
+- Production readiness: **NO-GO**.
+
+No lost acknowledged write, corruption or memory-safety defect is open. Everything is pushed on
+`claude/zen-einstein-rb9162`.
+
+**Next session, first:**
+1. Run V1 externally per V1_ENDURANCE_HANDOFF.md.
+2. Run the real S3/R2 tests (R-18).
+3. Merge latency (R-16): bound the merge work done inline, or design merges off the writer
+   thread with an ordering argument. Then rerun R11-3 and the sustained reps.
+4. Write amplification in the mix: measure per-file I/O to attribute the index's share, then
+   decide whether index updates should batch across commits.
+5. Decide whether cross-build retrieval determinism is required (R-20), and redefine V5's
+   criterion only before a new run.
+
+
 ## Session 6 — 2026-12-11 — Phase 1.4: Core Consolidation & Deterministic Stability
 
 - **Branch:** `claude/gifted-einstein-hze4ul`. Not merged, no PR.
