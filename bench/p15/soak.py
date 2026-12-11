@@ -14,7 +14,10 @@ Checks at the end (V1 criteria, PHASE1.5_PLAN.md):
   - no status other than 200 / 503 on searches and 200 / 503 / 507 on writes, and every non-200
     write carries an outcome;
   - `nmm verify` clean after the run.
-The duration is reported as is. A run shorter than 24 h is PARTIAL, never PASS.
+The duration is reported as is. Only a run of at least 24 h yields a V1 status (PASS or FAIL).
+A shorter run reports "status": "NOT-A-V1-RESULT" whatever its criteria show; Phase 1.5 does
+not accept an abbreviated soak as V1 evidence (PHASE1.5_PLAN.md amendment M2). The external
+procedure is in docs/V1_ENDURANCE_HANDOFF.md.
 
 Usage: soak.py BIN STORE DURATION_S [--write-rate R] [--search-rate R] [--size B] [--ns a,b,c]
 """
@@ -204,7 +207,7 @@ def main():
     ok = (lost == 0 and rss_growth_kib is not None and rss_growth_kib <= 64 * 1024 and res["obsolete_last_mean"] <= 1.25 * res["obsolete_mid_mean"] + (8 << 20)
           and not bad and counts["put_no_outcome"] == 0 and counts["exceptions"] == 0 and v.returncode == 0)
     res["criteria_met"] = ok
-    res["status"] = ("PARTIAL" if ok else "FAIL") if dur < 24 * 3600 else ("PASS" if ok else "FAIL")
+    res["status"] = ("PASS" if ok else "FAIL") if dur >= 24 * 3600 else "NOT-A-V1-RESULT"
     json.dump(res, open(a.out, "w"), indent=1)
     print(json.dumps({k: v for k, v in res.items() if k != "samples"}))
 

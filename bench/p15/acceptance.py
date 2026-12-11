@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write bench-results/p1.5/acceptance.json: the Phase 1.5 acceptance matrix (gates frozen in
 docs/PHASE1.5_PLAN.md before any production change, amendment M1), the four verdicts and the
-risk register. Status values: PASS, FAIL, BLOCKED, NOT-RUN, PARTIAL. A FAIL is never
+risk register. Status values: PASS, FAIL, BLOCKED, NOT-RUN, PARTIAL, DEFERRED (to external validation). A FAIL is never
 reclassified. The core-consolidation GO requires every P0 gate and V2, V3, V4, V5, V6 to PASS.
 
 Usage: acceptance.py [OUT]   (default bench-results/p1.5/acceptance.json)"""
@@ -23,7 +23,7 @@ GATES = [
     ("R12-1", "P0", "PASS", "crossbeam-epoch 0.9.21 Stacked Borrows report reproduced in 25 lines; passes Tree Borrows; fixed on upstream main (02fb08a6), not on v0.8-next; cfg(miri) divergences D1-D3 listed, the verify_body divergence removed", "r12/, docs/CONCURRENCY.md §7"),
     ("R12-2", "P0", "PASS", "oneshot 0.1.13 TSan reports reproduced (7) and minimized; fence-to-acquire-load substitution gives 0 reports; Miri data-race detector clean on 32 seeds; classified as TSan fence-modelling false positive with that evidence", "r12/oneshot-*.txt"),
     ("C-REG", "P0", "PASS", "every confirmed defect has a test failing before and passing after: R-5, refresh race, EMFILE accept, EMFILE socket split, eprintln on full stderr", "docs/REGRESSIONS.md §Phase 1.5"),
-    ("V1", "V", None, None, "soak/"),
+    ("V1", "V", "DEFERRED", "DEFERRED - EXTERNAL VALIDATION REQUIRED: the 24 h endurance run is executed separately on dedicated, controlled infrastructure (scope amendment M2); no abbreviated soak was run or counted", "docs/V1_ENDURANCE_HANDOFF.md, bench/p15/soak.py"),
     ("V2", "V", None, None, "crash/sigkill.json, crash/sigkill-final.json"),
     ("V3", "V", "PASS", "= R9-4", "disk/"),
     ("V4", "V", None, None, "= R11-3"),

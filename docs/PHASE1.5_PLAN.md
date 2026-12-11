@@ -122,3 +122,12 @@ fit the session alongside the other campaigns, so R9-3 is measured as follows:
 A 300 s run offers about 3,600 PUTs (2 % of 180,000 requests), against about 16,700 group commits in the 18-minute P1-C run. Baseline
 amplification grows with the number of commits, so the shorter run understates the baseline's
 amplification, which biases the comparison against the candidate.
+
+**M2 (2026-12-11, about 15:55 UTC; scope amendment from the project owner, made before any
+soak run).** V1 is not executed in this environment, and neither is a shortened substitute.
+V1's status is **DEFERRED — EXTERNAL VALIDATION REQUIRED**, never PASS or PARTIAL. The harness
+(`bench/p15/soak.py`), its configuration, criteria, resource limits and instructions are kept in
+`docs/V1_ENDURANCE_HANDOFF.md` for a run on dedicated infrastructure. V1 was never part of the
+core-consolidation GO rule (§3: P0 gates plus V2–V6), so the rule is unchanged. The other
+thresholds are unchanged. The final candidate commit and binary hash are frozen after the
+outcome-header change (F15-8) is applied, and the gates it affects are re-run on that binary.
