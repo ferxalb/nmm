@@ -1,0 +1,13 @@
+[package]
+name = "r12-epoch"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: not a member of the NMM workspace.
+[workspace]
+
+[dependencies]
+# Exact versions from the NMM Cargo.lock (Phase 1.5 baseline).
+crossbeam-epoch = "=0.9.21"
+crossbeam-utils = "=0.8.23"

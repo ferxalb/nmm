@@ -72,6 +72,9 @@ enum Cmd {
         keep_manifests: usize,
         #[arg(long)]
         dry_run: bool,
+        /// Most segments plus manifests deleted in this call (0 = unlimited).
+        #[arg(long, default_value_t = 0)]
+        max_deletes: usize,
     },
     /// Retention-aware version compaction and safe segment consolidation (preserves named snapshots and active pins).
     Compact {
@@ -189,6 +192,53 @@ enum Cmd {
         /// Requests that waited longer than this for a worker get 503 without being executed.
         #[arg(long, default_value_t = 5000)]
         deadline_ms: u64,
+        /// Connections served at once; beyond it a connection gets 503 + Retry-After and is closed (0 = unlimited).
+        #[arg(long, default_value_t = 1024)]
+        max_connections: usize,
+        /// Bound on each socket read or write: idle keep-alive connections, stalled bodies and
+        /// clients that stop reading are closed after it (0 = unbounded).
+        #[arg(long, default_value_t = 30000)]
+        io_timeout_ms: u64,
+        /// Longest a PUT/DELETE waits for its group commit before answering 500 (outcome indeterminate).
+        #[arg(long, default_value_t = 60000)]
+        write_timeout_ms: u64,
+        /// Seconds between maintenance runs (reconcile, merge, checkpoint, GC, footprint); 0 disables.
+        #[arg(long, default_value_t = 10)]
+        maintenance_secs: u64,
+        /// Most segment bytes one maintenance run merges (bounds the writer pause).
+        #[arg(long, default_value_t = 64 << 20)]
+        merge_max_input_bytes: u64,
+        /// Orphan grace period for maintenance GC, in seconds (must exceed the 600 s writer lease plus clock skew).
+        #[arg(long, default_value_t = 1800)]
+        gc_grace_secs: u64,
+        /// Superseded manifests kept for readers of older states.
+        #[arg(long, default_value_t = 16)]
+        keep_manifests: usize,
+        /// Most objects one maintenance GC run deletes (0 = unlimited).
+        #[arg(long, default_value_t = 1000)]
+        gc_max_deletes: usize,
+        /// Write a catalog checkpoint once the newest is this many commits behind (0 = never).
+        #[arg(long, default_value_t = 256)]
+        checkpoint_every: u64,
+        /// Refuse writes with 507 while the store's filesystem has less free space than this.
+        #[arg(long, default_value_t = 256 << 20)]
+        min_free_bytes: u64,
+        /// Refuse writes with 507 once the store's measured footprint would exceed this (0 = unlimited).
+        #[arg(long, default_value_t = 0)]
+        max_store_bytes: u64,
+    },
+    /// Merge runs of adjacent small segments into larger ones (bounded; keeps manifests small).
+    Merge {
+        /// Segments smaller than this are candidates.
+        #[arg(long, default_value_t = 8 << 20)]
+        small_bytes: u64,
+        #[arg(long, default_value_t = 8)]
+        fanout: usize,
+        /// Most input bytes merged in this call.
+        #[arg(long, default_value_t = 256 << 20)]
+        max_input_bytes: u64,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -304,9 +354,9 @@ fn run(cli: Cli) -> Result<()> {
             let s = Store::open_local(&sd)?;
             println!("checkpoint written for manifest seq {}", s.checkpoint()?);
         }
-        Cmd::Gc { grace_secs, keep_manifests, dry_run } => {
+        Cmd::Gc { grace_secs, keep_manifests, dry_run, max_deletes } => {
             let s = Store::open_local(&sd)?;
-            let r = s.gc(&nmm_core::GcOptions { grace: std::time::Duration::from_secs(grace_secs), keep_manifests, keep_checkpoints: 2, dry_run, max_deletes: 0 })?;
+            let r = s.gc(&nmm_core::GcOptions { grace: std::time::Duration::from_secs(grace_secs), keep_manifests, keep_checkpoints: 2, dry_run, max_deletes })?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Compact { keep_versions, prune_deleted, min_sparsity, dry_run } => {
@@ -550,8 +600,33 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Bench { cmd } => bench::run(cmd)?,
-        Cmd::Serve { listen, threads, max_body, queue_depth, deadline_ms } => {
-            serve::run(&sd, &listen, threads, max_body, serve::Limits { queue_depth, deadline: std::time::Duration::from_millis(deadline_ms) })?
+        Cmd::Merge { small_bytes, fanout, max_input_bytes, dry_run } => {
+            let s = Store::open_local_writer(&sd)?;
+            let o = nmm_core::MergeOptions { small_bytes, fanout, max_input_bytes, dry_run, ..Default::default() };
+            let r = s.merge_segments(&o)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        }
+        Cmd::Serve {
+            listen, threads, max_body, queue_depth, deadline_ms, max_connections, io_timeout_ms, write_timeout_ms, maintenance_secs,
+            merge_max_input_bytes, gc_grace_secs, keep_manifests, gc_max_deletes, checkpoint_every, min_free_bytes, max_store_bytes,
+        } => {
+            use std::time::Duration;
+            let limits = serve::Limits {
+                queue_depth,
+                deadline: Duration::from_millis(deadline_ms),
+                max_connections,
+                io_timeout: (io_timeout_ms > 0).then(|| Duration::from_millis(io_timeout_ms)),
+                write_timeout: Duration::from_millis(write_timeout_ms.max(1)),
+            };
+            let maint = serve::Maintenance {
+                interval: Duration::from_secs(maintenance_secs),
+                merge: nmm_core::MergeOptions { max_input_bytes: merge_max_input_bytes, ..Default::default() },
+                gc: nmm_core::GcOptions { grace: Duration::from_secs(gc_grace_secs), keep_manifests, keep_checkpoints: 2, dry_run: false, max_deletes: gc_max_deletes },
+                checkpoint_every,
+                min_free_bytes,
+                max_store_bytes,
+            };
+            serve::run(&sd, &listen, threads, max_body, limits, maint)?
         }
     }
     Ok(())

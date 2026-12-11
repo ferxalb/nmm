@@ -33,4 +33,4 @@ pub use backend::PowerLossBackend;
 pub use error::{Error, Result};
 pub use hash::Hash32;
 pub use maintenance::MergeOptions;
-pub use store::{BatchItem, CompactOptions, CompactReport, GcOptions, GcReport, MergeReport, NsPolicy, ObjectInfo, PinInfo, ReconcileStats, Store, StoreConfig};
+pub use store::{BatchItem, CompactOptions, CompactReport, Footprint, GcOptions, GcReport, MergeReport, NsPolicy, ObjectInfo, PinInfo, ReconcileStats, Store, StoreConfig};

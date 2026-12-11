@@ -7,7 +7,9 @@ Source: crates.io `tiny_http` 0.12.0 (checksum
 Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). Its benches, examples and tests were not copied.
 It is wired in through `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-**The only change** is in `src/util/task_pool.rs`, `TaskPool::spawn` (marked `NMM patch`).
+NMM changes are marked `NMM patch` in the source. There are two.
+
+**1. Phase 1.4: `src/util/task_pool.rs`, `TaskPool::spawn`.**
 The pool runs each accepted connection as one long-lived task. Upstream queues a new task
 whenever `waiting_tasks > 0`. A thread that has been woken for an earlier task still counts as
 waiting until it takes that task, so in a burst of new connections more tasks were queued than
@@ -16,5 +18,29 @@ connection closed: up to 30 s in the Phase 1.4 open-loop runs, and 4 of 8 burst 
 `crates/nmm-cli/tests/http_conn_burst.rs`. The patched rule queues a task only while
 `waiting_tasks > queue.len()` (both read under the queue lock), and otherwise starts a thread.
 
-Remove this copy when an upstream release has the fix. Check with
-`cargo test -p nmm-cli --test http_conn_burst`.
+**2. Phase 1.5 (R-11): `src/lib.rs` accept loop, `src/connection.rs`.**
+
+- *Accept errors.* Upstream passed an `accept()` error to `Server::recv` and then ended the accept
+  thread. One `EMFILE` during a connection flood therefore stopped the listener for good, and
+  `nmm serve`'s intake, which ended on a `recv` error, stopped with it. The accept thread now
+  counts the error, sleeps (5 ms doubling to 1 s, reset by the next successful accept) and keeps
+  accepting. Errors are no longer passed to `recv`. Regression test:
+  `crates/nmm-cli/tests/overload.rs::descriptor_exhaustion_does_not_stop_the_server` (fails on
+  the Phase 1.4 baseline, `bench-results/p1.5/r11-emfile-on-baseline.txt`).
+- *Connection limit.* `Server::from_listener_with_limits` takes `ConnLimits { max_connections,
+  io_timeout }`. A connection accepted while `max_connections` are being served is handed to one
+  rejection thread through a queue of 64. That thread writes a fixed `503 Service Unavailable`
+  with `Retry-After: 1` and `Connection: close`, shuts the write side, and drains up to 64 KiB for
+  at most 250 ms before closing, so the client reads the answer rather than a reset. If the queue
+  is full the connection is closed at once (`shed`). Without TLS only; with TLS an excess
+  connection is shed.
+- *Socket timeouts.* With `io_timeout`, every accepted socket gets that read and write timeout,
+  so idle keep-alive connections, stalled request bodies and clients that stop reading are
+  closed instead of holding a thread forever.
+- *Accounting.* `Server::conn_stats()` returns active, peak, accepted, rejected, shed and
+  accept-error counters; every accepted connection is counted once as accepted, rejected or
+  shed. `Server::num_connections()` (upstream `unimplemented!()`) returns the active count.
+- `from_listener` keeps upstream behaviour apart from the accept-error fix.
+
+Remove this copy when an upstream release has both fixes. Check with
+`cargo test -p nmm-cli --test http_conn_burst --test overload`.

@@ -603,3 +603,43 @@ fn compaction_reclaims_old_versions_while_preserving_snapshots_and_pins() {
     assert!(fresh.head("ns", "doc", Selector::Version(4)).is_err());
 }
 
+
+/// Phase 1.5 regression. `refresh` read the in-memory state under the read lock and applied the
+/// new segments under the write lock. A commit installed by another thread in between was then
+/// applied twice (its segments appended again, shifting every later chunk location), or an
+/// older manifest was installed over it. The writer's state must stay identical to a fresh open.
+#[test]
+fn concurrent_refresh_never_rewinds_or_corrupts_the_writer_state() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), small_cfg()).unwrap();
+    let s = Arc::new(Store::open_local_writer(d.path()).unwrap());
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refresher = {
+        let (s, stop) = (s.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut last = 0;
+            while !stop.load(Ordering::Relaxed) {
+                s.refresh().unwrap();
+                let seq = s.seq();
+                assert!(seq >= last, "visible state went back from {last} to {seq}");
+                last = seq;
+            }
+        })
+    };
+    for i in 0..400u64 {
+        let v = data(i, 64 + (i as usize % 7) * 300);
+        let mut t = s.begin().unwrap();
+        t.put_bytes("ns", &format!("k{i}"), &v, vec![]).unwrap();
+        t.commit().unwrap();
+        assert_eq!(s.get_bytes("ns", &format!("k{i}"), Selector::Latest).unwrap(), v, "k{i} right after its commit");
+    }
+    stop.store(true, Ordering::Relaxed);
+    refresher.join().unwrap();
+    let fresh = Store::open_local(d.path()).unwrap();
+    assert_eq!(s.seq(), fresh.seq());
+    assert_eq!(s.stats().unwrap().segments, fresh.stats().unwrap().segments);
+    for i in 0..400u64 {
+        let k = format!("k{i}");
+        assert_eq!(s.get_bytes("ns", &k, Selector::Latest).unwrap(), fresh.get_bytes("ns", &k, Selector::Latest).unwrap(), "{k}");
+    }
+}

@@ -99,8 +99,8 @@ use std::io::Error as IoError;
 use std::io::ErrorKind as IoErrorKind;
 use std::io::Result as IoResult;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -140,6 +140,97 @@ pub struct Server {
 
     // result of TcpListener::local_addr()
     listening_addr: ListenAddr,
+
+    // NMM patch (Phase 1.5, R-11): connection accounting
+    conns: Arc<ConnCounters>,
+}
+
+/// NMM patch (Phase 1.5, R-11): limits applied by the accept thread.
+///
+/// The default (`max_connections: 0`, `io_timeout: None`) is upstream behaviour apart from the
+/// accept-error fix, which always applies.
+#[derive(Debug, Clone, Default)]
+pub struct ConnLimits {
+    /// Most connections served at once; 0 means unlimited. Each served connection holds one
+    /// thread and one descriptor. A connection accepted beyond the limit is answered with a
+    /// fixed `503 Service Unavailable` with `Retry-After: 1` and closed, by a single rejection
+    /// thread with a bounded queue. When that queue is full too, the connection is closed
+    /// without an answer (counted as `shed`).
+    pub max_connections: usize,
+    /// Longest time one read or one write on a served socket may block: an idle keep-alive
+    /// connection, a stalled request body or a client that stops reading its response is
+    /// closed after this. `None` means no limit.
+    pub io_timeout: Option<Duration>,
+}
+
+/// NMM patch (Phase 1.5, R-11): a snapshot of the connection counters. Every accepted
+/// connection is counted exactly once in `accepted`, `rejected` or `shed`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConnStats {
+    pub active: usize,
+    pub peak: usize,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub shed: u64,
+    pub accept_errors: u64,
+}
+
+#[derive(Debug, Default)]
+struct ConnCounters {
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    accepted: AtomicU64,
+    rejected: AtomicU64,
+    shed: AtomicU64,
+    accept_errors: AtomicU64,
+}
+
+/// Holds one unit of `ConnCounters::active` for as long as a served connection lives.
+struct ActiveConn(Arc<ConnCounters>);
+
+impl ActiveConn {
+    fn new(c: Arc<ConnCounters>) -> ActiveConn {
+        let n = c.active.fetch_add(1, SeqCst) + 1;
+        c.peak.fetch_max(n, Relaxed);
+        c.accepted.fetch_add(1, Relaxed);
+        ActiveConn(c)
+    }
+}
+
+impl Drop for ActiveConn {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, SeqCst);
+    }
+}
+
+const REJECT_BODY: &str = "{\"error\":\"overloaded: connection limit\"}";
+
+/// Answers connections accepted beyond `max_connections`. The reply is written first, then the
+/// write side is shut and what the client already sent is drained (bounded in bytes and time),
+/// so the close does not reset the connection before the client has read the 503.
+fn reject_loop(rx: mpsc::Receiver<Connection>) {
+    use std::io::{Read, Write};
+    let reply = format!(
+        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        REJECT_BODY.len(),
+        REJECT_BODY
+    );
+    let mut buf = [0u8; 4096];
+    for mut c in rx {
+        let _ = c.set_timeouts(Some(Duration::from_millis(100)));
+        if c.write_all(reply.as_bytes()).is_err() {
+            continue;
+        }
+        let _ = c.shutdown(Shutdown::Write);
+        let until = std::time::Instant::now() + Duration::from_millis(250);
+        let mut drained = 0usize;
+        while drained < 64 * 1024 && std::time::Instant::now() < until {
+            match c.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => drained += n,
+            }
+        }
+    }
 }
 
 enum Message {
@@ -243,7 +334,17 @@ impl Server {
         listener: L,
         ssl_config: Option<SslConfig>,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
+        Self::from_listener_with_limits(listener, ssl_config, ConnLimits::default())
+    }
+
+    /// NMM patch (Phase 1.5, R-11): `from_listener` with connection limits.
+    pub fn from_listener_with_limits<L: Into<Listener>>(
+        listener: L,
+        ssl_config: Option<SslConfig>,
+        limits: ConnLimits,
+    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         let listener = listener.into();
+        let conns = Arc::new(ConnCounters::default());
         // building the "close" variable
         let close_trigger = Arc::new(AtomicBool::new(false));
 
@@ -285,15 +386,41 @@ impl Server {
 
         let inside_close_trigger = close_trigger.clone();
         let inside_messages = messages.clone();
+        let inside_conns = conns.clone();
+        let reject_tx = if limits.max_connections > 0 && ssl.is_none() {
+            let (tx, rx) = mpsc::sync_channel::<Connection>(64);
+            thread::Builder::new()
+                .name("http-reject".into())
+                .spawn(move || reject_loop(rx))?;
+            Some(tx)
+        } else {
+            None
+        };
         thread::spawn(move || {
             // a tasks pool is used to dispatch the connections into threads
             let tasks_pool = util::TaskPool::new();
+            let conns = inside_conns;
+            let mut backoff = Duration::from_millis(5);
 
             log::debug!("Running accept thread");
             while !inside_close_trigger.load(Relaxed) {
                 let new_client = match server.accept() {
                     Ok((sock, _)) => {
                         use util::RefinedTcpStream;
+                        backoff = Duration::from_millis(5);
+                        if limits.io_timeout.is_some() {
+                            let _ = sock.set_timeouts(limits.io_timeout);
+                        }
+                        if limits.max_connections > 0
+                            && conns.active.load(SeqCst) >= limits.max_connections
+                        {
+                            match reject_tx.as_ref().map(|tx| tx.try_send(sock)) {
+                                Some(Ok(())) => conns.rejected.fetch_add(1, Relaxed),
+                                _ => conns.shed.fetch_add(1, Relaxed),
+                            };
+                            continue;
+                        }
+                        let active = ActiveConn::new(conns.clone());
                         let (read_closable, write_closable) = match ssl {
                             None => RefinedTcpStream::new(sock),
                             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
@@ -311,17 +438,17 @@ impl Server {
                             Some(ref _ssl) => unreachable!(),
                         };
 
-                        Ok(ClientConnection::new(write_closable, read_closable))
+                        Ok((ClientConnection::new(write_closable, read_closable), active))
                     }
                     Err(e) => Err(e),
                 };
 
                 match new_client {
-                    Ok(client) => {
+                    Ok((client, active)) => {
                         let messages = inside_messages.clone();
-                        let mut client = Some(client);
+                        let mut client = Some((client, active));
                         tasks_pool.spawn(Box::new(move || {
-                            if let Some(client) = client.take() {
+                            if let Some((client, _active)) = client.take() {
                                 // Synchronization is needed for HTTPS requests to avoid a deadlock
                                 if client.secure() {
                                     let (sender, receiver) = mpsc::channel();
@@ -338,10 +465,16 @@ impl Server {
                         }));
                     }
 
+                    // NMM patch (Phase 1.5, R-11): upstream pushed the error to `recv()` and ended
+                    // the accept thread, so one EMFILE (descriptor exhaustion) stopped the server
+                    // for good. Accept errors are transient here (EMFILE, ENFILE, ENOBUFS, ENOMEM,
+                    // ECONNABORTED, EINTR): count, back off so that closing connections can free
+                    // descriptors, and keep accepting.
                     Err(e) => {
+                        conns.accept_errors.fetch_add(1, Relaxed);
                         log::error!("Error accepting new client: {}", e);
-                        inside_messages.push(e.into());
-                        break;
+                        thread::sleep(backoff);
+                        backoff = (backoff * 2).min(Duration::from_secs(1));
                     }
                 }
             }
@@ -353,6 +486,7 @@ impl Server {
             messages,
             close: close_trigger,
             listening_addr: local_addr,
+            conns,
         })
     }
 
@@ -372,8 +506,20 @@ impl Server {
 
     /// Returns the number of clients currently connected to the server.
     pub fn num_connections(&self) -> usize {
-        unimplemented!()
-        //self.requests_receiver.lock().len()
+        self.conns.active.load(SeqCst)
+    }
+
+    /// NMM patch (Phase 1.5, R-11): connection counters.
+    pub fn conn_stats(&self) -> ConnStats {
+        let c = &self.conns;
+        ConnStats {
+            active: c.active.load(SeqCst),
+            peak: c.peak.load(Relaxed),
+            accepted: c.accepted.load(Relaxed),
+            rejected: c.rejected.load(Relaxed),
+            shed: c.shed.load(Relaxed),
+            accept_errors: c.accept_errors.load(Relaxed),
+        }
     }
 
     /// Blocks until an HTTP request has been submitted and returns it.

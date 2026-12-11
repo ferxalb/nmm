@@ -1,0 +1,36 @@
+     Running unittests src/main.rs (target/release/deps/nmm-a723186eac0ede62)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/http_conn_burst.rs (target/release/deps/http_conn_burst-ebb0716194e263c7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.15s
+     Running tests/overload.rs (target/release/deps/overload-adbf313f5e35fc56)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s
+     Running unittests src/lib.rs (target/release/deps/nmm_core-a935813c2e94aa3f)
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/model.rs (target/release/deps/model-798ad635d8ec8c90)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.53s
+     Running tests/p12_audit.rs (target/release/deps/p12_audit-ec2d1efe1708b396)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
+     Running tests/power_loss.rs (target/release/deps/power_loss-a9b987c839aac1b2)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/reconcile.rs (target/release/deps/reconcile-27468d82ceccf0d7)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/s3_emulated.rs (target/release/deps/s3_emulated-ad751e9aad2508b2)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.88s
+     Running tests/s3_real.rs (target/release/deps/s3_real-c4429364fd7d01d0)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/store.rs (target/release/deps/store-8d723bde020473d9)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+     Running unittests src/lib.rs (target/release/deps/nmm_index-82660975cb61a579)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+     Running tests/index.rs (target/release/deps/index-d63d3ffe6d93a20f)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+     Running tests/lifecycle.rs (target/release/deps/lifecycle-998d9dc676289c5d)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+     Running tests/model_index.rs (target/release/deps/model_index-5b058abe1ffee622)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.81s
+     Running tests/regressions_p14.rs (target/release/deps/regressions_p14-ec80786262d41578)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[exited with code 0]

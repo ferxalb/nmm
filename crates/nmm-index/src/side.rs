@@ -279,11 +279,10 @@ impl Base {
     /// Whole-body checksum (O(file size)).
     fn verify_body(&self) -> bool {
         let mut hs = blake3::Hasher::new();
-        // Same digest either way. Under Miri the rayon pool (crossbeam-epoch) costs hours and
-        // has its own Stacked Borrows report (PHASE1.4 C3), so Miri hashes on one thread.
-        #[cfg(not(miri))]
-        hs.update_rayon(&self.b[HEADER_LEN..]);
-        #[cfg(miri)]
+        // Phase 1.5 (R-12): one thread everywhere. Phase 1.4 hashed with `update_rayon` natively
+        // and with `update` under `cfg(miri)` only, so Miri checked a path production did not
+        // run. Only `Index::verify_checkpoints` (explicit verification, off the request path)
+        // calls this, so the single-thread cost is acceptable; the digest is the same.
         hs.update(&self.b[HEADER_LEN..]);
         hs.finalize().as_bytes()[..] == self.b[72..104]
     }

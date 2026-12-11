@@ -1,0 +1,11 @@
+# R11-2 regression on unmodified server (tiny_http accept loop + nmm intake at 36e4696 working tree)
+# cmd: cargo test --release -p nmm-cli --test overload
+test descriptor_exhaustion_does_not_stop_the_server ... FAILED
+failures:
+--
+thread 'descriptor_exhaustion_does_not_stop_the_server' (32630) panicked at crates/nmm-cli/tests/overload.rs:92:9:
+server stopped serving after descriptor exhaustion
+stack backtrace:
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.16s
+[exited with code 0]

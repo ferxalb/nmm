@@ -13,9 +13,26 @@
 //!   than `deadline`. An index budget refusal (`Error::Busy`) is also a 503. Every 503 carries
 //!   `Retry-After: 1`. The listener's own queue is drained continuously by intake, so the
 //!   server holds at most `queue_depth` waiting requests plus one per worker.
+//! - Connection limits (Phase 1.5, R-11): at most `max_connections` connections are served at
+//!   once (one thread and one descriptor each); a connection beyond that is answered with a
+//!   fixed 503 + `Retry-After: 1` and closed by the listener itself. Every read or write on a
+//!   served socket is bounded by `io_timeout`, so idle keep-alive connections, stalled bodies
+//!   and clients that stop reading are closed. Accept errors such as EMFILE no longer stop the
+//!   listener (patched `third_party/tiny_http`). A PUT waits at most `write_timeout` for its
+//!   group commit; past that the answer is 500 with `X-NMM-Outcome: indeterminate`.
+//! - Write outcomes (Phase 1.5, R-5): a failed commit is answered 503 + `Retry-After` with
+//!   `X-NMM-Outcome: aborted` when nothing was published (retrying is safe), and 500 with
+//!   `X-NMM-Outcome: indeterminate` when the outcome could not be decided; the writer
+//!   reconciles before its next transaction, without a restart.
+//! - Storage budget (Phase 1.5, R-9): writes are refused with 507 while the filesystem has less
+//!   than `min_free_bytes` free (plus the batch) or the store would exceed `max_store_bytes`.
+//! - Maintenance (Phase 1.5, R-9): every `interval`, the writer thread reconciles and merges
+//!   adjacent small segments (bounded work per run), then a maintenance thread writes a catalog
+//!   checkpoint when due, runs bounded GC and measures the store footprint.
 
 use crate::anyhow_lite::{msg, Result};
 use nmm_core::store::{Selector, Store};
+use nmm_core::{GcOptions, MergeOptions};
 use nmm_index::{Index, Query};
 use std::io::Read;
 use std::path::Path;
@@ -30,9 +47,112 @@ enum WriteOp {
     Delete { ns: String, key: String },
 }
 
+/// A write's answer: the JSON body, or a status code with an outcome label and a message.
+type Reply = std::result::Result<serde_json::Value, WriteErr>;
+
+struct WriteErr {
+    code: u16,
+    /// `aborted` (nothing published: safe to retry), `indeterminate` (may or may not be
+    /// published), or `rejected` (refused before any work).
+    outcome: &'static str,
+    msg: String,
+}
+
 struct WriteReq {
     op: WriteOp,
-    reply: Sender<std::result::Result<serde_json::Value, String>>,
+    bytes: u64,
+    reply: Sender<Reply>,
+}
+
+enum Job {
+    Write(WriteReq),
+    /// Reconcile and merge on the writer thread (the only thread that changes store state).
+    Maintain(Sender<std::result::Result<nmm_core::MergeReport, String>>),
+}
+
+/// Storage admission (Phase 1.5, R-9).
+struct Budget {
+    dir: std::path::PathBuf,
+    min_free_bytes: u64,
+    max_store_bytes: u64,
+    /// Footprint measured by maintenance plus segment bytes committed since.
+    est_total: AtomicU64,
+}
+
+impl Budget {
+    fn refuse(&self, incoming: u64) -> Option<String> {
+        if self.min_free_bytes > 0 {
+            if let Some(free) = free_bytes(&self.dir) {
+                if free < self.min_free_bytes.saturating_add(incoming) {
+                    return Some(format!("insufficient storage: {free} bytes free, {} reserved, {incoming} requested", self.min_free_bytes));
+                }
+            }
+        }
+        if self.max_store_bytes > 0 {
+            let t = self.est_total.load(Ordering::Relaxed);
+            if t.saturating_add(incoming) > self.max_store_bytes {
+                return Some(format!("insufficient storage: store holds {t} bytes, budget {} bytes, {incoming} requested", self.max_store_bytes));
+            }
+        }
+        None
+    }
+}
+
+/// Free bytes available to an unprivileged writer on the filesystem holding `p`.
+#[cfg(unix)]
+fn free_bytes(p: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut v = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY (U6): `c` is a NUL-terminated path that outlives the call; `v` is a writable
+    // `statvfs` of the size libc declares, and is read only after the call reported success.
+    let rc = unsafe { libc::statvfs(c.as_ptr(), v.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so it initialised `v`.
+    let v = unsafe { v.assume_init() };
+    Some((v.f_bavail as u64).saturating_mul(v.f_frsize as u64))
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_p: &Path) -> Option<u64> {
+    None
+}
+
+/// Maintenance settings (Phase 1.5, R-9).
+#[derive(Clone)]
+pub struct Maintenance {
+    /// Time between runs; zero disables maintenance.
+    pub interval: Duration,
+    pub merge: MergeOptions,
+    pub gc: GcOptions,
+    /// Write a catalog checkpoint once the newest is this many manifests behind (0 = never).
+    pub checkpoint_every: u64,
+    pub min_free_bytes: u64,
+    pub max_store_bytes: u64,
+}
+
+#[derive(Default)]
+struct MaintMetrics {
+    runs: AtomicU64,
+    errors: AtomicU64,
+    merges: AtomicU64,
+    merged_segments: AtomicU64,
+    merge_in_bytes: AtomicU64,
+    merge_out_bytes: AtomicU64,
+    checkpoints: AtomicU64,
+    gc_manifests: AtomicU64,
+    gc_segments: AtomicU64,
+    gc_checkpoints: AtomicU64,
+    gc_deferred: AtomicU64,
+    last_run_us: AtomicU64,
+    total_bytes: AtomicU64,
+    live_bytes: AtomicU64,
+    obsolete_bytes: AtomicU64,
+    manifests: AtomicU64,
+    manifest_bytes: AtomicU64,
+    segment_files: AtomicU64,
 }
 
 #[derive(Default)]
@@ -49,6 +169,7 @@ struct Metrics {
     rejected_overload: AtomicU64,
     rejected_deadline: AtomicU64,
     rejected_busy: AtomicU64,
+    write_timeouts: AtomicU64,
     queue_depth: AtomicU64,
     queue_peak: AtomicU64,
 }
@@ -58,9 +179,14 @@ struct Ctx {
     commit_us: Arc<AtomicU64>,
     store: Arc<Store>,
     index: Arc<Index>,
-    writes: Sender<WriteReq>,
+    writes: Sender<Job>,
     m: Metrics,
+    mm: Arc<MaintMetrics>,
+    budget: Arc<Budget>,
+    rejected_storage: Arc<AtomicU64>,
+    server: Arc<Server>,
     max_body: u64,
+    write_timeout: Duration,
     started: Instant,
 }
 
@@ -117,12 +243,30 @@ fn err_code(e: &nmm_core::Error) -> u16 {
     }
 }
 
+/// Map a failed commit to its HTTP answer (Phase 1.5, R-5). `Txn::commit` returns `Ok` only for
+/// a published, durable commit; `Indeterminate` when the outcome is unknown; every other error
+/// means nothing was published.
+fn commit_err(e: &nmm_core::Error) -> WriteErr {
+    let (code, outcome) = match e {
+        nmm_core::Error::Indeterminate(_) => (500, "indeterminate"),
+        nmm_core::Error::Conflict(_) => (409, "aborted"),
+        _ => (503, "aborted"),
+    };
+    WriteErr { code, outcome, msg: format!("commit failed: {e}") }
+}
+
+fn write_err_resp(e: &WriteErr) -> tiny_http::ResponseBox {
+    json_resp(e.code, &serde_json::json!({"error": e.msg, "outcome": e.outcome}))
+        .with_header(Header::from_bytes("X-NMM-Outcome", e.outcome).unwrap())
+        .boxed()
+}
+
 /// Bind the HTTP listener with `TCP_NODELAY` (Phase 1.2). tiny_http writes response headers and a
 /// body larger than its 1 KiB buffer as two separate writes; with Nagle enabled the second write
 /// waits for the client's delayed ACK, adding ~40 ms to every keep-alive response over 1 KiB (all
 /// search responses). Accepted sockets inherit TCP_NODELAY from the listening socket on Linux and
 /// the BSDs/macOS; elsewhere this degrades to the previous behaviour.
-fn bind_nodelay(listen: &str) -> Result<Server> {
+fn bind_nodelay(listen: &str, conn: tiny_http::ConnLimits) -> Result<Server> {
     let l = std::net::TcpListener::bind(listen).map_err(|e| msg(format!("bind {listen}: {e}")))?;
     #[cfg(unix)]
     {
@@ -137,54 +281,88 @@ fn bind_nodelay(listen: &str) -> Result<Server> {
             eprintln!("nmm serve: warning: TCP_NODELAY not set: {}", std::io::Error::last_os_error());
         }
     }
-    Server::from_listener(l, None).map_err(|e| msg(format!("bind {listen}: {e}")))
+    Server::from_listener_with_limits(l, None, conn).map_err(|e| msg(format!("bind {listen}: {e}")))
 }
 
-fn writer_loop(store: Arc<Store>, rx: Receiver<WriteReq>, m: Arc<AtomicU64>, commit_us: Arc<AtomicU64>) {
-    // Blocks for the first request, then drains whatever else is queued: group commit.
+fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, m: Arc<AtomicU64>, commit_us: Arc<AtomicU64>, budget: Arc<Budget>, rejected_storage: Arc<AtomicU64>, merge: MergeOptions) {
+    // Blocks for the first job, then drains whatever else is queued: group commit. Maintenance
+    // jobs run after the batch, on this thread, so that no other thread changes store state.
     while let Ok(first) = rx.recv() {
-        let mut batch = vec![first];
-        while let Ok(r) = rx.try_recv() {
-            batch.push(r);
-            if batch.len() >= 4096 {
-                break;
+        let mut batch = Vec::new();
+        let mut maint = Vec::new();
+        let mut next = Some(first);
+        while let Some(j) = next.take() {
+            match j {
+                Job::Write(w) => batch.push(w),
+                Job::Maintain(t) => maint.push(t),
+            }
+            if batch.len() < 4096 {
+                next = rx.try_recv().ok();
             }
         }
-        let t0 = Instant::now();
-        let res = (|| -> nmm_core::Result<(Vec<std::result::Result<serde_json::Value, String>>, u64)> {
-            let mut tx = store.begin()?;
-            let mut per = Vec::with_capacity(batch.len());
-            for r in &batch {
-                per.push(match &r.op {
-                    WriteOp::Put { ns, key, body, meta } => tx.put_bytes(ns, key, body, meta.clone())
-                        .map(|st| serde_json::json!({"ns": ns, "key": key, "put": st}))
-                        .map_err(|e| e.to_string()),
-                    WriteOp::Delete { ns, key } => match store.head(ns, key, Selector::Latest) {
-                        Ok(_) => tx.delete(ns, key).map(|v| serde_json::json!({"ns": ns, "key": key, "deleted_version": v})).map_err(|e| e.to_string()),
-                        Err(e) => Err(e.to_string()),
-                    },
-                });
-            }
-            let c = tx.commit()?;
-            Ok((per, c.seq))
-        })();
-        commit_us.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-        m.fetch_add(1, Ordering::Relaxed);
-        match res {
-            Ok((per, seq)) => {
-                let n = batch.len();
-                for (r, v) in batch.into_iter().zip(per) {
-                    let _ = r.reply.send(v.map(|mut j| {
-                        j["seq"] = seq.into();
-                        j["group_size"] = n.into();
-                        j
-                    }));
+        if !batch.is_empty() {
+            commit_batch(&store, batch, &m, &commit_us, &budget, &rejected_storage);
+        }
+        for t in maint {
+            let r = (|| -> nmm_core::Result<nmm_core::MergeReport> {
+                store.reconcile()?;
+                // Merging needs room for its output before the inputs can be reclaimed.
+                let need = merge.max_input_bytes;
+                if let Some(f) = free_bytes(&budget.dir).filter(|&f| f < need) {
+                    return Err(nmm_core::Error::Limit(format!("merge skipped: {f} bytes free, up to {need} needed")));
                 }
+                store.merge_segments(&merge)
+            })();
+            let _ = t.send(r.map_err(|e| e.to_string()));
+        }
+    }
+}
+
+fn commit_batch(store: &Store, batch: Vec<WriteReq>, m: &AtomicU64, commit_us: &AtomicU64, budget: &Budget, rejected_storage: &AtomicU64) {
+    let incoming: u64 = batch.iter().map(|r| r.bytes).sum();
+    if let Some(why) = budget.refuse(incoming) {
+        rejected_storage.fetch_add(batch.len() as u64, Ordering::Relaxed);
+        for r in batch {
+            let _ = r.reply.send(Err(WriteErr { code: 507, outcome: "rejected", msg: why.clone() }));
+        }
+        return;
+    }
+    let t0 = Instant::now();
+    let res = (|| -> nmm_core::Result<(Vec<Reply>, nmm_core::store::CommitInfo)> {
+        let mut tx = store.begin()?;
+        let mut per = Vec::with_capacity(batch.len());
+        let op_err = |e: nmm_core::Error| WriteErr { code: err_code(&e), outcome: "rejected", msg: e.to_string() };
+        for r in &batch {
+            per.push(match &r.op {
+                WriteOp::Put { ns, key, body, meta } => tx.put_bytes(ns, key, body, meta.clone())
+                    .map(|st| serde_json::json!({"ns": ns, "key": key, "put": st}))
+                    .map_err(op_err),
+                WriteOp::Delete { ns, key } => match store.head(ns, key, Selector::Latest) {
+                    Ok(_) => tx.delete(ns, key).map(|v| serde_json::json!({"ns": ns, "key": key, "deleted_version": v})).map_err(op_err),
+                    Err(e) => Err(op_err(e)),
+                },
+            });
+        }
+        let c = tx.commit()?;
+        Ok((per, c))
+    })();
+    commit_us.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+    m.fetch_add(1, Ordering::Relaxed);
+    match res {
+        Ok((per, c)) => {
+            budget.est_total.fetch_add(c.segment_bytes, Ordering::Relaxed);
+            let n = batch.len();
+            for (r, v) in batch.into_iter().zip(per) {
+                let _ = r.reply.send(v.map(|mut j| {
+                    j["seq"] = c.seq.into();
+                    j["group_size"] = n.into();
+                    j
+                }));
             }
-            Err(e) => {
-                for r in batch {
-                    let _ = r.reply.send(Err(format!("commit failed: {e}")));
-                }
+        }
+        Err(e) => {
+            for r in batch {
+                let _ = r.reply.send(Err(commit_err(&e)));
             }
         }
     }
@@ -221,6 +399,27 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             s += &format!(
                 "nmm_http_queue_depth {}\nnmm_http_queue_peak {}\nnmm_http_rejected_overload_total {}\nnmm_http_rejected_deadline_total {}\nnmm_http_rejected_busy_total {}\n",
                 g(&m.queue_depth), g(&m.queue_peak), g(&m.rejected_overload), g(&m.rejected_deadline), g(&m.rejected_busy)
+            );
+            let cs = ctx.server.conn_stats();
+            s += &format!(
+                "nmm_http_connections_active {}\nnmm_http_connections_peak {}\nnmm_http_connections_accepted_total {}\nnmm_http_connections_rejected_total {}\nnmm_http_connections_shed_total {}\nnmm_http_accept_errors_total {}\nnmm_http_rejected_storage_total {}\nnmm_http_write_timeouts_total {}\n",
+                cs.active, cs.peak, cs.accepted, cs.rejected, cs.shed, cs.accept_errors, g(&ctx.rejected_storage), g(&m.write_timeouts)
+            );
+            let r = ctx.store.reconcile_stats();
+            s += &format!(
+                "nmm_reconcile_ambiguous_total {}\nnmm_reconcile_committed_total {}\nnmm_reconcile_aborted_total {}\nnmm_reconcile_unproven_total {}\nnmm_reconcile_unknown_total {}\nnmm_reconcile_redrives_total {}\nnmm_reconcile_pending {}\n",
+                r.ambiguous, r.committed, r.aborted, r.unproven, r.unknown, r.redrives, u8::from(r.pending_seq.is_some())
+            );
+            let mm = &ctx.mm;
+            s += &format!(
+                "nmm_maintenance_runs_total {}\nnmm_maintenance_errors_total {}\nnmm_maintenance_last_run_seconds {}\nnmm_merge_total {}\nnmm_merge_segments_removed_total {}\nnmm_merge_input_bytes_total {}\nnmm_merge_output_bytes_total {}\nnmm_checkpoints_total {}\nnmm_gc_manifests_deleted_total {}\nnmm_gc_segments_deleted_total {}\nnmm_gc_checkpoints_deleted_total {}\nnmm_gc_deferred {}\n",
+                g(&mm.runs), g(&mm.errors), g(&mm.last_run_us) as f64 / 1e6, g(&mm.merges), g(&mm.merged_segments), g(&mm.merge_in_bytes), g(&mm.merge_out_bytes),
+                g(&mm.checkpoints), g(&mm.gc_manifests), g(&mm.gc_segments), g(&mm.gc_checkpoints), g(&mm.gc_deferred)
+            );
+            s += &format!(
+                "nmm_store_total_bytes {}\nnmm_store_live_bytes {}\nnmm_store_obsolete_bytes {}\nnmm_store_manifests {}\nnmm_store_manifest_bytes {}\nnmm_store_segment_files {}\nnmm_store_segments {}\nnmm_disk_free_bytes {}\n",
+                g(&mm.total_bytes), g(&mm.live_bytes), g(&mm.obsolete_bytes), g(&mm.manifests), g(&mm.manifest_bytes), g(&mm.segment_files),
+                st.as_ref().map(|s| s.segments).unwrap_or(0), free_bytes(&ctx.budget.dir).unwrap_or(0)
             );
             if let Some(st) = st {
                 s += &format!("nmm_logical_bytes {}\nnmm_physical_bytes {}\nnmm_objects {}\n", st.logical_bytes_all_versions, st.physical_bytes, st.objects);
@@ -317,14 +516,22 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                     } else {
                         WriteOp::Delete { ns, key }
                     };
+                    let bytes = match &op {
+                        WriteOp::Put { body, .. } => body.len() as u64,
+                        WriteOp::Delete { .. } => 0,
+                    };
                     let (tx, rx) = mpsc::channel();
-                    if ctx.writes.send(WriteReq { op, reply: tx }).is_err() {
+                    if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx })).is_err() {
                         return req.respond(json_resp(503, &serde_json::json!({"error": "shutting down"})));
                     }
-                    match rx.recv() {
+                    match rx.recv_timeout(ctx.write_timeout) {
                         Ok(Ok(v)) => json_resp(200, &v).boxed(),
-                        Ok(Err(e)) => json_resp(if e.contains("not found") { 404 } else if e.contains("invalid") { 400 } else { 500 }, &serde_json::json!({"error": e})).boxed(),
-                        Err(_) => json_resp(503, &serde_json::json!({"error": "writer unavailable"})).boxed(),
+                        Ok(Err(e)) => write_err_resp(&e),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            ctx.m.write_timeouts.fetch_add(1, Ordering::Relaxed);
+                            write_err_resp(&WriteErr { code: 500, outcome: "indeterminate", msg: format!("commit still in progress after {:?}", ctx.write_timeout) })
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => json_resp(503, &serde_json::json!({"error": "writer unavailable"})).boxed(),
                     }
                 }
                 _ => json_resp(405, &serde_json::json!({"error": "method not allowed"})).boxed(),
@@ -341,24 +548,133 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
 pub struct Limits {
     pub queue_depth: usize,
     pub deadline: Duration,
+    /// Connections served at once (0 = unlimited).
+    pub max_connections: usize,
+    /// Bound on each socket read or write (None = unbounded).
+    pub io_timeout: Option<Duration>,
+    /// Longest a PUT/DELETE waits for its group commit.
+    pub write_timeout: Duration,
 }
 
-pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits) -> Result<()> {
+/// Warn when the descriptor limit cannot cover the connection limit (Linux: /proc/self/limits).
+fn check_nofile(max_connections: usize) {
+    let Ok(l) = std::fs::read_to_string("/proc/self/limits") else { return };
+    let soft = l.lines().find(|x| x.starts_with("Max open files")).and_then(|x| x.split_whitespace().nth(3)).and_then(|v| v.parse::<usize>().ok());
+    if let Some(soft) = soft {
+        // One descriptor per served connection, 65 for the rejection path, plus store,
+        // index and runtime files.
+        let need = max_connections.saturating_add(65 + 256);
+        if max_connections == 0 || soft < need {
+            eprintln!("nmm serve: warning: open-file limit {soft} may not cover max-connections {max_connections} (need about {need}); accept errors will back off");
+        }
+    }
+}
+
+fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::result::Result<(), String> {
+    let t0 = Instant::now();
+    let mm = &ctx.mm;
+    let mut errs = Vec::new();
+    // 1. Reconcile + merge on the writer thread.
+    let (tx, rx) = mpsc::channel();
+    if ctx.writes.send(Job::Maintain(tx)).is_ok() {
+        match rx.recv() {
+            Ok(Ok(r)) => {
+                if r.groups > 0 {
+                    mm.merges.fetch_add(r.groups as u64, Ordering::Relaxed);
+                    mm.merged_segments.fetch_add((r.segments_before - r.segments_after) as u64, Ordering::Relaxed);
+                    mm.merge_in_bytes.fetch_add(r.input_bytes, Ordering::Relaxed);
+                    mm.merge_out_bytes.fetch_add(r.output_bytes, Ordering::Relaxed);
+                }
+            }
+            Ok(Err(e)) => errs.push(e),
+            Err(_) => errs.push("writer unavailable".into()),
+        }
+    }
+    // 2. Catalog checkpoint (reads only; any thread).
+    let seq = ctx.store.seq();
+    if maint.checkpoint_every > 0 && seq >= last_ckpt.saturating_add(maint.checkpoint_every) {
+        match ctx.store.checkpoint() {
+            Ok(s) => {
+                *last_ckpt = s;
+                mm.checkpoints.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(e) => errs.push(format!("checkpoint: {e}")),
+        }
+    }
+    // 3. Bounded GC. Safe concurrently with the writer: orphans younger than the grace period,
+    //    the newest `keep_manifests` manifests and every pinned manifest are kept, and the GC
+    //    boundary fences stale writers.
+    match ctx.store.gc(&maint.gc) {
+        Ok(r) => {
+            mm.gc_manifests.fetch_add(r.manifests_deleted, Ordering::Relaxed);
+            mm.gc_segments.fetch_add(r.orphan_segments_deleted, Ordering::Relaxed);
+            mm.gc_checkpoints.fetch_add(r.checkpoints_deleted, Ordering::Relaxed);
+            mm.gc_deferred.store(r.deferred, Ordering::Relaxed);
+            errs.extend(r.errors.into_iter().map(|e| format!("gc: {e}")));
+        }
+        Err(e) => errs.push(format!("gc: {e}")),
+    }
+    // 4. Footprint, which also re-bases the storage budget estimate.
+    match ctx.store.footprint() {
+        Ok(f) => {
+            mm.total_bytes.store(f.total_bytes, Ordering::Relaxed);
+            mm.live_bytes.store(f.live_bytes, Ordering::Relaxed);
+            mm.obsolete_bytes.store(f.obsolete_bytes, Ordering::Relaxed);
+            mm.manifests.store(f.manifests, Ordering::Relaxed);
+            mm.manifest_bytes.store(f.manifest_bytes, Ordering::Relaxed);
+            mm.segment_files.store(f.segment_files, Ordering::Relaxed);
+            ctx.budget.est_total.store(f.total_bytes, Ordering::Relaxed);
+        }
+        Err(e) => errs.push(format!("footprint: {e}")),
+    }
+    mm.runs.fetch_add(1, Ordering::Relaxed);
+    mm.last_run_us.store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        mm.errors.fetch_add(1, Ordering::Relaxed);
+        Err(errs.join("; "))
+    }
+}
+
+pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits, maint: Maintenance) -> Result<()> {
     let store = Arc::new(Store::open_local_writer(store_dir)?);
     let index = Arc::new(Index::open_or_create(&crate::index_dir(store_dir))?);
-    let server = Arc::new(bind_nodelay(listen)?);
+    check_nofile(limits.max_connections);
+    let server = Arc::new(bind_nodelay(listen, tiny_http::ConnLimits { max_connections: limits.max_connections, io_timeout: limits.io_timeout })?);
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, stop.clone())?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, stop.clone())?;
 
-    let (wtx, wrx) = mpsc::channel::<WriteReq>();
+    let budget = Arc::new(Budget {
+        dir: store_dir.to_path_buf(),
+        min_free_bytes: maint.min_free_bytes,
+        max_store_bytes: maint.max_store_bytes,
+        est_total: AtomicU64::new(store.footprint().map(|f| f.total_bytes).unwrap_or(0)),
+    });
+    let rejected_storage = Arc::new(AtomicU64::new(0));
+    let (wtx, wrx) = mpsc::channel::<Job>();
     let commits = Arc::new(AtomicU64::new(0));
     let commit_us = Arc::new(AtomicU64::new(0));
     let writer = {
-        let (s, c, cu) = (store.clone(), commits.clone(), commit_us.clone());
-        std::thread::Builder::new().name("nmm-writer".into()).spawn(move || writer_loop(s, wrx, c, cu))?
+        let (s, c, cu, b, rs, mo) = (store.clone(), commits.clone(), commit_us.clone(), budget.clone(), rejected_storage.clone(), maint.merge.clone());
+        std::thread::Builder::new().name("nmm-writer".into()).spawn(move || writer_loop(s, wrx, c, cu, b, rs, mo))?
     };
-    let ctx = Arc::new(Ctx { commits: commits.clone(), commit_us: commit_us.clone(), store: store.clone(), index: index.clone(), writes: wtx, m: Metrics::default(), max_body, started: Instant::now() });
+    let ctx = Arc::new(Ctx {
+        commits: commits.clone(),
+        commit_us: commit_us.clone(),
+        store: store.clone(),
+        index: index.clone(),
+        writes: wtx,
+        m: Metrics::default(),
+        mm: Arc::new(MaintMetrics::default()),
+        budget,
+        rejected_storage,
+        server: server.clone(),
+        max_body,
+        write_timeout: limits.write_timeout,
+        started: Instant::now(),
+    });
     let indexer = {
         let (s, ix, stop) = (store.clone(), index.clone(), stop.clone());
         std::thread::Builder::new().name("nmm-indexer".into()).spawn(move || {
@@ -371,6 +687,25 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                 std::thread::sleep(Duration::from_millis(200));
             }
         })?
+    };
+    let maintainer = if maint.interval.is_zero() {
+        None
+    } else {
+        let (ctx, stop, maint) = (ctx.clone(), stop.clone(), maint.clone());
+        Some(std::thread::Builder::new().name("nmm-maint".into()).spawn(move || {
+            let mut last_ckpt = 0u64;
+            let mut next = Instant::now() + maint.interval;
+            while !stop.load(Ordering::Relaxed) {
+                if Instant::now() < next {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                if let Err(e) = maintain_once(&ctx, &maint, &mut last_ckpt) {
+                    eprintln!("nmm: maintenance: {e}");
+                }
+                next = Instant::now() + maint.interval;
+            }
+        })?)
     };
     eprintln!("nmm: serving {} on http://{listen} (seq {}, index seq {})", store_dir.display(), store.seq(), index.indexed_seq());
     let (qtx, qrx) = mpsc::sync_channel::<(Instant, Request)>(limits.queue_depth.max(1));
@@ -395,9 +730,11 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                         }
                     }
                     Ok(None) => {}
+                    // Phase 1.5 (R-11): an error from the listener queue is not a reason to stop
+                    // serving; only a stop signal ends intake.
                     Err(e) => {
-                        eprintln!("nmm: accept error: {e}");
-                        break;
+                        eprintln!("nmm: listener error: {e}");
+                        std::thread::sleep(Duration::from_millis(10));
                     }
                 }
             }
@@ -427,8 +764,11 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
     for w in workers {
         let _ = w.join();
     }
+    if let Some(m) = maintainer {
+        let _ = m.join();
+    }
     eprintln!("nmm: shutting down: draining writes");
-    drop(ctx); // closes the write channel once workers are gone; writer commits what is queued
+    drop(ctx); // closes the write channel once workers and maintenance are gone; writer commits what is queued
     let _ = writer.join();
     let _ = indexer.join();
     if index.indexed_seq() < store.seq() {

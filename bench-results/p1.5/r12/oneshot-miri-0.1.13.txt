@@ -1,0 +1,182 @@
+   Compiling oneshot v0.1.13
+   Compiling r12-oneshot v0.0.0 (/home/user/nmm/bench/p15/r12/oneshot)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (/home/user/stores/r12-target-miri1/miri/x86_64-unknown-linux-gnu/debug/build/r12-oneshot/e913fdcf3247df84/out/r12_oneshot-e913fdcf3247df84)
+Trying seed: 0
+Trying seed: 30
+Trying seed: 29
+Trying seed: 31
+running 2 tests
+running 2 tests
+running 2 tests
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... okok
+oktest tests::sender_sends_then_receiver_takes ... 
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... test tests::sender_sends_then_receiver_takes ... ok
+test result: okok
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok; finished in 0.75s
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered outok
+; finished in 0.69sTrying seed: 1
+test result: Trying seed: 28
+okok
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok; finished in 0.76s
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered outTrying seed: 27
+; finished in 0.70s
+Trying seed: 26
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+oktest tests::sender_sends_then_receiver_takes ... 
+test tests::sender_sends_then_receiver_takes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+Trying seed: 2
+ok
+ok
+test result: 
+oktest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76sok; finished in 0.74s
+Trying seed: 25
+test result: Trying seed: 24
+ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+Trying seed: 23
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70sok
+test result: Trying seed: 3
+ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+Trying seed: 22
+ok
+oktest result: 
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+; finished in 0.72s
+Trying seed: 21
+Trying seed: 20
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... ok
+oktest tests::sender_sends_then_receiver_takes ... 
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test result: okok
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok; finished in 0.69s
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered outTrying seed: 19
+; finished in 0.72s
+ok
+Trying seed: 4
+test result: okok
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok; finished in 0.71s
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered outTrying seed: 18
+; finished in 0.70s
+Trying seed: 17
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+ok
+test tests::sender_sends_then_receiver_takes ... test tests::sender_sends_then_receiver_takes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+Trying seed: 16
+ok
+test result: okok
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered outok
+; finished in 0.77stest result: 
+test result: okokTrying seed: 15
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+; finished in 0.86s
+Trying seed: 14
+Trying seed: 5
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+running 2 tests
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+oktest tests::sender_sends_then_receiver_takes ... 
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+Trying seed: 13
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered outok
+; finished in 0.73stest result: 
+okTrying seed: 12
+. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+ok
+Trying seed: 6
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+Trying seed: 11
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... test tests::receiver_waits_then_sender_sends ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+Trying seed: 10
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+Trying seed: 9
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75sok
+Trying seed: 8
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+Trying seed: 7
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... ok
+test tests::sender_sends_then_receiver_takes ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... 
+running 2 tests
+test tests::receiver_waits_then_sender_sends ... ok
+ok
+test result: oktest tests::sender_sends_then_receiver_takes ... . 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+ok
+test tests::sender_sends_then_receiver_takes ... ok
+test tests::sender_sends_then_receiver_takes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+   Doc-tests r12_oneshot
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -552,6 +552,18 @@ impl Store {
     /// compactions). Append-only commits apply incrementally; compacted manifests rebuild state
     /// cleanly (using a checkpoint when available) and swap atomically.
     pub fn refresh(&self) -> Result<bool> {
+        // Phase 1.5: refresh is monotonic and re-validated under the write lock. The state read
+        // below can be overtaken by a commit installed on another thread; installing an older
+        // manifest, or applying the same segments twice, would corrupt the in-memory catalog.
+        loop {
+            if let Some(r) = self.refresh_once()? {
+                return Ok(r);
+            }
+        }
+    }
+
+    /// One refresh attempt; `None` if the in-memory state moved under it and it must be retried.
+    fn refresh_once(&self) -> Result<Option<bool>> {
         let (m, skipped) = manifest::load_latest(&*self.backend)?;
         let (cur, have, prefix_matches) = {
             let st = self.state.read().unwrap();
@@ -561,7 +573,12 @@ impl Store {
             (st.manifest.seq, have, matches)
         };
         if m.seq == cur && have == m.segments.len() && prefix_matches && cur != 0 {
-            return Ok(false);
+            return Ok(Some(false));
+        }
+        if m.seq < cur {
+            // Never move the visible state backwards (a listing that predates a commit this
+            // process already installed, or an unreadable newest manifest).
+            return Ok(Some(false));
         }
         let full_reload = have == 0 || !prefix_matches;
         let mut ckpt_note = None;
@@ -585,9 +602,19 @@ impl Store {
             }
             next.warnings = warnings;
             next.manifest = m;
-            *self.state.write().unwrap() = next;
+            let mut st = self.state.write().unwrap();
+            if st.manifest.seq > next.manifest.seq {
+                return Ok(Some(false));
+            }
+            *st = next;
         } else {
             let mut st = self.state.write().unwrap();
+            if st.manifest.seq != cur || st.segs.len() != have {
+                if st.manifest.seq >= m.seq {
+                    return Ok(Some(false));
+                }
+                return Ok(None);
+            }
             for f in footers {
                 let (f, seq) = f?;
                 st.apply_segment(f, seq)?;
@@ -595,7 +622,7 @@ impl Store {
             st.warnings = warnings;
             st.manifest = m;
         }
-        Ok(true)
+        Ok(Some(true))
     }
 
     // ---------------------------------------------------------------- checkpoints, pins, compaction and GC
@@ -1880,6 +1907,61 @@ impl Store {
     }
 }
 
+/// Phase 1.5 (R-9): what the store occupies on its backend, split into what the current
+/// state needs (`live_bytes`: the segments the newest manifest lists, that manifest, the newest
+/// catalog checkpoint and the config) and everything else (`obsolete_bytes`: superseded
+/// manifests and checkpoints, segments no manifest lists any more, and segments written for a
+/// commit that was never published). Obsolete bytes are reclaimable by `gc` once outside its
+/// retention (`keep_manifests`, pins, grace).
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Footprint {
+    pub total_bytes: u64,
+    pub live_bytes: u64,
+    pub obsolete_bytes: u64,
+    pub manifests: u64,
+    pub manifest_bytes: u64,
+    pub segment_files: u64,
+    pub checkpoints: u64,
+}
+
+impl Store {
+    /// Phase 1.5 (R-9): measure the backend footprint (one listing per prefix, one size
+    /// request per object). Read-only; safe to call concurrently with any writer.
+    pub fn footprint(&self) -> Result<Footprint> {
+        let (latest, live): (u64, std::collections::HashSet<String>) = {
+            let st = self.state.read().unwrap();
+            (st.manifest.seq, st.manifest.segments.iter().map(|r| segment::segment_key(&r.id)).collect())
+        };
+        let mut f = Footprint::default();
+        let size = |k: &str| self.backend.size(k).unwrap_or(0);
+        let ckpts: Vec<String> = self.backend.list("ckpt/")?;
+        let newest_ckpt = ckpts.iter().max().cloned();
+        for k in self.backend.list("manifest/")? {
+            let b = size(&k);
+            f.manifests += 1;
+            f.manifest_bytes += b;
+            f.total_bytes += b;
+            if manifest::parse_seq(&k) == Some(latest) { f.live_bytes += b } else { f.obsolete_bytes += b }
+        }
+        for k in self.backend.list("seg/")? {
+            let b = size(&k);
+            f.segment_files += 1;
+            f.total_bytes += b;
+            if live.contains(&k) { f.live_bytes += b } else { f.obsolete_bytes += b }
+        }
+        for k in &ckpts {
+            let b = size(k);
+            f.checkpoints += 1;
+            f.total_bytes += b;
+            if Some(k) == newest_ckpt.as_ref() { f.live_bytes += b } else { f.obsolete_bytes += b }
+        }
+        let c = size(CONFIG_KEY);
+        f.total_bytes += c;
+        f.live_bytes += c;
+        Ok(f)
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct VerifyReport {
     pub manifest_seq: u64,
@@ -2344,6 +2426,18 @@ impl<'a> Txn<'a> {
         let first_seg;
         {
             let mut st = self.store.state.write().unwrap();
+            if st.manifest.seq + 1 != seq {
+                // The in-memory state moved since `begin` (a refresh on another thread installed
+                // this or a later manifest). Load the published state rather than apply on top.
+                drop(st);
+                let _ = self.store.refresh();
+                return Ok(CommitInfo {
+                    seq,
+                    segments_written: self.sealed.len() as u64,
+                    segment_bytes: self.sealed.iter().map(|s| s.1).sum(),
+                    records: records.len() as u64,
+                });
+            }
             first_seg = st.segs.len() as u32;
             for (id, _, _) in &self.sealed {
                 st.segs.push(Arc::from(segment::segment_key(id)));
