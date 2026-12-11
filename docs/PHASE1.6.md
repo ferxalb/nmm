@@ -14,7 +14,8 @@ S-K1, S-C2 (amended) in [INVARIANTS.md](INVARIANTS.md). Machine-readable verdict
 | Phase 1.5 closure evidence `c111cac` | unreachable; its content is the `7652be7` tree (`bench-results/p1.5/`) |
 | Baseline | Phase 1.4 `e8eeafa` built at `/home/user/nmm-base`: **`nmm-base16` = `f5ef4b1f…45ae`**. The Phase 1.5 baseline hash `409d14e9…` did not reproduce (release builds embed paths); the baseline is re-measured in every paired campaign |
 | Datasets | 8/8 `manifest_sha256` equal to Phase 1.5 (`bench-results/p1.6/datasets-verify.txt`) |
-| **Final candidate** | **`dea6414`**, `nmm-cand` sha256 **`dd36aa8b66bb3d30d6581a167083e34a2b2c9547f0668674588bee178bb99c6e`** (built at `/home/user/nmm`, `cargo build --release`, toolchain 1.99.0) |
+| Measured candidate | `dea6414`, `nmm-cand` sha256 `dd36aa8b66bb3d30d6581a167083e34a2b2c9547f0668674588bee178bb99c6e`: every performance gate, R11-3, V5, V6, LongMemEval, the 10,000-seed model and SIGKILL ran on this binary |
+| **Final candidate** | **`87ecf72`**, `nmm-cand2` sha256 **`ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac`** (built at `/home/user/nmm`, `cargo build --release`, toolchain 1.99.0). It differs from `dea6414` only in `serve::run`: when `min(segment target, --merge-max-input-bytes)` < 2 × `small_bytes` (8 MiB), `small_bytes` is lowered to bound/2 instead of refusing to start. With default options (merge budget 1 GiB) that branch is not taken, so the measured gates carry over. The defect was found by the disk-pressure campaign, whose harness uses a 2 MiB budget. The gates that reach the change were rerun on `87ecf72` (protocol §5.4): disk pressure, overload tests, workspace tests and R9-2 |
 
 ## 1. Diagnostics (Workstream A), measured
 
@@ -84,9 +85,9 @@ send lag 368 ms, search p99.9 347 ms, one 274 ms commit fsync) while the writer'
 maximum was 2.7 ms; run 2 shows p99 16.6 ms. Single runs on this host have that much tail noise,
 which is why the gates use paired repetitions.
 
-## 3. Acceptance (frozen candidate `dea6414`)
+## 3. Acceptance
 
-ACCEPTANCE-RESULTS
+SEC3
 
 ## 4. Negative results and rejected approaches
 

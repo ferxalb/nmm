@@ -1,5 +1,41 @@
 # NMM — Phase 1 closure report
 
+> **Updated after Phase 1.6 (2026-12-11).** Phase 1.6 (Deterministic Core & Bounded
+> Maintenance, [PHASE1.6.md](PHASE1.6.md)) is the current closure state. Section 0 below gives
+> the current verdicts. Sections 1–6 are the Phase 1.5 closure, kept unchanged as history.
+
+## 0. Current closure state (Phase 1.6)
+
+**Final candidate:** commit `87ecf72`, binary sha256
+`ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac` (rustc 1.99.0,
+`cargo build --release`, x86_64-unknown-linux-gnu, built at `/home/user/nmm`). Performance
+gates were measured on `dea6414` (`dd36aa8b…9c6e`). The final candidate differs from it only by
+a start-up clamp for small merge budgets. The gates that change reaches were rerun
+(PHASE1.6.md §0). Matrix: `bench-results/p1.6/acceptance.json`.
+
+| Verdict | Status | Basis |
+|---|---|---|
+| **Local core stability** | **FAIL** | The Phase 1.5 failures R9-3 (now 0.149 [0.140, 0.157] vs ≤ 0.20), R11-3/V4 and V5 (now 0/280) **pass**. Every integrity, crash and disk-pressure gate passes again. Two gates fail. **V6** as historically written fails: hit lists differ from the Phase 1.4 binary only in the order of equal-score hits, which Phase 1.6 made canonical; stored bytes are not identical. The pinned retrieval regression **B2** fails: the p95 upper CI is 1.365 against a 1.10 margin, from one candidate rep. The proposed V6′ passes and needs owner approval; it does not replace V6 |
+| **Remote durability** | **BLOCKED** | no authorized R2/S3 bucket; emulator only |
+| **Portability** | **PARTIAL** | Linux x86_64 only |
+| **Production readiness** | **NO-GO** | V1 (24 h) DEFERRED — EXTERNAL VALIDATION REQUIRED; remote durability blocked; power loss untested; local core not GO |
+
+Resolved since Phase 1.5:
+
+- R-16: inline merges, replaced by split-phase merges. Write p99 ratio is now 0.74; it was ×2.00.
+- R-20: cross-build hit order, replaced by the canonical collector.
+- R-21: checkpoint ignored after merges, fixed by the longest-prefix checkpoint load.
+
+New risks:
+
+- R-23: B2 tail, cause not established.
+- R-24: the equal-score order changed once (compatibility contract in ARCHITECTURE.md §16.7).
+- R-25: residual write bytes are filesystem metadata.
+
+External handoff and owner decisions: [EXTERNAL_VALIDATION_HANDOFF.md](EXTERNAL_VALIDATION_HANDOFF.md).
+
+---
+
 Phase 1 (sessions 1–7, phases 1.0–1.5) built a content-addressed store with lexical retrieval:
 chunking, compression, immutable manifests, writer fencing, filesystem and S3-compatible
 backends, a partitioned BM25 index with byte-exact citations, and an HTTP server. This report

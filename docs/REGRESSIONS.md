@@ -1,3 +1,27 @@
+# Phase 1.6 — Regressions, Rejected Experiments and Negative Findings
+
+Host: 4 vCPU, 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline = Phase 1.4 `e8eeafa`
+(`nmm-base16`, sha256 `f5ef4b1f…45ae`). Measured candidate `dea6414`, final candidate
+`87ecf72` (PHASE1.6.md §0). Raw data: `bench-results/p1.6/`. Verdicts: [PHASE1.6.md](PHASE1.6.md).
+
+| Item | Result | Decision |
+| --- | --- | --- |
+| Hit order of equal-score documents depended on index layout (V5, R-20) | `determinism.rs`: three builds of the same input (1 vs 37 vs 9 transactions, 1/4/3 threads), 380 queries; the legacy collector differs between builds in 10 cases, the canonical collector in 0 and equals the exhaustive reference in all | **Fixed**: canonical top-k (score desc, fragment hash asc), ARCHITECTURE.md §16.7 |
+| Block-Max WAND summed terms in a different order than the union scorer | the canonical result differed from the reference by 1 ULP on `alpha bravo charlie` | **Fixed**: kept candidates rescored with the plain scorer; pruning slack 2^-12 |
+| Planner let the first group exceed `max_input_bytes` | unit test `every_group_and_every_call_respects_the_bound_without_exception` fails on the Phase 1.5 planner | **Fixed**: bound = min(segment target, max input), no exception; options whose bound cannot hold two small segments are refused |
+| Small merge budgets refused at server start | `serve --merge-max-input-bytes 2097152` exits with "merge options: min(...) must be at least 2 x small bytes" on `dea6414` (`small-budget-on-dea6414.txt`); found by the disk-pressure campaign | **Fixed** in `87ecf72` (serve lowers `small_bytes` to bound/2); test `a_small_merge_budget_starts_and_merges_within_it` |
+| `store.merge.before_manifest` fault point not reached on the split-phase path | the serve path published merges through `publish_merge`, which did not call the hook | **Fixed** in `dea6414` before any acceptance run |
+| Merge disk reservation counted against `--max-store-bytes` | `writes_refused_for_space_are_accepted_again_once_maintenance_reclaims_it` failed 2/3 (transient 507s during every merge near the budget) | **Reverted** before the freeze: reservations count only against physical free space |
+| `an_unwritable_log_does_not_stop_the_writer` stopped reaching its error path | the planner-sized reservation no longer refused the impossible input limit the test relied on | Test now injects `store.merge.before_upload` errors with `NMM_FAULT` |
+| B2 pinned retrieval regression | p95 ratio 0.973 [0.837, 1.365], upper bound above 1.10, from one candidate rep (13.3 ms vs 8.7–10.0 ms) | **FAIL, reported**; not rerun (plan §5.4); cause not established (R-23) |
+| V6 hit lists identical to the baseline | 576/1,200 (base store) and 561/1,200 (cand store) lists differ, all equal-score reorderings | **FAIL, reported** (expected from the canonical tie order); V6′ proposed for owner approval |
+| C3 merge-policy tuning | Tantivy merge output measured at about 0.7 KB per PUT in a1 | **Rejected** without a screen: cannot reach the 10 % screen threshold |
+| C1 persistent index writers (as preregistered) | writer persistence changes neither commits nor segments per commit | **Not screened** (amendment A3); update-sized writers screened instead (−36 % bytes/PUT) |
+| Further write-byte reduction after C2/C4 | strace: syscall payload ≈ 10 KB/PUT, touched pages ≈ 29 KB/PUT, `write_bytes` ≈ 48 KB/PUT; the rest is filesystem metadata from file churn | **Out of scope** (would need fewer files, i.e. a format change); R-25 |
+| Phase 1.5 belief "per-commit index updates dominate write bytes" | a1 attribution: catalog checkpoints 77.3 %, Tantivy commit 8.1 %, Tantivy merge 7.0 %, manifests 7.0 % | **Refuted** |
+
+---
+
 # Phase 1.5 — Regressions, Rejected Experiments and Negative Findings
 
 Host: 4 vCPU, 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline = `e8eeafa` (Phase 1.4, binary

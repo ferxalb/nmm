@@ -1,5 +1,11 @@
 # V1 endurance validation: external handoff (Phase 1.5)
 
+> **Phase 1.6 update.** Use the Phase 1.6 final candidate (`87ecf72`, see
+> [EXTERNAL_VALIDATION_HANDOFF.md](EXTERNAL_VALIDATION_HANDOFF.md)) instead of the Phase 1.5
+> binary named below. V5 now measures 0/280 differences on the candidate, so the
+> "known before the run" allowance in §1 no longer applies: every difference after the soak must
+> be diagnosed (`bench/p16/v5_diag.py`). V1 remains DEFERRED — EXTERNAL VALIDATION REQUIRED.
+
 Status in Phase 1.5: **DEFERRED — EXTERNAL VALIDATION REQUIRED** (PHASE1.5_PLAN.md amendment
 M2). No soak, full or abbreviated, was run or counted in the Phase 1.5 session. This document
 is the complete procedure for running V1 on dedicated, controlled infrastructure.
