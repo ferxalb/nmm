@@ -993,6 +993,88 @@ mod tests {
         let _ = r;
     }
 
+    /// Seeded mutation fuzzing of the checkpoint parser (cargo-fuzz needs nightly, which the
+    /// pinned toolchain does not have). Every mutated file must either be rejected or open into a
+    /// table whose every accessor stays in bounds: no panic, no out-of-range access. Iterations:
+    /// `NMM_FUZZ_ITERS` (default 3,000).
+    #[test]
+    fn checkpoint_parser_survives_mutations() {
+        let iters: usize = std::env::var("NMM_FUZZ_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3000);
+        let d = tempfile::tempdir().unwrap();
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(1303);
+        let mut s = NsSide::default();
+        let mut m = Model::default();
+        let mut log = Enc::new();
+        random_ops(&mut rng, &mut s, &mut m, &mut log, 400);
+        let logp = d.path().join("frags.log");
+        fs::write(&logp, &log.buf).unwrap();
+        let mut logf = File::options().read(true).write(true).open(&logp).unwrap();
+        s.write_checkpoint(d.path(), &mut logf, log.buf.len() as u64)
+            .unwrap();
+        let good = fs::read(d.path().join(CKPT_FILE)).unwrap();
+        let p = d.path().join("fuzz.ckpt");
+        let (mut opened, mut rejected) = (0usize, 0usize);
+        for _ in 0..iters {
+            let mut b = good.clone();
+            match rng.random_range(0..4) {
+                0 => {
+                    for _ in 0..rng.random_range(1..8) {
+                        let i = rng.random_range(0..b.len());
+                        b[i] ^= 1 << rng.random_range(0..8);
+                    }
+                }
+                1 => b.truncate(rng.random_range(0..b.len())),
+                2 => {
+                    let i = rng.random_range(0..b.len());
+                    let j = rng.random_range(0..b.len());
+                    b[i] = b[j];
+                }
+                _ => {
+                    // re-seal the header so the mutation reaches the structural checks
+                    let i = rng.random_range(HEADER_LEN.min(b.len() - 1)..b.len());
+                    b[i] = rng.random();
+                    if rng.random_bool(0.5) {
+                        let f = rng.random_range(3..7) * 8; // a count field
+                        b[f..f + 8].copy_from_slice(&rng.random_range(0u64..1 << 20).to_le_bytes());
+                    }
+                    let hh = blake3::hash(&b[..112]);
+                    b[112..128].copy_from_slice(&hh.as_bytes()[..16]);
+                }
+            }
+            fs::write(&p, &b).unwrap();
+            match Base::open(&p) {
+                Ok(base) => {
+                    opened += 1;
+                    let side = NsSide {
+                        vis: (0..base.n_keys).map(|_| AtomicU64::new(0)).collect(),
+                        base: Some(base),
+                        ..NsSide::default()
+                    };
+                    for f in 0..side.n_frags() as u32 {
+                        let _ = side.frag_hash(f);
+                        for o in side.occs(f) {
+                            let _ = side.key_name(o.key);
+                        }
+                    }
+                    for k in 0..side.n_keys() as u32 {
+                        let _ = side.key_name(k);
+                    }
+                    let _ = side.find_frag(&[7u8; 16]);
+                    let _ = side.base.as_ref().unwrap().find_key("k/3");
+                    let _ = side.verify_base();
+                }
+                Err(_) => rejected += 1,
+            }
+        }
+        assert_eq!(opened + rejected, iters);
+        eprintln!(
+            "checkpoint fuzz: {iters} mutations, {opened} opened (structurally valid), {rejected} rejected"
+        );
+    }
+
     #[test]
     fn checkpoint_policy_bounds_tail() {
         let p = CheckpointPolicy::default();

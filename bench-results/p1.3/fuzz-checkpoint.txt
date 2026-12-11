@@ -1,0 +1,1 @@
+checkpoint fuzz (seed 1303): 100000 mutations, 56344 opened (structurally valid; all accessors walked, no panic), 43656 rejected; NMM_FUZZ_ITERS=100000 cargo test --release -p nmm-index --lib checkpoint_parser_survives -- --nocapture

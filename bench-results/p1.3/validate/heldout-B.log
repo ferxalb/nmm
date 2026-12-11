@@ -1,0 +1,8 @@
+source text p95 http 1.140 engine 0.868 | refs p95 engine 0.549
+trajs text p95 http 1.944 engine 1.722 | refs p95 engine 1.579
+swesmith text p95 http 2.362 engine 2.111 | refs p95 engine 1.576
+trajs_extra text p95 http 3.258 engine 2.962 | refs p95 engine 2.759
+nebius5_11 text p95 http 5.385 engine 5.052 | refs p95 engine 4.848
+swesmith1_7 text p95 http 5.955 engine 5.745 | refs p95 engine 5.623
+swezero text p95 http 5.096 engine 4.867 | refs p95 engine 4.651
+swezero4_9 text p95 http 8.841 engine 8.561 | refs p95 engine 8.946

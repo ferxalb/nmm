@@ -1,3 +1,59 @@
+# NMM — Phase 1.3 Audit (baseline `ae04bd3` = Phase 1.2 merged + Rust 2024 migration)
+
+Audited on a 4-vCPU Xeon @ 2.3 GHz (AVX-512, no hardware perf counters), 15 GiB RAM, Linux 6.18,
+ext4-class `/dev/vda`, rustc/cargo 1.99.0 (`rust-toolchain.toml`). Baseline binary
+`/home/user/stores/nmm-base`, sha256 `ada6a1b7…cb31`, built from `ae04bd3` here.
+
+## 1. Baseline state verified before changes
+
+- Phase 1.2 is merged: `origin/main` = `ae04bd3` (`af9dae9` = Phase 1.2 PR #3, then the docs/Rust 2024
+  commit). Workspace tests on the baseline: **57/57 pass** (2 `s3_real` tests skip without
+  credentials, which means they did not execute).
+- All 28 pinned parquet downloads match `bench-results/p1.2/datasets.json` (sha256). All 8 extracted
+  scale corpora reproduce their Phase 1.2 **manifest hashes exactly** (`bench-results/p1.3/datasets-verify.txt`).
+- The scale store rebuilt with the baseline binary has **exactly 5,529,677 fragments / 7,778,655
+  occurrences** (Phase 1.2: same). Build log: `bench-results/p1.3/scale-build-base.jsonl`.
+- The 384 ms churn p95 **reproduces**: 381–410 ms over 5 reps here (median 395.9 ms).
+
+## 2. Defects found and fixed in Phase 1.3
+
+Each has a regression test that **fails on `ae04bd3` and passes on the Phase 1.3 branch**. The
+check is reproducible: copy the test into a worktree of `ae04bd3` and run it (both were run that
+way).
+
+| ID | Area | Defect | Consequence | Fix | Test |
+|---|---|---|---|---|---|
+| E1 | Index update atomicity | `Index::update` mutated the in-memory side table (keys, fragments, occurrences) before the side log was written and Tantivy committed. When a later object in the batch failed to read (e.g. a store read failing verification), `update` returned an error but the instance stayed cached with entries that existed in no log and no Tantivy commit. | The retried update found those keys/fragments "already known". It wrote occurrence records for them without the defining `T_KEY`/`T_FRAG` records and without Tantivy documents. **The fragments became unsearchable**, and after a restart the partition **could not be opened** ("side log reference out of range"). On the baseline the test sees 0 of 10 expected hits. | The failed instance is discarded from the cache and the live set (`discard_partition`). The next use reopens it from the committed log. | `failed_update_leaves_partition_consistent_with_its_log` |
+| E2 | Index crash recovery | Partitions commit (`{seq, log_len}` payload) one by one before `index/meta.json` records the new global seq. After a crash, or a failure in a later partition, in between, the retry started from the old global seq and re-indexed versions the partition had already committed. | **Every occurrence was recorded twice** (baseline: 25 instead of 13). `also_in` counts were inflated and side logs grew. No wrong bytes were delivered. | Versions with `seq ≤` the partition's own committed seq are skipped. The partition payload is authoritative. | `update_after_crash_before_meta_save_does_not_duplicate_occurrences` |
+
+## 3. Re-audit of the Phase 1.2 defects
+
+A1–A6, S3, B-C1 and N1 (§ below): every regression test is still present and passes on the
+Phase 1.3 branch (`cargo test --workspace --release`). Two of these areas changed in Phase 1.3
+and were re-checked:
+- **A5** (one instance per namespace): the global open lock was replaced by per-namespace
+  single-flight gates. The A5 test still passes. The invariant now has one documented exception
+  (INVARIANTS I-C1/I-L2): an instance discarded after a failed update may still serve in-flight
+  reads, but it is never written again.
+- **A6** (writer arena): unchanged.
+
+## 4. Areas audited with no defect found
+
+- The side-log durability order (append + fsync, then Tantivy commit with `log_len`) is correct.
+  The checkpoint is derived strictly after the commit and bound to the committed prefix.
+- Cross-namespace BM25 statistics and merge: unchanged. 0/1,600 union hit lists differ from the
+  baseline at 5.53M fragments.
+
+## 5. Observations (not defects, recorded for follow-up)
+
+- `nmm search` from the CLI spends ~250 ms opening the *store* (every segment footer, Phase 0 risk
+  R2) before the index is touched. That is ~40× a warm partition open. The server pays it once.
+- `store.rs` is 1,987 lines. The proposed split is in ENGINEERING.md §1. It was not done.
+- No hardware performance counters: cycles/IPC/cache-miss measurements of Workstream C were not
+  possible (no `perf`, VM exposes no PMU). Timings only.
+
+---
+
 # NMM — Phase 1.2 Independent Audit of the Phase 0 / 1 / 1.1 Baseline
 
 Baseline: `origin/main` = `0632def` (Phase 1.1 merged). Audited on a 4-vCPU Xeon (AVX-512),

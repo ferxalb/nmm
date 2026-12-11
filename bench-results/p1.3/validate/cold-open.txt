@@ -1,0 +1,32 @@
+A cold ns=source wall_ms=358 
+A warm ns=source wall_ms=275
+A cold ns=trajs wall_ms=330 
+A warm ns=trajs wall_ms=306
+A cold ns=swesmith wall_ms=313 
+A warm ns=swesmith wall_ms=280
+A cold ns=trajs_extra wall_ms=498 
+A warm ns=trajs_extra wall_ms=340
+A cold ns=nebius5_11 wall_ms=648 
+A warm ns=nebius5_11 wall_ms=598
+A cold ns=swesmith1_7 wall_ms=644 
+A warm ns=swesmith1_7 wall_ms=567
+A cold ns=swezero wall_ms=524 
+A warm ns=swezero wall_ms=522
+A cold ns=swezero4_9 wall_ms=643 
+A warm ns=swezero4_9 wall_ms=595
+B cold ns=source wall_ms=311 ns=source total_us=8422 tantivy_us=1585 side_us=2107 reader_us=4715 ckpt=true ckpt_log=10881175 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=source wall_ms=261
+B cold ns=trajs wall_ms=295 ns=trajs total_us=8213 tantivy_us=1623 side_us=1944 reader_us=4631 ckpt=true ckpt_log=11415274 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=trajs wall_ms=235
+B cold ns=swesmith wall_ms=252 ns=swesmith total_us=8042 tantivy_us=1235 side_us=1085 reader_us=5709 ckpt=true ckpt_log=5829970 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=swesmith wall_ms=253
+B cold ns=trajs_extra wall_ms=294 ns=trajs_extra total_us=12884 tantivy_us=1781 side_us=2312 reader_us=8767 ckpt=true ckpt_log=17749353 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=trajs_extra wall_ms=302
+B cold ns=nebius5_11 wall_ms=296 ns=nebius5_11 total_us=14686 tantivy_us=1607 side_us=5575 reader_us=7488 ckpt=true ckpt_log=42041942 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=nebius5_11 wall_ms=272
+B cold ns=swesmith1_7 wall_ms=266 ns=swesmith1_7 total_us=11184 tantivy_us=1151 side_us=3629 reader_us=6390 ckpt=true ckpt_log=37877090 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=swesmith1_7 wall_ms=263
+B cold ns=swezero wall_ms=324 ns=swezero total_us=10274 tantivy_us=2317 side_us=3458 reader_us=4487 ckpt=true ckpt_log=32219996 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=swezero wall_ms=255
+B cold ns=swezero4_9 wall_ms=311 ns=swezero4_9 total_us=15471 tantivy_us=1626 side_us=5313 reader_us=8513 ckpt=true ckpt_log=48727495 replayed=0 rejected=false wrote_ckpt=false
+B warm ns=swezero4_9 wall_ms=263

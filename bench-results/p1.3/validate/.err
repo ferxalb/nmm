@@ -1,0 +1,2 @@
+nmm-index open ns=swezero4_9 total_us=15471 tantivy_us=1626 side_us=5313 reader_us=8513 ckpt=true ckpt_log=48727495 replayed=0 rejected=false wrote_ckpt=false
+10 hits, 19.83 KiB delivered, index seq 8/8, 29609 µs
