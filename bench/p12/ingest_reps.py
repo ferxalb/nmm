@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Phase 1.2 Workstream A: alternating-order ingest repetitions of two binaries with `nmm bench ingest`
 (fresh store per run; the command verifies every frame and reconstructs byte-for-byte).
-Order alternates A,B / B,A per repetition. Input files are in the page cache (warm input) — stated
-in the output. Usage: ingest_reps.py --a BIN --b BIN --reps 5 --out OUT.json [--only name,...]"""
+Order alternates A,B / B,A per repetition. Input is COLD: `bench ingest` drops the input files'
+page cache before timing (see bench.rs drop_cache_tree). Usage: ingest_reps.py --a BIN --b BIN --reps 5 --out OUT.json [--only name,...]"""
 import argparse, hashlib, json, os, platform, shutil, statistics, subprocess, sys, tempfile, time
 
 WORKLOADS = {
@@ -47,7 +47,7 @@ def main():
     res = {"bins": {"A": [a.a, sha(a.a)], "B": [a.b, sha(a.b)]},
            "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
            "rustc": subprocess.check_output(["rustc", "-V"], text=True).strip(), "nproc": os.cpu_count(),
-           "kernel": platform.release(), "input": "warm page cache", "workloads": {}}
+           "kernel": platform.release(), "input": "cold (bench ingest drops input page cache before timing)", "workloads": {}}
     scratch = tempfile.mkdtemp(prefix="nmm-ing-", dir="/home/user/stores")
     for wl in wls:
         runs = {"A": [], "B": []}

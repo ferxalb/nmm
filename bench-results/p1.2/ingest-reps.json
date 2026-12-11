@@ -1,0 +1,2143 @@
+{
+ "bins": {
+  "A": [
+   "/home/user/stores/nmm-p11a6",
+   "2179a6bd8a34b80a8000fac41efdd8d5b0d2896d2b4e9ee80786d8bccb65733c"
+  ],
+  "B": [
+   "/home/user/stores/nmm-cand",
+   "d989f30f2ac1170611eb2bc33eb31b4b0f1e973acad28807fa6677bf836334c3"
+  ]
+ },
+ "commit": "cf13d45352eb37ee3f13ba2641549e84f4468041",
+ "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+ "nproc": 4,
+ "kernel": "6.18.44-fc-v1523",
+ "input": "cold: nmm bench ingest drops the input files' page cache (drop_cache_tree) before timing; ingest MBps = input bytes / (put_files + commit incl. fsync)",
+ "workloads": {
+  "source_default": {
+   "A": {
+    "MBps_median": 478.3889769200951,
+    "MBps_range": [
+     458.2197444076503,
+     493.42615881769046
+    ],
+    "rss_median_mib": 183.08984375,
+    "input_over_physical": 6.458425382216969,
+    "physical_bytes": 69456754,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "B": {
+    "MBps_median": 470.2130839570047,
+    "MBps_range": [
+     458.73180795984143,
+     478.1994446173302
+    ],
+    "rss_median_mib": 184.953125,
+    "input_over_physical": 6.458513161102001,
+    "physical_bytes": 69455810,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "speedup": 0.9829095289449865,
+   "disjoint": false,
+   "last_raw": {
+    "A": {
+     "byte_for_byte": {
+      "elapsed_s": 0.166898829,
+      "files_checked": 17579,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 17579,
+     "group_bytes": 0,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.4177738567814231,
+      "input_over_physical": 6.458475594422696,
+      "physical_MiB": 66.23860740661621,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 458.2197444076503,
+      "commit_latency": {
+       "max_ms": 978.963387,
+       "mean_ms": 978.963387,
+       "n": 1,
+       "p50_ms": 978.963387,
+       "p95_ms": 978.963387,
+       "p99_ms": 978.963387
+      },
+      "elapsed_s": 0.978965373,
+      "peak_rss_kib": 192288
+     },
+     "input": "bench-data/source",
+     "input_bytes": 448581263,
+     "random_object_read": {
+      "backend_read_bytes": 10093707,
+      "backend_read_ops": 1988,
+      "latency": {
+       "max_ms": 11.004875,
+       "mean_ms": 0.07583997400000002,
+       "n": 2000,
+       "p50_ms": 0.051029000000000005,
+       "p95_ms": 0.135334,
+       "p99_ms": 0.40282399999999996
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.16259462483680664,
+      "returned_bytes": 62078971
+     },
+     "reconstruct": {
+      "bytes": 448581263,
+      "runs": {
+       "cold_verify": {
+        "MBps": 3776.6488433837108,
+        "elapsed_s": 0.118777594
+       },
+       "largest_object_stream": {
+        "MBps": 694.3103202421848,
+        "bytes": 13204988,
+        "elapsed_s": 0.019018856
+       },
+       "warm_noverify": {
+        "MBps": 5243.915106422782,
+        "elapsed_s": 0.085543197
+       },
+       "warm_verify": {
+        "MBps": 4026.6381316961533,
+        "elapsed_s": 0.111403421
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 6.284358882456775,
+      "dedup_ratio": 1.0623756507047342,
+      "logical_bytes_all_versions": 448581263,
+      "logical_bytes_latest": 448581263,
+      "manifest_bytes": 306,
+      "manifest_seq": 1,
+      "metadata_bytes": 2266616,
+      "namespaces": 1,
+      "objects": 17579,
+      "per_namespace": {
+       "data": 448581263
+      },
+      "physical_bytes": 69456214,
+      "segment_bytes": 69455594,
+      "segments": 2,
+      "stored_frame_bytes": 67189598,
+      "total_ratio": 6.458475594422696,
+      "unique_chunk_bytes": 422243547,
+      "unique_chunks": 18411,
+      "versions": 17579
+     },
+     "verify": {
+      "MBps": 1317.1148819661432,
+      "bytes": 422243547,
+      "chunks": 18411,
+      "elapsed_s": 0.320579927,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 3
+    },
+    "B": {
+     "byte_for_byte": {
+      "elapsed_s": 0.165710347,
+      "files_checked": 17579,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 17579,
+     "group_bytes": 0,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.4177738567814231,
+      "input_over_physical": 6.458468155528137,
+      "physical_MiB": 66.23868370056152,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 458.73180795984143,
+      "commit_latency": {
+       "max_ms": 977.870544,
+       "mean_ms": 977.870544,
+       "n": 1,
+       "p50_ms": 977.870544,
+       "p95_ms": 977.870544,
+       "p99_ms": 977.870544
+      },
+      "elapsed_s": 0.977872594,
+      "peak_rss_kib": 176588
+     },
+     "input": "bench-data/source",
+     "input_bytes": 448581263,
+     "random_object_read": {
+      "backend_read_bytes": 10093707,
+      "backend_read_ops": 1988,
+      "latency": {
+       "max_ms": 8.196437000000001,
+       "mean_ms": 0.07387511050000004,
+       "n": 2000,
+       "p50_ms": 0.053656,
+       "p95_ms": 0.153706,
+       "p99_ms": 0.37317999999999996
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.16259462483680664,
+      "returned_bytes": 62078971
+     },
+     "reconstruct": {
+      "bytes": 448581263,
+      "runs": {
+       "cold_verify": {
+        "MBps": 3721.2167539859083,
+        "elapsed_s": 0.120546932
+       },
+       "largest_object_stream": {
+        "MBps": 1075.1628683922104,
+        "bytes": 13204988,
+        "elapsed_s": 0.012281849
+       },
+       "warm_noverify": {
+        "MBps": 5629.15857028258,
+        "elapsed_s": 0.079688866
+       },
+       "warm_verify": {
+        "MBps": 4127.880594916302,
+        "elapsed_s": 0.108671085
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 6.284358882456775,
+      "dedup_ratio": 1.0623756507047342,
+      "logical_bytes_all_versions": 448581263,
+      "logical_bytes_latest": 448581263,
+      "manifest_bytes": 306,
+      "manifest_seq": 1,
+      "metadata_bytes": 2266696,
+      "namespaces": 1,
+      "objects": 17579,
+      "per_namespace": {
+       "data": 448581263
+      },
+      "physical_bytes": 69456294,
+      "segment_bytes": 69455674,
+      "segments": 2,
+      "stored_frame_bytes": 67189598,
+      "total_ratio": 6.458468155528137,
+      "unique_chunk_bytes": 422243547,
+      "unique_chunks": 18411,
+      "versions": 17579
+     },
+     "verify": {
+      "MBps": 1091.911114951226,
+      "bytes": 422243547,
+      "chunks": 18411,
+      "elapsed_s": 0.386699473,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 3
+    }
+   },
+   "runs": {
+    "A": [
+     {
+      "MBps": 485.6156309170165,
+      "peak_rss_mib": 189.01171875,
+      "wall_total_s": 2.2700650090000636,
+      "physical_bytes": 69456754,
+      "input_over_physical": 6.458425382216969,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 462.49321857489315,
+      "peak_rss_mib": 182.21875,
+      "wall_total_s": 2.215345544000229,
+      "physical_bytes": 69456667,
+      "input_over_physical": 6.458433471908464,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 478.3889769200951,
+      "peak_rss_mib": 174.359375,
+      "wall_total_s": 2.118115262000174,
+      "physical_bytes": 69456361,
+      "input_over_physical": 6.4584619254671285,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 493.42615881769046,
+      "peak_rss_mib": 183.08984375,
+      "wall_total_s": 2.1058072389996596,
+      "physical_bytes": 69456936,
+      "input_over_physical": 6.458408459019845,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 458.2197444076503,
+      "peak_rss_mib": 187.78125,
+      "wall_total_s": 2.2147840170000563,
+      "physical_bytes": 69456214,
+      "input_over_physical": 6.458475594422696,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ],
+    "B": [
+     {
+      "MBps": 464.25608944564584,
+      "peak_rss_mib": 185.93359375,
+      "wall_total_s": 2.166740571000446,
+      "physical_bytes": 69455810,
+      "input_over_physical": 6.458513161102001,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 478.1994446173302,
+      "peak_rss_mib": 180.734375,
+      "wall_total_s": 2.1586899209996773,
+      "physical_bytes": 69456420,
+      "input_over_physical": 6.458456439303955,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 470.2130839570047,
+      "peak_rss_mib": 185.1484375,
+      "wall_total_s": 2.198651934000736,
+      "physical_bytes": 69457713,
+      "input_over_physical": 6.458336210983509,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 477.88634823341016,
+      "peak_rss_mib": 184.953125,
+      "wall_total_s": 2.184574117000011,
+      "physical_bytes": 69455677,
+      "input_over_physical": 6.458525528446004,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 458.73180795984143,
+      "peak_rss_mib": 172.44921875,
+      "wall_total_s": 2.2731552709992684,
+      "physical_bytes": 69456294,
+      "input_over_physical": 6.458468155528137,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ]
+   }
+  },
+  "traj_default": {
+   "A": {
+    "MBps_median": 621.1452761394638,
+    "MBps_range": [
+     614.8465412643516,
+     660.8247593631784
+    ],
+    "rss_median_mib": 157.00390625,
+    "input_over_physical": 6.154450577157804,
+    "physical_bytes": 141631889,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "B": {
+    "MBps_median": 632.3263045864027,
+    "MBps_range": [
+     615.382804643592,
+     686.4596858183793
+    ],
+    "rss_median_mib": 158.08984375,
+    "input_over_physical": 6.154466568215419,
+    "physical_bytes": 141631521,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "speedup": 1.0180006656678307,
+   "disjoint": false,
+   "last_raw": {
+    "A": {
+     "byte_for_byte": {
+      "elapsed_s": 0.219462293,
+      "files_checked": 13340,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 13340,
+     "group_bytes": 0,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.8118026526644826,
+      "input_over_physical": 6.154448317558537,
+      "physical_MiB": 135.07074451446533,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 640.390942791,
+      "commit_latency": {
+       "max_ms": 1361.145072,
+       "mean_ms": 1361.145072,
+       "n": 1,
+       "p50_ms": 1361.145072,
+       "p95_ms": 1361.145072,
+       "p99_ms": 1361.145072
+      },
+      "elapsed_s": 1.361147391,
+      "peak_rss_kib": 150112
+     },
+     "input": "bench-data/trajectories",
+     "input_bytes": 871666461,
+     "random_object_read": {
+      "backend_read_bytes": 21263656,
+      "backend_read_ops": 2010,
+      "latency": {
+       "max_ms": 0.7496659999999999,
+       "mean_ms": 0.09374278899999978,
+       "n": 2000,
+       "p50_ms": 0.088384,
+       "p95_ms": 0.143706,
+       "p99_ms": 0.193391
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.16395813429711598,
+      "returned_bytes": 129689546
+     },
+     "reconstruct": {
+      "bytes": 871666461,
+      "runs": {
+       "cold_verify": {
+        "MBps": 4911.015095453591,
+        "elapsed_s": 0.177492116
+       },
+       "largest_object_stream": {
+        "MBps": 164.92790816889345,
+        "bytes": 610005,
+        "elapsed_s": 0.003698616
+       },
+       "warm_noverify": {
+        "MBps": 7786.324990020623,
+        "elapsed_s": 0.111948379
+       },
+       "warm_verify": {
+        "MBps": 5925.63355104388,
+        "elapsed_s": 0.147100973
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 6.215974598685008,
+      "dedup_ratio": 1.0037884979072524,
+      "logical_bytes_all_versions": 871666461,
+      "logical_bytes_latest": 871666461,
+      "manifest_bytes": 388,
+      "manifest_seq": 1,
+      "metadata_bytes": 1931142,
+      "namespaces": 1,
+      "objects": 13340,
+      "per_namespace": {
+       "data": 871666461
+      },
+      "physical_bytes": 141631941,
+      "segment_bytes": 141631239,
+      "segments": 3,
+      "stored_frame_bytes": 139700799,
+      "total_ratio": 6.154448317558537,
+      "unique_chunk_bytes": 868376618,
+      "unique_chunks": 16463,
+      "versions": 13340
+     },
+     "verify": {
+      "MBps": 3110.512410899007,
+      "bytes": 868376618,
+      "chunks": 16463,
+      "elapsed_s": 0.279172782,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 3
+    },
+    "B": {
+     "byte_for_byte": {
+      "elapsed_s": 0.216883205,
+      "files_checked": 13340,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 13340,
+     "group_bytes": 0,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.8118026526644826,
+      "input_over_physical": 6.15445157659647,
+      "physical_MiB": 135.0706729888916,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 632.3263045864027,
+      "commit_latency": {
+       "max_ms": 1378.505031,
+       "mean_ms": 1378.505031,
+       "n": 1,
+       "p50_ms": 1378.505031,
+       "p95_ms": 1378.505031,
+       "p99_ms": 1378.505031
+      },
+      "elapsed_s": 1.378507354,
+      "peak_rss_kib": 152972
+     },
+     "input": "bench-data/trajectories",
+     "input_bytes": 871666461,
+     "random_object_read": {
+      "backend_read_bytes": 21263656,
+      "backend_read_ops": 2010,
+      "latency": {
+       "max_ms": 0.399073,
+       "mean_ms": 0.08776330799999994,
+       "n": 2000,
+       "p50_ms": 0.082042,
+       "p95_ms": 0.143338,
+       "p99_ms": 0.18326900000000002
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.16395813429711598,
+      "returned_bytes": 129689546
+     },
+     "reconstruct": {
+      "bytes": 871666461,
+      "runs": {
+       "cold_verify": {
+        "MBps": 4725.665003416521,
+        "elapsed_s": 0.184453714
+       },
+       "largest_object_stream": {
+        "MBps": 160.39796248927186,
+        "bytes": 610005,
+        "elapsed_s": 0.003803072
+       },
+       "warm_noverify": {
+        "MBps": 7732.89224491563,
+        "elapsed_s": 0.11272192
+       },
+       "warm_verify": {
+        "MBps": 5632.2651577327215,
+        "elapsed_s": 0.154763037
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 6.215974598685008,
+      "dedup_ratio": 1.0037884979072524,
+      "logical_bytes_all_versions": 871666461,
+      "logical_bytes_latest": 871666461,
+      "manifest_bytes": 388,
+      "manifest_seq": 1,
+      "metadata_bytes": 1931067,
+      "namespaces": 1,
+      "objects": 13340,
+      "per_namespace": {
+       "data": 871666461
+      },
+      "physical_bytes": 141631866,
+      "segment_bytes": 141631164,
+      "segments": 3,
+      "stored_frame_bytes": 139700799,
+      "total_ratio": 6.15445157659647,
+      "unique_chunk_bytes": 868376618,
+      "unique_chunks": 16463,
+      "versions": 13340
+     },
+     "verify": {
+      "MBps": 3190.156479955919,
+      "bytes": 868376618,
+      "chunks": 16463,
+      "elapsed_s": 0.272202361,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 3
+    }
+   },
+   "runs": {
+    "A": [
+     {
+      "MBps": 614.8465412643516,
+      "peak_rss_mib": 143.19921875,
+      "wall_total_s": 2.7325924669994492,
+      "physical_bytes": 141631889,
+      "input_over_physical": 6.154450577157804,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 660.8247593631784,
+      "peak_rss_mib": 162.72265625,
+      "wall_total_s": 2.6733773930000098,
+      "physical_bytes": 141632134,
+      "input_over_physical": 6.154439930983459,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 621.1452761394638,
+      "peak_rss_mib": 157.00390625,
+      "wall_total_s": 2.823224656000093,
+      "physical_bytes": 141632184,
+      "input_over_physical": 6.154437758299342,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 619.4167985851251,
+      "peak_rss_mib": 161.53125,
+      "wall_total_s": 2.755135626000083,
+      "physical_bytes": 141631986,
+      "input_over_physical": 6.154446362137434,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 640.390942791,
+      "peak_rss_mib": 146.59375,
+      "wall_total_s": 2.7204445810002653,
+      "physical_bytes": 141631941,
+      "input_over_physical": 6.154448317558537,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ],
+    "B": [
+     {
+      "MBps": 686.4596858183793,
+      "peak_rss_mib": 156.16796875,
+      "wall_total_s": 2.5213811940002415,
+      "physical_bytes": 141631521,
+      "input_over_physical": 6.154466568215419,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 677.4196944803869,
+      "peak_rss_mib": 158.78125,
+      "wall_total_s": 2.622912290000386,
+      "physical_bytes": 141631927,
+      "input_over_physical": 6.154448925912023,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 619.6627574811776,
+      "peak_rss_mib": 158.4453125,
+      "wall_total_s": 2.8246167339993917,
+      "physical_bytes": 141631944,
+      "input_over_physical": 6.154448187197092,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 615.382804643592,
+      "peak_rss_mib": 158.08984375,
+      "wall_total_s": 2.797436693000236,
+      "physical_bytes": 141631996,
+      "input_over_physical": 6.15444592759958,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 632.3263045864027,
+      "peak_rss_mib": 149.38671875,
+      "wall_total_s": 2.738773246999699,
+      "physical_bytes": 141631866,
+      "input_over_physical": 6.15445157659647,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ]
+   }
+  },
+  "traj_g4m_l9": {
+   "A": {
+    "MBps_median": 510.91489223689604,
+    "MBps_range": [
+     484.94360895799156,
+     532.6683188000768
+    ],
+    "rss_median_mib": 183.12109375,
+    "input_over_physical": 24.855595920799388,
+    "physical_bytes": 35069224,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "B": {
+    "MBps_median": 517.6375996523456,
+    "MBps_range": [
+     500.60652792919547,
+     531.0115109662644
+    ],
+    "rss_median_mib": 187.0078125,
+    "input_over_physical": 24.85567742824604,
+    "physical_bytes": 35069109,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "speedup": 1.013158174712849,
+   "disjoint": false,
+   "last_raw": {
+    "A": {
+     "byte_for_byte": {
+      "elapsed_s": 1.457008322,
+      "files_checked": 13340,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 13340,
+     "group_bytes": 4194304,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.8118026526644826,
+      "input_over_physical": 24.85562285363567,
+      "physical_MiB": 33.44458198547363,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 484.94360895799156,
+      "commit_latency": {
+       "max_ms": 1797.4577179999999,
+       "mean_ms": 1797.4577179999999,
+       "n": 1,
+       "p50_ms": 1797.4577179999999,
+       "p95_ms": 1797.4577179999999,
+       "p99_ms": 1797.4577179999999
+      },
+      "elapsed_s": 1.797459426,
+      "peak_rss_kib": 192992
+     },
+     "input": "bench-data/trajectories",
+     "input_bytes": 871666461,
+     "random_object_read": {
+      "backend_read_bytes": 136298401,
+      "backend_read_ops": 2001,
+      "latency": {
+       "max_ms": 3.356201,
+       "mean_ms": 0.46738609000000003,
+       "n": 2000,
+       "p50_ms": 0.44031099999999995,
+       "p95_ms": 0.8478990000000001,
+       "p99_ms": 1.010865
+      },
+      "n": 2000,
+      "read_amplification_compressed": 1.0509590418336416,
+      "returned_bytes": 129689546
+     },
+     "reconstruct": {
+      "bytes": 871666461,
+      "runs": {
+       "cold_verify": {
+        "MBps": 607.365756579197,
+        "elapsed_s": 1.435159048
+       },
+       "largest_object_stream": {
+        "MBps": 482.63211154565226,
+        "bytes": 610005,
+        "elapsed_s": 0.001263913
+       },
+       "warm_noverify": {
+        "MBps": 687.131375444011,
+        "elapsed_s": 1.2685586660000001
+       },
+       "warm_verify": {
+        "MBps": 626.3368024196917,
+        "elapsed_s": 1.391689675
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 26.204745142033303,
+      "dedup_ratio": 1.0037884979072524,
+      "logical_bytes_all_versions": 871666461,
+      "logical_bytes_latest": 871666461,
+      "manifest_bytes": 229,
+      "manifest_seq": 1,
+      "metadata_bytes": 1931042,
+      "namespaces": 1,
+      "objects": 13340,
+      "per_namespace": {
+       "data": 871666461
+      },
+      "physical_bytes": 35069186,
+      "segment_bytes": 35068522,
+      "segments": 1,
+      "stored_frame_bytes": 33138144,
+      "total_ratio": 24.85562285363567,
+      "unique_chunk_bytes": 868376618,
+      "unique_chunks": 16463,
+      "versions": 13340
+     },
+     "verify": {
+      "MBps": 2766.606064977959,
+      "bytes": 868376618,
+      "chunks": 16463,
+      "elapsed_s": 0.313876499,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 9
+    },
+    "B": {
+     "byte_for_byte": {
+      "elapsed_s": 1.43765137,
+      "files_checked": 13340,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 13340,
+     "group_bytes": 4194304,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.8118026526644826,
+      "input_over_physical": 24.85557182304798,
+      "physical_MiB": 33.444650650024414,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 528.012170680579,
+      "commit_latency": {
+       "max_ms": 1650.843641,
+       "mean_ms": 1650.843641,
+       "n": 1,
+       "p50_ms": 1650.843641,
+       "p95_ms": 1650.843641,
+       "p99_ms": 1650.843641
+      },
+      "elapsed_s": 1.650845396,
+      "peak_rss_kib": 194680
+     },
+     "input": "bench-data/trajectories",
+     "input_bytes": 871666461,
+     "random_object_read": {
+      "backend_read_bytes": 136298401,
+      "backend_read_ops": 2001,
+      "latency": {
+       "max_ms": 1.6555870000000001,
+       "mean_ms": 0.4710647194999991,
+       "n": 2000,
+       "p50_ms": 0.43941199999999997,
+       "p95_ms": 0.875393,
+       "p99_ms": 1.079208
+      },
+      "n": 2000,
+      "read_amplification_compressed": 1.0509590418336416,
+      "returned_bytes": 129689546
+     },
+     "reconstruct": {
+      "bytes": 871666461,
+      "runs": {
+       "cold_verify": {
+        "MBps": 652.7327171606918,
+        "elapsed_s": 1.3354110160000001
+       },
+       "largest_object_stream": {
+        "MBps": 600.3572588502761,
+        "bytes": 610005,
+        "elapsed_s": 0.00101607
+       },
+       "warm_noverify": {
+        "MBps": 682.6556843834516,
+        "elapsed_s": 1.276875709
+       },
+       "warm_verify": {
+        "MBps": 670.6052016987254,
+        "elapsed_s": 1.299820608
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 26.204745142033303,
+      "dedup_ratio": 1.0037884979072524,
+      "logical_bytes_all_versions": 871666461,
+      "logical_bytes_latest": 871666461,
+      "manifest_bytes": 229,
+      "manifest_seq": 1,
+      "metadata_bytes": 1931114,
+      "namespaces": 1,
+      "objects": 13340,
+      "per_namespace": {
+       "data": 871666461
+      },
+      "physical_bytes": 35069258,
+      "segment_bytes": 35068594,
+      "segments": 1,
+      "stored_frame_bytes": 33138144,
+      "total_ratio": 24.85557182304798,
+      "unique_chunk_bytes": 868376618,
+      "unique_chunks": 16463,
+      "versions": 13340
+     },
+     "verify": {
+      "MBps": 2767.33398050666,
+      "bytes": 868376618,
+      "chunks": 16463,
+      "elapsed_s": 0.313793372,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 9
+    }
+   },
+   "runs": {
+    "A": [
+     {
+      "MBps": 487.25454284352446,
+      "peak_rss_mib": 175.12109375,
+      "wall_total_s": 8.790743194999777,
+      "physical_bytes": 35069224,
+      "input_over_physical": 24.855595920799388,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 510.91489223689604,
+      "peak_rss_mib": 190.45703125,
+      "wall_total_s": 8.712380066999685,
+      "physical_bytes": 35069172,
+      "input_over_physical": 24.855632776274273,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 532.6683188000768,
+      "peak_rss_mib": 183.12109375,
+      "wall_total_s": 8.37940318100027,
+      "physical_bytes": 35069117,
+      "input_over_physical": 24.855671758145494,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 530.7078687701252,
+      "peak_rss_mib": 178.203125,
+      "wall_total_s": 8.829366537999704,
+      "physical_bytes": 35068889,
+      "input_over_physical": 24.855833357024796,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 484.94360895799156,
+      "peak_rss_mib": 188.46875,
+      "wall_total_s": 8.818993748999674,
+      "physical_bytes": 35069186,
+      "input_over_physical": 24.85562285363567,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ],
+    "B": [
+     {
+      "MBps": 531.0115109662644,
+      "peak_rss_mib": 187.0078125,
+      "wall_total_s": 8.629589686000145,
+      "physical_bytes": 35069109,
+      "input_over_physical": 24.85567742824604,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 517.6375996523456,
+      "peak_rss_mib": 173.78125,
+      "wall_total_s": 8.984703059999447,
+      "physical_bytes": 35069197,
+      "input_over_physical": 24.85561505728232,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 500.60652792919547,
+      "peak_rss_mib": 173.75,
+      "wall_total_s": 8.830029706999994,
+      "physical_bytes": 35069123,
+      "input_over_physical": 24.85566750557178,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 515.5276290184174,
+      "peak_rss_mib": 196.41015625,
+      "wall_total_s": 8.614800779000689,
+      "physical_bytes": 35069359,
+      "input_over_physical": 24.85550023882672,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 528.012170680579,
+      "peak_rss_mib": 190.1171875,
+      "wall_total_s": 8.47143473000051,
+      "physical_bytes": 35069258,
+      "input_over_physical": 24.85557182304798,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ]
+   }
+  },
+  "swesmith_g4m_l9": {
+   "A": {
+    "MBps_median": 283.6152763239508,
+    "MBps_range": [
+     274.8990994604003,
+     290.4130337878929
+    ],
+    "rss_median_mib": 177.1328125,
+    "input_over_physical": 7.225468933293832,
+    "physical_bytes": 51184892,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "B": {
+    "MBps_median": 280.8854424803873,
+    "MBps_range": [
+     273.91504445336346,
+     298.3191505474526
+    ],
+    "rss_median_mib": 183.01953125,
+    "input_over_physical": 7.22546512186529,
+    "physical_bytes": 51184919,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "speedup": 0.9903748702152227,
+   "disjoint": false,
+   "last_raw": {
+    "A": {
+     "byte_for_byte": {
+      "elapsed_s": 0.099047764,
+      "files_checked": 3013,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 3013,
+     "group_bytes": 4194304,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.3444355418905616,
+      "input_over_physical": 7.22546512186529,
+      "physical_MiB": 48.81374263763428,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 287.0258994184977,
+      "commit_latency": {
+       "max_ms": 1288.5050430000001,
+       "mean_ms": 1288.5050430000001,
+       "n": 1,
+       "p50_ms": 1288.5050430000001,
+       "p95_ms": 1288.5050430000001,
+       "p99_ms": 1288.5050430000001
+      },
+      "elapsed_s": 1.288506883,
+      "peak_rss_kib": 184720
+     },
+     "input": "bench-data/swesmith_trajs",
+     "input_bytes": 369834847,
+     "random_object_read": {
+      "backend_read_bytes": 36753810,
+      "backend_read_ops": 2000,
+      "latency": {
+       "max_ms": 0.670344,
+       "mean_ms": 0.13240342649999962,
+       "n": 2000,
+       "p50_ms": 0.114254,
+       "p95_ms": 0.274555,
+       "p99_ms": 0.37919800000000004
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.14877884779857334,
+      "returned_bytes": 247036528
+     },
+     "reconstruct": {
+      "bytes": 369834847,
+      "runs": {
+       "cold_verify": {
+        "MBps": 3601.866005679076,
+        "elapsed_s": 0.10267868
+       },
+       "largest_object_stream": {
+        "MBps": 1218.4874887046933,
+        "bytes": 655344,
+        "elapsed_s": 0.000537834
+       },
+       "warm_noverify": {
+        "MBps": 6471.649461715541,
+        "elapsed_s": 0.057146922
+       },
+       "warm_verify": {
+        "MBps": 4763.215560466433,
+        "elapsed_s": 0.077643945
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 7.3116377153173655,
+      "dedup_ratio": 1.0007626185838303,
+      "logical_bytes_all_versions": 369834847,
+      "logical_bytes_latest": 369834847,
+      "manifest_bytes": 228,
+      "manifest_seq": 1,
+      "metadata_bytes": 641794,
+      "namespaces": 1,
+      "objects": 3013,
+      "per_namespace": {
+       "data": 369834847
+      },
+      "physical_bytes": 51184919,
+      "segment_bytes": 51184256,
+      "segments": 1,
+      "stored_frame_bytes": 50543125,
+      "total_ratio": 7.22546512186529,
+      "unique_chunk_bytes": 369553019,
+      "unique_chunks": 5638,
+      "versions": 3013
+     },
+     "verify": {
+      "MBps": 1635.894812189876,
+      "bytes": 369553019,
+      "chunks": 5638,
+      "elapsed_s": 0.225900701,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 9
+    },
+    "B": {
+     "byte_for_byte": {
+      "elapsed_s": 0.101367519,
+      "files_checked": 3013,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 1,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 3013,
+     "group_bytes": 4194304,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 0.3444355418905616,
+      "input_over_physical": 7.22547641499859,
+      "physical_MiB": 48.813666343688965,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 280.8854424803873,
+      "commit_latency": {
+       "max_ms": 1316.672853,
+       "mean_ms": 1316.672853,
+       "n": 1,
+       "p50_ms": 1316.672853,
+       "p95_ms": 1316.672853,
+       "p99_ms": 1316.672853
+      },
+      "elapsed_s": 1.3166750249999999,
+      "peak_rss_kib": 194144
+     },
+     "input": "bench-data/swesmith_trajs",
+     "input_bytes": 369834847,
+     "random_object_read": {
+      "backend_read_bytes": 36753810,
+      "backend_read_ops": 2000,
+      "latency": {
+       "max_ms": 0.48923900000000003,
+       "mean_ms": 0.14574940349999993,
+       "n": 2000,
+       "p50_ms": 0.129801,
+       "p95_ms": 0.296058,
+       "p99_ms": 0.406389
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.14877884779857334,
+      "returned_bytes": 247036528
+     },
+     "reconstruct": {
+      "bytes": 369834847,
+      "runs": {
+       "cold_verify": {
+        "MBps": 4317.2865410650775,
+        "elapsed_s": 0.085663725
+       },
+       "largest_object_stream": {
+        "MBps": 1345.661748852681,
+        "bytes": 655344,
+        "elapsed_s": 0.000487005
+       },
+       "warm_noverify": {
+        "MBps": 6264.3502351755615,
+        "elapsed_s": 0.059038022
+       },
+       "warm_verify": {
+        "MBps": 5100.289606543665,
+        "elapsed_s": 0.072512519
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 7.3116377153173655,
+      "dedup_ratio": 1.0007626185838303,
+      "logical_bytes_all_versions": 369834847,
+      "logical_bytes_latest": 369834847,
+      "manifest_bytes": 228,
+      "manifest_seq": 1,
+      "metadata_bytes": 641714,
+      "namespaces": 1,
+      "objects": 3013,
+      "per_namespace": {
+       "data": 369834847
+      },
+      "physical_bytes": 51184839,
+      "segment_bytes": 51184176,
+      "segments": 1,
+      "stored_frame_bytes": 50543125,
+      "total_ratio": 7.22547641499859,
+      "unique_chunk_bytes": 369553019,
+      "unique_chunks": 5638,
+      "versions": 3013
+     },
+     "verify": {
+      "MBps": 1544.6999276766157,
+      "bytes": 369553019,
+      "chunks": 5638,
+      "elapsed_s": 0.239237628,
+      "errors": 0
+     },
+     "versions_mode": false,
+     "window_bytes": 67108864,
+     "zstd_level": 9
+    }
+   },
+   "runs": {
+    "A": [
+     {
+      "MBps": 279.6582426424836,
+      "peak_rss_mib": 169.953125,
+      "wall_total_s": 2.3502990039996803,
+      "physical_bytes": 51184892,
+      "input_over_physical": 7.225468933293832,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 274.8990994604003,
+      "peak_rss_mib": 184.85546875,
+      "wall_total_s": 2.2256386830003976,
+      "physical_bytes": 51184828,
+      "input_over_physical": 7.225477967807179,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 290.4130337878929,
+      "peak_rss_mib": 177.1328125,
+      "wall_total_s": 2.1909770729998854,
+      "physical_bytes": 51184962,
+      "input_over_physical": 7.225459051820728,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 283.6152763239508,
+      "peak_rss_mib": 171.03515625,
+      "wall_total_s": 2.1963986850005313,
+      "physical_bytes": 51185150,
+      "input_over_physical": 7.225432513141018,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 287.0258994184977,
+      "peak_rss_mib": 180.390625,
+      "wall_total_s": 2.212120381999739,
+      "physical_bytes": 51184919,
+      "input_over_physical": 7.22546512186529,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ],
+    "B": [
+     {
+      "MBps": 273.91504445336346,
+      "peak_rss_mib": 183.01953125,
+      "wall_total_s": 2.253917261999959,
+      "physical_bytes": 51184919,
+      "input_over_physical": 7.22546512186529,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 298.3191505474526,
+      "peak_rss_mib": 173.8359375,
+      "wall_total_s": 2.147328772000037,
+      "physical_bytes": 51184836,
+      "input_over_physical": 7.225476838491775,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 289.68019417089687,
+      "peak_rss_mib": 191.12890625,
+      "wall_total_s": 2.227482020000025,
+      "physical_bytes": 51184888,
+      "input_over_physical": 7.225469497950255,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 275.4677306914416,
+      "peak_rss_mib": 179.25,
+      "wall_total_s": 2.291337667999869,
+      "physical_bytes": 51184913,
+      "input_over_physical": 7.225465968849063,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 280.8854424803873,
+      "peak_rss_mib": 189.59375,
+      "wall_total_s": 2.2681886580003265,
+      "physical_bytes": 51184839,
+      "input_over_physical": 7.22547641499859,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ]
+   }
+  },
+  "history_versions": {
+   "A": {
+    "MBps_median": 770.2932332774163,
+    "MBps_range": [
+     711.5817420136924,
+     816.630558499195
+    ],
+    "rss_median_mib": 73.48046875,
+    "input_over_physical": 141.19733320450132,
+    "physical_bytes": 14613344,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "B": {
+    "MBps_median": 795.08862475885,
+    "MBps_range": [
+     723.1173905183481,
+     809.7984335163522
+    ],
+    "rss_median_mib": 73.62109375,
+    "input_over_physical": 141.19723658237527,
+    "physical_bytes": 14613354,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "speedup": 1.0321895486163561,
+   "disjoint": false,
+   "last_raw": {
+    "A": {
+     "byte_for_byte": {
+      "elapsed_s": 2.319868342,
+      "files_checked": 33649,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 65,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 33649,
+     "group_bytes": 0,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 1.921658592298627,
+      "input_over_physical": 141.19728489342177,
+      "physical_MiB": 13.936375617980957,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 770.2932332774163,
+      "commit_latency": {
+       "max_ms": 68.53601300000001,
+       "mean_ms": 41.20986815384615,
+       "n": 65,
+       "p50_ms": 39.74648800000001,
+       "p95_ms": 50.548082,
+       "p99_ms": 67.27973
+      },
+      "elapsed_s": 2.678674968,
+      "peak_rss_kib": 76168
+     },
+     "input": "bench-data/history",
+     "input_bytes": 2063365202,
+     "random_object_read": {
+      "backend_read_bytes": 11002402,
+      "backend_read_ops": 2077,
+      "latency": {
+       "max_ms": 2.721232,
+       "mean_ms": 0.0522473485,
+       "n": 2000,
+       "p50_ms": 0.041188,
+       "p95_ms": 0.128505,
+       "p99_ms": 0.254443
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.2485112737711536,
+      "returned_bytes": 44273251
+     },
+     "reconstruct": {
+      "bytes": 76140544,
+      "runs": {
+       "cold_verify": {
+        "MBps": 1780.7001778138267,
+        "elapsed_s": 0.042758767
+       },
+       "largest_object_stream": {
+        "MBps": 1225.4741419503953,
+        "bytes": 22406992,
+        "elapsed_s": 0.018284345
+       },
+       "warm_noverify": {
+        "MBps": 4676.798552180636,
+        "elapsed_s": 0.016280484
+       },
+       "warm_verify": {
+        "MBps": 2491.504892889288,
+        "elapsed_s": 0.030560062
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 5.144057443792568,
+      "dedup_ratio": 1.04058110203694,
+      "logical_bytes_all_versions": 76140544,
+      "logical_bytes_latest": 34270630,
+      "manifest_bytes": 5184,
+      "manifest_seq": 65,
+      "metadata_bytes": 388940,
+      "namespaces": 1,
+      "objects": 643,
+      "per_namespace": {
+       "data": 34270630
+      },
+      "physical_bytes": 14613349,
+      "segment_bytes": 14607851,
+      "segments": 65,
+      "stored_frame_bytes": 14224409,
+      "total_ratio": 5.2103418593506525,
+      "unique_chunk_bytes": 73171177,
+      "unique_chunks": 2874,
+      "versions": 2521
+     },
+     "verify": {
+      "MBps": 3319.2739521433446,
+      "bytes": 73171177,
+      "chunks": 2874,
+      "elapsed_s": 0.022042937,
+      "errors": 0
+     },
+     "versions_mode": true,
+     "window_bytes": 67108864,
+     "zstd_level": 3
+    },
+    "B": {
+     "byte_for_byte": {
+      "elapsed_s": 2.506888878,
+      "files_checked": 33649,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 65,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 33649,
+     "group_bytes": 0,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 1.921658592298627,
+      "input_over_physical": 141.1974008400682,
+      "physical_MiB": 13.93636417388916,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 797.6731962146065,
+      "commit_latency": {
+       "max_ms": 68.72327,
+       "mean_ms": 39.795432092307685,
+       "n": 65,
+       "p50_ms": 39.092943999999996,
+       "p95_ms": 44.367312,
+       "p99_ms": 61.169123
+      },
+      "elapsed_s": 2.586730019,
+      "peak_rss_kib": 73788
+     },
+     "input": "bench-data/history",
+     "input_bytes": 2063365202,
+     "random_object_read": {
+      "backend_read_bytes": 11002402,
+      "backend_read_ops": 2077,
+      "latency": {
+       "max_ms": 4.005858,
+       "mean_ms": 0.055173006999999955,
+       "n": 2000,
+       "p50_ms": 0.040041,
+       "p95_ms": 0.13779,
+       "p99_ms": 0.255713
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.2485112737711536,
+      "returned_bytes": 44273251
+     },
+     "reconstruct": {
+      "bytes": 76140544,
+      "runs": {
+       "cold_verify": {
+        "MBps": 1975.8923137559634,
+        "elapsed_s": 0.038534764
+       },
+       "largest_object_stream": {
+        "MBps": 1367.7833941135543,
+        "bytes": 22406992,
+        "elapsed_s": 0.016381974
+       },
+       "warm_noverify": {
+        "MBps": 4851.471669462051,
+        "elapsed_s": 0.015694319
+       },
+       "warm_verify": {
+        "MBps": 2898.37955703073,
+        "elapsed_s": 0.026270039
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 5.144057443792568,
+      "dedup_ratio": 1.04058110203694,
+      "logical_bytes_all_versions": 76140544,
+      "logical_bytes_latest": 34270630,
+      "manifest_bytes": 5184,
+      "manifest_seq": 65,
+      "metadata_bytes": 388928,
+      "namespaces": 1,
+      "objects": 643,
+      "per_namespace": {
+       "data": 34270630
+      },
+      "physical_bytes": 14613337,
+      "segment_bytes": 14607839,
+      "segments": 65,
+      "stored_frame_bytes": 14224409,
+      "total_ratio": 5.210346137914975,
+      "unique_chunk_bytes": 73171177,
+      "unique_chunks": 2874,
+      "versions": 2521
+     },
+     "verify": {
+      "MBps": 3284.195535621593,
+      "bytes": 73171177,
+      "chunks": 2874,
+      "elapsed_s": 0.022278085,
+      "errors": 0
+     },
+     "versions_mode": true,
+     "window_bytes": 67108864,
+     "zstd_level": 3
+    }
+   },
+   "runs": {
+    "A": [
+     {
+      "MBps": 711.5817420136924,
+      "peak_rss_mib": 71.8671875,
+      "wall_total_s": 5.483385081999586,
+      "physical_bytes": 14613344,
+      "input_over_physical": 141.19733320450132,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 782.2300376587866,
+      "peak_rss_mib": 71.9296875,
+      "wall_total_s": 5.6623935339994205,
+      "physical_bytes": 14613332,
+      "input_over_physical": 141.19744915122712,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 816.630558499195,
+      "peak_rss_mib": 73.48046875,
+      "wall_total_s": 5.793632601999889,
+      "physical_bytes": 14613285,
+      "input_over_physical": 141.19790327773666,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 766.5744251381351,
+      "peak_rss_mib": 73.98046875,
+      "wall_total_s": 5.843027294999956,
+      "physical_bytes": 14613484,
+      "input_over_physical": 141.19598050677033,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 770.2932332774163,
+      "peak_rss_mib": 74.3828125,
+      "wall_total_s": 5.578254643999571,
+      "physical_bytes": 14613349,
+      "input_over_physical": 141.19728489342177,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ],
+    "B": [
+     {
+      "MBps": 723.1173905183481,
+      "peak_rss_mib": 73.62109375,
+      "wall_total_s": 6.185031389999494,
+      "physical_bytes": 14613354,
+      "input_over_physical": 141.19723658237527,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 747.4050081748412,
+      "peak_rss_mib": 74.1328125,
+      "wall_total_s": 5.852007463000518,
+      "physical_bytes": 14613409,
+      "input_over_physical": 141.1967051630458,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 809.7984335163522,
+      "peak_rss_mib": 72.6640625,
+      "wall_total_s": 5.696466950000286,
+      "physical_bytes": 14613369,
+      "input_over_physical": 141.19709164943416,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 795.08862475885,
+      "peak_rss_mib": 73.87890625,
+      "wall_total_s": 5.717391455999859,
+      "physical_bytes": 14613377,
+      "input_over_physical": 141.19701435198724,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 797.6731962146065,
+      "peak_rss_mib": 72.05859375,
+      "wall_total_s": 5.654980616999637,
+      "physical_bytes": 14613337,
+      "input_over_physical": 141.1974008400682,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ]
+   }
+  },
+  "history_g4m_l9": {
+   "A": {
+    "MBps_median": 748.3302764132875,
+    "MBps_range": [
+     739.9878044051275,
+     767.8799035345562
+    ],
+    "rss_median_mib": 79.88671875,
+    "input_over_physical": 166.52931858062394,
+    "physical_bytes": 12390402,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "B": {
+    "MBps_median": 727.8924314629618,
+    "MBps_range": [
+     716.0480031935239,
+     769.5176107664413
+    ],
+    "rss_median_mib": 81.30859375,
+    "input_over_physical": 166.53007123449174,
+    "physical_bytes": 12390346,
+    "verify_errors": 0,
+    "byte_mismatches": 0
+   },
+   "speedup": 0.9726887370529984,
+   "disjoint": false,
+   "last_raw": {
+    "A": {
+     "byte_for_byte": {
+      "elapsed_s": 2.80571735,
+      "files_checked": 33649,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 65,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 33649,
+     "group_bytes": 4194304,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 1.921658592298627,
+      "input_over_physical": 166.53098518047778,
+      "physical_MiB": 11.816289901733398,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 739.9878044051275,
+      "commit_latency": {
+       "max_ms": 139.868697,
+       "mean_ms": 42.8976809846154,
+       "n": 65,
+       "p50_ms": 41.193486,
+       "p95_ms": 48.586851,
+       "p99_ms": 61.542435
+      },
+      "elapsed_s": 2.7883773080000003,
+      "peak_rss_kib": 81980
+     },
+     "input": "bench-data/history",
+     "input_bytes": 2063365202,
+     "random_object_read": {
+      "backend_read_bytes": 30528802,
+      "backend_read_ops": 2077,
+      "latency": {
+       "max_ms": 2.683037,
+       "mean_ms": 0.06583420599999999,
+       "n": 2000,
+       "p50_ms": 0.04872,
+       "p95_ms": 0.18398899999999999,
+       "p99_ms": 0.329301
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.6895541057059488,
+      "returned_bytes": 44273251
+     },
+     "reconstruct": {
+      "bytes": 76140544,
+      "runs": {
+       "cold_verify": {
+        "MBps": 1834.776010246141,
+        "elapsed_s": 0.04149855
+       },
+       "largest_object_stream": {
+        "MBps": 1362.1195553192044,
+        "bytes": 22406992,
+        "elapsed_s": 0.016450092
+       },
+       "warm_noverify": {
+        "MBps": 2721.9022264243267,
+        "elapsed_s": 0.027973284
+       },
+       "warm_verify": {
+        "MBps": 2383.799496281155,
+        "elapsed_s": 0.031940834
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 6.096959426833372,
+      "dedup_ratio": 1.04058110203694,
+      "logical_bytes_all_versions": 76140544,
+      "logical_bytes_latest": 34270630,
+      "manifest_bytes": 5180,
+      "manifest_seq": 65,
+      "metadata_bytes": 389021,
+      "namespaces": 1,
+      "objects": 643,
+      "per_namespace": {
+       "data": 34270630
+      },
+      "physical_bytes": 12390278,
+      "segment_bytes": 12384663,
+      "segments": 65,
+      "stored_frame_bytes": 12001257,
+      "total_ratio": 6.145184474472647,
+      "unique_chunk_bytes": 73171177,
+      "unique_chunks": 2874,
+      "versions": 2521
+     },
+     "verify": {
+      "MBps": 3762.161826708163,
+      "bytes": 73171177,
+      "chunks": 2874,
+      "elapsed_s": 0.019448158,
+      "errors": 0
+     },
+     "versions_mode": true,
+     "window_bytes": 67108864,
+     "zstd_level": 9
+    },
+    "B": {
+     "byte_for_byte": {
+      "elapsed_s": 2.504559591,
+      "files_checked": 33649,
+      "mismatches": 0
+     },
+     "chunk_avg": 65536,
+     "commits": 65,
+     "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "kernel": "6.18.44-fc-v1523",
+      "mem": "MemTotal:       16473332 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 4,
+      "zstd_lib": "1.6.0"
+     },
+     "experiment": "ingest",
+     "files": 33649,
+     "group_bytes": 4194304,
+     "hypothesis_2GiB_to_120MiB": {
+      "input_GiB": 1.921658592298627,
+      "input_over_physical": 166.52942610218852,
+      "physical_MiB": 11.816400527954102,
+      "required_ratio": 17.066666666666666
+     },
+     "ingest": {
+      "MBps": 717.6432981552132,
+      "commit_latency": {
+       "max_ms": 159.728671,
+       "mean_ms": 44.23338709230769,
+       "n": 65,
+       "p50_ms": 41.134047,
+       "p95_ms": 54.424101,
+       "p99_ms": 63.46181200000001
+      },
+      "elapsed_s": 2.875196086,
+      "peak_rss_kib": 83260
+     },
+     "input": "bench-data/history",
+     "input_bytes": 2063365202,
+     "random_object_read": {
+      "backend_read_bytes": 30528802,
+      "backend_read_ops": 2077,
+      "latency": {
+       "max_ms": 2.728168,
+       "mean_ms": 0.06929697149999992,
+       "n": 2000,
+       "p50_ms": 0.052467,
+       "p95_ms": 0.209284,
+       "p99_ms": 0.30362500000000003
+      },
+      "n": 2000,
+      "read_amplification_compressed": 0.6895541057059488,
+      "returned_bytes": 44273251
+     },
+     "reconstruct": {
+      "bytes": 76140544,
+      "runs": {
+       "cold_verify": {
+        "MBps": 1535.0225987823533,
+        "elapsed_s": 0.04960223
+       },
+       "largest_object_stream": {
+        "MBps": 1285.7054656416365,
+        "bytes": 22406992,
+        "elapsed_s": 0.01742778
+       },
+       "warm_noverify": {
+        "MBps": 2726.0130821915354,
+        "elapsed_s": 0.0279311
+       },
+       "warm_verify": {
+        "MBps": 2242.0528128934016,
+        "elapsed_s": 0.033960192
+       }
+      }
+     },
+     "serial": false,
+     "stats": {
+      "compression_ratio": 6.096959426833372,
+      "dedup_ratio": 1.04058110203694,
+      "logical_bytes_all_versions": 76140544,
+      "logical_bytes_latest": 34270630,
+      "manifest_bytes": 5180,
+      "manifest_seq": 65,
+      "metadata_bytes": 389137,
+      "namespaces": 1,
+      "objects": 643,
+      "per_namespace": {
+       "data": 34270630
+      },
+      "physical_bytes": 12390394,
+      "segment_bytes": 12384779,
+      "segments": 65,
+      "stored_frame_bytes": 12001257,
+      "total_ratio": 6.1451269426944775,
+      "unique_chunk_bytes": 73171177,
+      "unique_chunks": 2874,
+      "versions": 2521
+     },
+     "verify": {
+      "MBps": 3813.11249772465,
+      "bytes": 73171177,
+      "chunks": 2874,
+      "elapsed_s": 0.019187805,
+      "errors": 0
+     },
+     "versions_mode": true,
+     "window_bytes": 67108864,
+     "zstd_level": 9
+    }
+   },
+   "runs": {
+    "A": [
+     {
+      "MBps": 767.8799035345562,
+      "peak_rss_mib": 82.71875,
+      "wall_total_s": 5.011646449000182,
+      "physical_bytes": 12390402,
+      "input_over_physical": 166.52931858062394,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 751.4065689463363,
+      "peak_rss_mib": 77.625,
+      "wall_total_s": 6.097940945999653,
+      "physical_bytes": 12390331,
+      "input_over_physical": 166.5302728393616,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 748.3302764132875,
+      "peak_rss_mib": 78.40234375,
+      "wall_total_s": 5.139054478999242,
+      "physical_bytes": 12390378,
+      "input_over_physical": 166.52964114573422,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 745.811458141582,
+      "peak_rss_mib": 79.88671875,
+      "wall_total_s": 5.222365677999733,
+      "physical_bytes": 12390294,
+      "input_over_physical": 166.53077013346092,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 739.9878044051275,
+      "peak_rss_mib": 80.05859375,
+      "wall_total_s": 6.207406010000341,
+      "physical_bytes": 12390278,
+      "input_over_physical": 166.53098518047778,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ],
+    "B": [
+     {
+      "MBps": 753.194444446878,
+      "peak_rss_mib": 79.078125,
+      "wall_total_s": 5.010349051000048,
+      "physical_bytes": 12390346,
+      "input_over_physical": 166.53007123449174,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 727.8924314629618,
+      "peak_rss_mib": 83.24609375,
+      "wall_total_s": 5.97437343799993,
+      "physical_bytes": 12390340,
+      "input_over_physical": 166.53015187638113,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 716.0480031935239,
+      "peak_rss_mib": 84.02734375,
+      "wall_total_s": 5.960465862000092,
+      "physical_bytes": 12390390,
+      "input_over_physical": 166.52947986302289,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 769.5176107664413,
+      "peak_rss_mib": 78.875,
+      "wall_total_s": 5.747816920000332,
+      "physical_bytes": 12390290,
+      "input_over_physical": 166.53082389516308,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     },
+     {
+      "MBps": 717.6432981552132,
+      "peak_rss_mib": 81.30859375,
+      "wall_total_s": 6.043651963000229,
+      "physical_bytes": 12390394,
+      "input_over_physical": 166.52942610218852,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+     }
+    ]
+   }
+  }
+ }
+}
