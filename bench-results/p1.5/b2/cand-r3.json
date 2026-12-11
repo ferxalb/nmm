@@ -1,0 +1,323 @@
+{
+ "bin": "/home/user/stores/nmm-cand4",
+ "bin_sha256": "2343276e94569d8aad7bb3c5e6a1d8f370b28b5877014529ffe9fe872fe69661",
+ "store": "/home/user/stores/scale-cand",
+ "cache_ns": 2,
+ "cache_bytes": 0,
+ "pattern": "roundrobin",
+ "clients": 1,
+ "namespaces": [
+  "source",
+  "trajs",
+  "swesmith",
+  "trajs_extra",
+  "nebius5_11",
+  "swesmith1_7",
+  "swezero",
+  "swezero4_9"
+ ],
+ "queries": 1200,
+ "duration_s": 0,
+ "hits_sha256": "e1503f9f7f5ccc2e5fd6dff82dcdce29f0d0b2c235dddc9f65f490c5a9717f46",
+ "churn": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 6.345994474162732,
+   "p50_ms": 5.588836000242736,
+   "p95_ms": 11.506621999615163,
+   "p99_ms": 17.58209400031774,
+   "max_ms": 24.548871000661165
+  },
+  "status": {
+   "200": 1200
+  },
+  "vm_hwm_kib": 223020,
+  "rss_samples": [
+   {
+    "t": 0.03,
+    "q": 6,
+    "rss_kib": 189632
+   },
+   {
+    "t": 0.67,
+    "q": 106,
+    "rss_kib": 209840
+   },
+   {
+    "t": 1.3,
+    "q": 204,
+    "rss_kib": 207456
+   },
+   {
+    "t": 1.97,
+    "q": 303,
+    "rss_kib": 200964
+   },
+   {
+    "t": 2.59,
+    "q": 404,
+    "rss_kib": 210524
+   },
+   {
+    "t": 3.21,
+    "q": 501,
+    "rss_kib": 201664
+   },
+   {
+    "t": 3.83,
+    "q": 605,
+    "rss_kib": 196632
+   },
+   {
+    "t": 4.41,
+    "q": 702,
+    "rss_kib": 201536
+   },
+   {
+    "t": 5.03,
+    "q": 805,
+    "rss_kib": 196376
+   },
+   {
+    "t": 5.66,
+    "q": 901,
+    "rss_kib": 203052
+   },
+   {
+    "t": 6.35,
+    "q": 1005,
+    "rss_kib": 205156
+   },
+   {
+    "t": 7.06,
+    "q": 1104,
+    "rss_kib": 210960
+   },
+   {
+    "t": 7.72,
+    "q": 1200,
+    "rss_kib": 215028
+   },
+   {
+    "t": 7.73,
+    "q": 1200,
+    "rss_kib": 215028
+   }
+  ],
+  "budget_samples": [
+   {
+    "t": 0.03,
+    "q": 6,
+    "used": 198705304,
+    "limit": 1073741824,
+    "peak": 198705304,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 0.67,
+    "q": 106,
+    "used": 50781704,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 40386604,
+    "heap": 225896,
+    "mapped": 39636420
+   },
+   {
+    "t": 1.3,
+    "q": 204,
+    "used": 118276616,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 43129744,
+    "heap": 186200,
+    "mapped": 42419256
+   },
+   {
+    "t": 1.97,
+    "q": 303,
+    "used": 208103264,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   },
+   {
+    "t": 2.59,
+    "q": 404,
+    "used": 118276616,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 43129744,
+    "heap": 186200,
+    "mapped": 42419256
+   },
+   {
+    "t": 3.21,
+    "q": 501,
+    "used": 142234560,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 3.83,
+    "q": 605,
+    "used": 174944092,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 4.41,
+    "q": 702,
+    "used": 198705304,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 5.03,
+    "q": 805,
+    "used": 174774388,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 5.66,
+    "q": 901,
+    "used": 142234560,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 6.35,
+    "q": 1005,
+    "used": 108230900,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 7.06,
+    "q": 1104,
+    "used": 160353896,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   },
+   {
+    "t": 7.72,
+    "q": 1200,
+    "used": 141390072,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   },
+   {
+    "t": 7.73,
+    "q": 1200,
+    "used": 141390072,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   }
+  ],
+  "budget_over_limit_samples": 0,
+  "final_cache_stats": {
+   "admission_wait_ms_total": 0.0,
+   "admission_waits": 0,
+   "cache_budget": {
+    "charges": 2,
+    "granted": 1200,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "used": 141390072
+   },
+   "cached_charge_bytes": 141390072,
+   "checkpoint_opens": 1200,
+   "evictions": 1198,
+   "hits": 0,
+   "max_open": 2,
+   "misses": 1200,
+   "open_ms_max": 7.126,
+   "open_ms_total": 3430.293,
+   "open_partitions": 2,
+   "opens": 1200,
+   "overflow_discards": 0,
+   "read_only": false,
+   "rejected_checkpoints": 0,
+   "rejected_opens": 0,
+   "replayed_log_bytes": 0,
+   "revived": 0,
+   "side_heap_bytes": 402016,
+   "side_mapped_bytes": 140463768,
+   "writer_budget": {
+    "charges": 0,
+    "granted": 0,
+    "limit": 536870912,
+    "peak": 0,
+    "rejected": 0,
+    "used": 0
+   }
+  },
+  "cgroup": null,
+  "wall_s": 7.75,
+  "lat_series": null
+ },
+ "reference_cache64": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 1.9887390408166539,
+   "p50_ms": 1.3516059998437413,
+   "p95_ms": 5.254378999779874,
+   "p99_ms": 10.671228999854065,
+   "max_ms": 22.94568699926458
+  },
+  "vm_hwm_kib": 978976,
+  "status": {
+   "200": 1200
+  },
+  "cgroup": null
+ },
+ "differing_hit_lists": 0,
+ "rejected_in_churn": 0
+}
