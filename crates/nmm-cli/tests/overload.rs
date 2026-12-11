@@ -4,7 +4,10 @@
 //!   loop ended on the first `accept()` error, for example `EMFILE` when a connection flood
 //!   exhausts the process's descriptors. `nmm serve`'s intake thread then saw the error and
 //!   stopped too, so the server shut down for good. It fails on the Phase 1.4 baseline
-//!   (`e8eeafa`).
+//!   (`e8eeafa`). It also covers the second way the accept thread died under the same flood:
+//!   when `accept()` took the last free descriptor, splitting the socket (`try_clone`) failed
+//!   with `EMFILE` and an `unwrap` panicked the thread. The process stayed up but accepted
+//!   nothing more. That fails on `e7cc51a` (patch 2 only).
 //! - The other tests check the Phase 1.5 limits: a connection cap answered with 503 and
 //!   `Retry-After`, and an idle timeout that frees the slots of silent connections.
 use std::io::{Read, Write};
@@ -71,26 +74,34 @@ fn get(port: u16, path: &str, limit: Duration) -> Option<String> {
 
 #[test]
 fn descriptor_exhaustion_does_not_stop_the_server() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut srv, port) = start(&d.path().join("s"), &[], Some(64));
-    // Hold far more connections than the server has descriptors for.
-    let mut held = Vec::new();
-    for _ in 0..120 {
-        if let Ok(c) = TcpStream::connect(("127.0.0.1", port)) {
-            held.push(c);
+    // Each connection costs two descriptors (its read and write halves), so whether accept()
+    // can take the last free descriptor, leaving none for the split, depends on the parity of
+    // the limit. Run both parities.
+    for nofile in [63, 64] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut srv, port) = start(&d.path().join("s"), &["--maintenance-secs", "0"], Some(nofile));
+        for round in 0..2 {
+            // Hold far more connections than the server has descriptors for.
+            let mut held = Vec::new();
+            for _ in 0..120 {
+                if let Ok(c) = TcpStream::connect(("127.0.0.1", port)) {
+                    held.push(c);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+            std::thread::sleep(Duration::from_millis(300));
+            let what = format!("descriptor exhaustion (limit {nofile}, round {round})");
+            assert!(srv.0.try_wait().unwrap().is_none(), "server process exited after {what}");
+            let t0 = Instant::now();
+            loop {
+                if get(port, "/healthz", Duration::from_secs(2)).is_some_and(|r| r.starts_with("HTTP/1.1 200")) {
+                    break;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(10), "server stopped serving after {what}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
-    }
-    std::thread::sleep(Duration::from_millis(500));
-    drop(held);
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(srv.0.try_wait().unwrap().is_none(), "server process exited after descriptor exhaustion");
-    let t0 = Instant::now();
-    loop {
-        if get(port, "/healthz", Duration::from_secs(2)).is_some_and(|r| r.starts_with("HTTP/1.1 200")) {
-            break;
-        }
-        assert!(t0.elapsed() < Duration::from_secs(10), "server stopped serving after descriptor exhaustion");
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -191,7 +202,10 @@ fn writes_beyond_the_storage_budget_get_507_and_reads_keep_working() {
 fn maintenance_bounds_manifests_and_segments_without_losing_writes() {
     let d = tempfile::tempdir().unwrap();
     let store = d.path().join("s");
-    let (_srv, port) = start(&store, &["--maintenance-secs", "1", "--keep-manifests", "4", "--checkpoint-every", "50"], None);
+    // GC keeps every compaction predecessor for the grace period (readers that loaded it may still
+    // be reading its segments), so a short grace lets the test see the steady state. The server
+    // shortens the writer lease to a third of it, which keeps a short grace safe.
+    let (_srv, port) = start(&store, &["--maintenance-secs", "1", "--keep-manifests", "4", "--checkpoint-every", "50", "--gc-grace-secs", "3"], None);
     let n = 300;
     for i in 0..n {
         let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), format!("value-{i}").as_bytes()).unwrap();
@@ -215,4 +229,55 @@ fn maintenance_bounds_manifests_and_segments_without_losing_writes() {
         assert!(g.starts_with("HTTP/1.1 200") && g.ends_with(&format!("value-{i}")), "k{i}: {g}");
     }
     assert_eq!(std::fs::read_dir(store.join("manifest")).unwrap().count() as u64, metric(port, "nmm_store_manifests"));
+}
+
+#[test]
+fn commit_count_merges_bound_live_segments_between_timed_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("s");
+    // No timed run happens during the test: only the commit-count trigger can merge.
+    let (_srv, port) = start(&store, &["--maintenance-secs", "3600", "--merge-every-commits", "16"], None);
+    let n = 400;
+    let mut max_segs = 0;
+    for i in 0..n {
+        let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), format!("value-{i}").as_bytes()).unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        if i % 50 == 49 {
+            max_segs = max_segs.max(live_segments(&store));
+        }
+    }
+    assert!(metric(port, "nmm_merge_total") >= 1);
+    assert_eq!(metric(port, "nmm_maintenance_runs_total"), 0);
+    assert_eq!(metric(port, "nmm_maintenance_errors_total"), 0);
+    // Without merging the newest manifest would list one segment per commit (400).
+    assert!(max_segs <= 64, "live segments reached {max_segs}");
+    for i in 0..n {
+        let g = request(port, "GET", &format!("/v1/objects/ns/k{i}"), b"").unwrap();
+        assert!(g.starts_with("HTTP/1.1 200") && g.ends_with(&format!("value-{i}")), "k{i}: {g}");
+    }
+}
+
+#[test]
+fn a_grace_period_too_short_for_any_lease_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("s");
+    let bin = env!("CARGO_BIN_EXE_nmm");
+    assert!(Command::new(bin).args(["init", "--store"]).arg(&store).stdout(Stdio::null()).status().unwrap().success());
+    let out = Command::new(bin)
+        .args(["serve", "--store"])
+        .arg(&store)
+        .args(["--listen", &format!("127.0.0.1:{}", free_port()), "--gc-grace-secs", "1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--gc-grace-secs"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Segments listed by the newest manifest (its file name sorts last).
+fn live_segments(store: &std::path::Path) -> usize {
+    let mut names: Vec<_> = std::fs::read_dir(store.join("manifest")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    let text = std::fs::read_to_string(store.join("manifest").join(names.last().unwrap())).unwrap();
+    let v: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    v["segments"].as_array().unwrap().len()
 }

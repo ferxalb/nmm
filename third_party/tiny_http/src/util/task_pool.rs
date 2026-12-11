@@ -58,7 +58,7 @@ impl TaskPool {
         };
 
         for _ in 0..MIN_THREADS {
-            pool.add_thread(None)
+            pool.add_thread(None);
         }
 
         pool
@@ -82,10 +82,13 @@ impl TaskPool {
         }
     }
 
+    // NMM patch 3 (Phase 1.5, R-11): `thread::spawn` panics when the OS refuses a thread, which
+    // ended the accept thread (the caller). Use the fallible builder: a refused thread drops its
+    // initial task (closing that connection) and the pool carries on with the threads it has.
     fn add_thread(&self, initial_fn: Option<Box<dyn FnMut() + Send>>) {
         let sharing = self.sharing.clone();
 
-        thread::spawn(move || {
+        let spawned = thread::Builder::new().spawn(move || {
             let sharing = sharing;
             let _active_guard = Registration::new(&sharing.active_tasks);
 
@@ -129,6 +132,9 @@ impl TaskPool {
                 task();
             }
         });
+        if let Err(e) = spawned {
+            log::error!("could not start a connection thread: {}", e);
+        }
     }
 }
 

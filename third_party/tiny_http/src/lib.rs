@@ -421,7 +421,7 @@ impl Server {
                             continue;
                         }
                         let active = ActiveConn::new(conns.clone());
-                        let (read_closable, write_closable) = match ssl {
+                        let pair = match ssl {
                             None => RefinedTcpStream::new(sock),
                             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
                             Some(ref ssl) => {
@@ -437,8 +437,14 @@ impl Server {
                             #[cfg(not(any(feature = "ssl-openssl", feature = "ssl-rustls")))]
                             Some(ref _ssl) => unreachable!(),
                         };
-
-                        Ok((ClientConnection::new(write_closable, read_closable), active))
+                        // NMM patch 3: splitting the socket needs a second descriptor; on
+                        // failure (EMFILE) the socket is dropped and treated as an accept error.
+                        match pair {
+                            Ok((read_closable, write_closable)) => {
+                                Ok((ClientConnection::new(write_closable, read_closable), active))
+                            }
+                            Err(e) => Err(e),
+                        }
                     }
                     Err(e) => Err(e),
                 };

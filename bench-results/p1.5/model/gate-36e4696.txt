@@ -1,0 +1,29 @@
+# 10,000-seed storage model gate on 36e4696 (binary sha256 f5c7f94049f49decd9ce8f69cdc4e4a5b84610a8324aa854725c8f0050ea1b24), 4 shards x 2,500
+## shard 0
+running 1 test
+test random_operation_sequences_match_reference_model has been running for over 60 seconds
+model: seeds 0..2500: 2934 published merges removed 10191 segments
+test random_operation_sequences_match_reference_model ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 935.87s
+EXIT 0
+## shard 1
+running 1 test
+test random_operation_sequences_match_reference_model has been running for over 60 seconds
+model: seeds 2500..5000: 2894 published merges removed 10140 segments
+test random_operation_sequences_match_reference_model ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 916.35s
+EXIT 0
+## shard 2
+running 1 test
+test random_operation_sequences_match_reference_model has been running for over 60 seconds
+model: seeds 5000..7500: 2839 published merges removed 9795 segments
+test random_operation_sequences_match_reference_model ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 921.72s
+EXIT 0
+## shard 3
+running 1 test
+test random_operation_sequences_match_reference_model has been running for over 60 seconds
+model: seeds 7500..10000: 2838 published merges removed 9867 segments
+test random_operation_sequences_match_reference_model ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 921.96s
+EXIT 0

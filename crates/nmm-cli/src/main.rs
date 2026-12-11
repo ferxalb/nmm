@@ -220,6 +220,9 @@ enum Cmd {
         /// Write a catalog checkpoint once the newest is this many commits behind (0 = never).
         #[arg(long, default_value_t = 256)]
         checkpoint_every: u64,
+        /// Also merge small segments on the writer thread after this many commits (0 = only in timed runs).
+        #[arg(long, default_value_t = 32)]
+        merge_every_commits: u64,
         /// Refuse writes with 507 while the store's filesystem has less free space than this.
         #[arg(long, default_value_t = 256 << 20)]
         min_free_bytes: u64,
@@ -608,7 +611,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Serve {
             listen, threads, max_body, queue_depth, deadline_ms, max_connections, io_timeout_ms, write_timeout_ms, maintenance_secs,
-            merge_max_input_bytes, gc_grace_secs, keep_manifests, gc_max_deletes, checkpoint_every, min_free_bytes, max_store_bytes,
+            merge_max_input_bytes, gc_grace_secs, keep_manifests, gc_max_deletes, checkpoint_every, merge_every_commits, min_free_bytes, max_store_bytes,
         } => {
             use std::time::Duration;
             let limits = serve::Limits {
@@ -623,6 +626,7 @@ fn run(cli: Cli) -> Result<()> {
                 merge: nmm_core::MergeOptions { max_input_bytes: merge_max_input_bytes, ..Default::default() },
                 gc: nmm_core::GcOptions { grace: Duration::from_secs(gc_grace_secs), keep_manifests, keep_checkpoints: 2, dry_run: false, max_deletes: gc_max_deletes },
                 checkpoint_every,
+                merge_every_commits,
                 min_free_bytes,
                 max_store_bytes,
             };

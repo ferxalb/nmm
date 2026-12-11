@@ -28,7 +28,9 @@
 //!   than `min_free_bytes` free (plus the batch) or the store would exceed `max_store_bytes`.
 //! - Maintenance (Phase 1.5, R-9): every `interval`, the writer thread reconciles and merges
 //!   adjacent small segments (bounded work per run), then a maintenance thread writes a catalog
-//!   checkpoint when due, runs bounded GC and measures the store footprint.
+//!   checkpoint when due, runs bounded GC and measures the store footprint. The writer thread
+//!   also merges after every `merge_every_commits` commits, so the live segment count (and with
+//!   it the size of every manifest) stays bounded however fast commits arrive.
 
 use crate::anyhow_lite::{msg, Result};
 use nmm_core::store::{Selector, Store};
@@ -129,6 +131,8 @@ pub struct Maintenance {
     pub gc: GcOptions,
     /// Write a catalog checkpoint once the newest is this many manifests behind (0 = never).
     pub checkpoint_every: u64,
+    /// Also merge on the writer thread after this many commits (0 = only in timed runs).
+    pub merge_every_commits: u64,
     pub min_free_bytes: u64,
     pub max_store_bytes: u64,
 }
@@ -284,9 +288,40 @@ fn bind_nodelay(listen: &str, conn: tiny_http::ConnLimits) -> Result<Server> {
     Server::from_listener_with_limits(l, None, conn).map_err(|e| msg(format!("bind {listen}: {e}")))
 }
 
-fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, m: Arc<AtomicU64>, commit_us: Arc<AtomicU64>, budget: Arc<Budget>, rejected_storage: Arc<AtomicU64>, merge: MergeOptions) {
+struct WriterCtx {
+    commits: Arc<AtomicU64>,
+    commit_us: Arc<AtomicU64>,
+    budget: Arc<Budget>,
+    rejected_storage: Arc<AtomicU64>,
+    merge: MergeOptions,
+    /// Merge after this many commits (0 = only in timed maintenance runs).
+    merge_every: u64,
+    mm: Arc<MaintMetrics>,
+}
+
+/// Reconcile, then merge (bounded by `merge.max_input_bytes`) if there is room for the output.
+fn reconcile_and_merge(store: &Store, w: &WriterCtx) -> nmm_core::Result<nmm_core::MergeReport> {
+    store.reconcile()?;
+    // Merging needs room for its output before the inputs can be reclaimed.
+    let need = w.merge.max_input_bytes;
+    if let Some(f) = free_bytes(&w.budget.dir).filter(|&f| f < need) {
+        return Err(nmm_core::Error::Limit(format!("merge skipped: {f} bytes free, up to {need} needed")));
+    }
+    let r = store.merge_segments(&w.merge)?;
+    if r.groups > 0 {
+        let mm = &w.mm;
+        mm.merges.fetch_add(r.groups as u64, Ordering::Relaxed);
+        mm.merged_segments.fetch_add((r.segments_before - r.segments_after) as u64, Ordering::Relaxed);
+        mm.merge_in_bytes.fetch_add(r.input_bytes, Ordering::Relaxed);
+        mm.merge_out_bytes.fetch_add(r.output_bytes, Ordering::Relaxed);
+    }
+    Ok(r)
+}
+
+fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
     // Blocks for the first job, then drains whatever else is queued: group commit. Maintenance
     // jobs run after the batch, on this thread, so that no other thread changes store state.
+    let mut since_merge = 0u64;
     while let Ok(first) = rx.recv() {
         let mut batch = Vec::new();
         let mut maint = Vec::new();
@@ -301,19 +336,22 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, m: Arc<AtomicU64>, commit_u
             }
         }
         if !batch.is_empty() {
-            commit_batch(&store, batch, &m, &commit_us, &budget, &rejected_storage);
+            commit_batch(&store, batch, &w.commits, &w.commit_us, &w.budget, &w.rejected_storage);
+            since_merge += 1;
+        }
+        // Phase 1.5 (R-9): merge by commit count as well as by time. Each commit adds at least
+        // one segment, and a manifest lists every live segment, so between timed runs a fast
+        // writer would otherwise grow every manifest it writes.
+        if w.merge_every > 0 && since_merge >= w.merge_every {
+            since_merge = 0;
+            if let Err(e) = reconcile_and_merge(&store, &w) {
+                w.mm.errors.fetch_add(1, Ordering::Relaxed);
+                eprintln!("nmm: merge after commits: {e}");
+            }
         }
         for t in maint {
-            let r = (|| -> nmm_core::Result<nmm_core::MergeReport> {
-                store.reconcile()?;
-                // Merging needs room for its output before the inputs can be reclaimed.
-                let need = merge.max_input_bytes;
-                if let Some(f) = free_bytes(&budget.dir).filter(|&f| f < need) {
-                    return Err(nmm_core::Error::Limit(format!("merge skipped: {f} bytes free, up to {need} needed")));
-                }
-                store.merge_segments(&merge)
-            })();
-            let _ = t.send(r.map_err(|e| e.to_string()));
+            since_merge = 0;
+            let _ = t.send(reconcile_and_merge(&store, &w).map_err(|e| e.to_string()));
         }
     }
 }
@@ -578,14 +616,7 @@ fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::re
     let (tx, rx) = mpsc::channel();
     if ctx.writes.send(Job::Maintain(tx)).is_ok() {
         match rx.recv() {
-            Ok(Ok(r)) => {
-                if r.groups > 0 {
-                    mm.merges.fetch_add(r.groups as u64, Ordering::Relaxed);
-                    mm.merged_segments.fetch_add((r.segments_before - r.segments_after) as u64, Ordering::Relaxed);
-                    mm.merge_in_bytes.fetch_add(r.input_bytes, Ordering::Relaxed);
-                    mm.merge_out_bytes.fetch_add(r.output_bytes, Ordering::Relaxed);
-                }
-            }
+            Ok(Ok(_)) => {}
             Ok(Err(e)) => errs.push(e),
             Err(_) => errs.push("writer unavailable".into()),
         }
@@ -638,7 +669,21 @@ fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::re
 }
 
 pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits, maint: Maintenance) -> Result<()> {
-    let store = Arc::new(Store::open_local_writer(store_dir)?);
+    let mut store = Store::open_local_writer(store_dir)?;
+    // GC deletes unreferenced segments older than the grace period, and only the writer lease
+    // (a transaction refuses to publish once its first upload is older than the lease) keeps that
+    // from deleting the uploads of a transaction still in flight. So the lease must stay well
+    // below the grace period; a shorter grace shortens the lease rather than weakening GC.
+    let grace = maint.gc.grace;
+    if !maint.interval.is_zero() {
+        if grace < Duration::from_secs(3) {
+            return Err(msg("--gc-grace-secs must be at least 3 (it must exceed the writer lease)".into()));
+        }
+        if grace < nmm_core::store::DEFAULT_LEASE * 3 {
+            store.set_writer_lease(grace / 3);
+        }
+    }
+    let store = Arc::new(store);
     let index = Arc::new(Index::open_or_create(&crate::index_dir(store_dir))?);
     check_nofile(limits.max_connections);
     let server = Arc::new(bind_nodelay(listen, tiny_http::ConnLimits { max_connections: limits.max_connections, io_timeout: limits.io_timeout })?);
@@ -653,12 +698,22 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
         est_total: AtomicU64::new(store.footprint().map(|f| f.total_bytes).unwrap_or(0)),
     });
     let rejected_storage = Arc::new(AtomicU64::new(0));
+    let mm = Arc::new(MaintMetrics::default());
     let (wtx, wrx) = mpsc::channel::<Job>();
     let commits = Arc::new(AtomicU64::new(0));
     let commit_us = Arc::new(AtomicU64::new(0));
     let writer = {
-        let (s, c, cu, b, rs, mo) = (store.clone(), commits.clone(), commit_us.clone(), budget.clone(), rejected_storage.clone(), maint.merge.clone());
-        std::thread::Builder::new().name("nmm-writer".into()).spawn(move || writer_loop(s, wrx, c, cu, b, rs, mo))?
+        let w = WriterCtx {
+            commits: commits.clone(),
+            commit_us: commit_us.clone(),
+            budget: budget.clone(),
+            rejected_storage: rejected_storage.clone(),
+            merge: maint.merge.clone(),
+            merge_every: if maint.interval.is_zero() { 0 } else { maint.merge_every_commits },
+            mm: mm.clone(),
+        };
+        let s = store.clone();
+        std::thread::Builder::new().name("nmm-writer".into()).spawn(move || writer_loop(s, wrx, w))?
     };
     let ctx = Arc::new(Ctx {
         commits: commits.clone(),
@@ -667,7 +722,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
         index: index.clone(),
         writes: wtx,
         m: Metrics::default(),
-        mm: Arc::new(MaintMetrics::default()),
+        mm,
         budget,
         rejected_storage,
         server: server.clone(),

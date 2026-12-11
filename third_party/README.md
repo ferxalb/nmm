@@ -7,7 +7,7 @@ Source: crates.io `tiny_http` 0.12.0 (checksum
 Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). Its benches, examples and tests were not copied.
 It is wired in through `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-NMM changes are marked `NMM patch` in the source. There are two.
+NMM changes are marked `NMM patch` in the source. There are three.
 
 **1. Phase 1.4: `src/util/task_pool.rs`, `TaskPool::spawn`.**
 The pool runs each accepted connection as one long-lived task. Upstream queues a new task
@@ -42,5 +42,26 @@ connection closed: up to 30 s in the Phase 1.4 open-loop runs, and 4 of 8 burst 
   shed. `Server::num_connections()` (upstream `unimplemented!()`) returns the active count.
 - `from_listener` keeps upstream behaviour apart from the accept-error fix.
 
-Remove this copy when an upstream release has both fixes. Check with
+**3. Phase 1.5 (R-11): `src/util/refined_tcp_stream.rs`, `src/util/task_pool.rs`, `src/lib.rs`.**
+
+Two more panics in the accept thread, which also left the process running but accepting nothing.
+
+- *Socket split.* `RefinedTcpStream::new` split each accepted socket into read and write halves
+  with `try_clone().unwrap()` (through `impl Clone for Stream`). A clone needs a second descriptor,
+  so when `accept()` took the last free one the clone failed with `EMFILE` and the unwrap panicked
+  the accept thread. Found while hardening the patch 2 test, which failed intermittently: each
+  connection costs two descriptors, so the failure depended on the parity of the free count. The
+  split is now fallible; on failure the socket is dropped and counted as an accept error with the
+  same backoff. The regression test above now runs at limits 63 and 64 and fails 4 of 4 runs
+  without this patch (`bench-results/p1.5/r11-clone-emfile-before-fix.txt`).
+- *Thread start.* `TaskPool::add_thread` used `thread::spawn`, which panics when the OS refuses a
+  thread, in the caller, which is the accept thread. It now uses `thread::Builder::spawn`; a
+  refused thread drops its initial task (closing that one connection) and is logged. This came
+  from reading the accept path for other panics, not from a reproduction: thread exhaustion
+  is not reproducible as root in the test container, so there is no regression test for it.
+
+Remaining `unwrap`s on the accept path are mutex-poison unwraps in `TaskPool` (a worker panicking
+while holding the queue lock), which cannot happen because no code runs under that lock.
+
+Remove this copy when an upstream release has all of these fixes. Check with
 `cargo test -p nmm-cli --test http_conn_burst --test overload`.
