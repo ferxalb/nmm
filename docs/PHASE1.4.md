@@ -418,6 +418,9 @@ format change.
 | R-6 | The fuzz `range` target plateaus at once (2-D input space) | — / low | It works as 3.2M random differential checks. A structure-aware target over multiple objects is the follow-up. |
 | R-7 | Model and SIGKILL tests do not cover power loss with page-cache loss | — / medium | `power_loss.rs` (simulated) covers it. Real power-cut testing needs hardware. |
 | R-8 | No PMU or `perf`: no counter-based profiles | — / low | Wall-clock and instrumentation only. Labelled as such. |
+| R-9 | Disk growth under sustained writes: one full manifest per commit and no automatic GC in `serve` (AUDIT O4) | high / high (disk full, then PUT 500s) | `nmm gc --keep-manifests N` on a schedule (operator duty, now documented). Next: periodic GC in `serve`, or an incremental manifest (ARCHITECTURE R1). |
+| R-10 | Vendored `tiny_http` fork (H1 fix) must be kept in step with upstream | medium / low | A single-function patch, and `http_conn_burst` guards it. Next: report upstream, or move to an HTTP stack with a bounded connection model. |
+| R-11 | Load shedding starts only beyond `--queue-depth` requests in flight (AUDIT O5) | medium / medium | Size `--queue-depth` to at most the expected connection fan-in, or add a connection limit. |
 
 ## 8. Reproduce
 

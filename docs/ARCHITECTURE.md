@@ -319,7 +319,11 @@ that `nmm serve` owns.
 
 **HTTP admission.** A bounded intake queue (`--queue-depth`, 256) and a queueing deadline
 (`--deadline-ms`, 5000). Overload, deadline and budget refusals answer 503 with
-`Retry-After: 1`.
+`Retry-After: 1`. Connections are read by `tiny_http`'s thread pool, one thread per open keep-alive
+connection. NMM builds against a vendored copy (`third_party/tiny_http`) whose pool fix keeps a
+burst of new connections from waiting behind open ones (AUDIT H1). **Operational:** `serve`
+does not run GC, and each commit writes a full manifest, so schedule `nmm gc` under
+sustained writes (AUDIT O4).
 
 **Code structure.** `nmm-index/src/cache.rs` (generic `PartCache<V>`, single flight, revive,
 admission), `budget.rs`, `sync.rs` (Loom shim) and `nmm-core/src/fault.rs` (named fault points:

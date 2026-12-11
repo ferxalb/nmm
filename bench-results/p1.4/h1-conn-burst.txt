@@ -1,0 +1,11 @@
+# bench/p14/conn_burst.py --rounds 20, fresh store, serve --threads 8
+1c6a8203b3e24812015e78b7c030de266385487d20728f48be58aabf9165aecc  /tmp/claude-0/s/136696872014/scratchpad/bin/nmm-f7fb801
+nmm-f7fb801 conns=8 rounds_with_stranded 0 stranded_total 0 served_after_closing_s []
+nmm-f7fb801 conns=32 rounds_with_stranded 8 stranded_total 35 served_after_closing_s [0.0, 0.001]
+nmm-f7fb801 conns=64 rounds_with_stranded 1 stranded_total 1 served_after_closing_s [0.001]
+nmm-f7fb801 conns=128 rounds_with_stranded 5 stranded_total 106 served_after_closing_s [0.0, 0.001]
+74aac07b8a1517228d00b59fddaf753a89cbf279fbdf490db567dcc398a249aa  /tmp/claude-0/s/136696872014/scratchpad/bin/nmm-h1
+nmm-h1 conns=8 rounds_with_stranded 0 stranded_total 0 served_after_closing_s []
+nmm-h1 conns=32 rounds_with_stranded 0 stranded_total 0 served_after_closing_s []
+nmm-h1 conns=64 rounds_with_stranded 0 stranded_total 0 served_after_closing_s []
+nmm-h1 conns=128 rounds_with_stranded 0 stranded_total 0 served_after_closing_s []

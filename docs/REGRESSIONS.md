@@ -15,6 +15,8 @@ Host: 4 vCPU Xeon @ 2.3 GHz (no PMU), 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Ba
 | First 10,000-seed model run | All 4 shards died at 827 s with `ENOSPC`. The disk was filled by the SIGKILL store and the Miri target directory, not by a model divergence. | Rerun (PHASE1.4.md §C1) |
 | Miri on `chunker`/`hash` tests | More than 9 minutes on one multi-MB streaming test. | Scoped out. Miri runs on record, manifest, segment, fault, budget, cache and side (gate C3 lists the excluded modules). |
 | Windows execution | Wine 9.0 (Ubuntu) aborts with `free(): invalid pointer` on a mingw hello-world, as in Phase 1.2. | Compile-only (PORTABILITY.md) |
+| Open-loop P1-C run 1 (binary `1c6a8203`) | Isolated searches took 29.8–30.0 s (38–40 s in two overloaded cells) while p99.9 was ≤ 55 ms. The cause was finding H1, in tiny_http's connection pool. | **Fixed** (vendored patch, `http_conn_burst` test). P1-C re-run on `74aac07b`. Run 1 archived as `p1c-r1.tar.gz`. |
+| P1-C run 2, first attempt | The disk filled with superseded manifests (AUDIT O4), and PUTs returned 500. | Discarded. The store was GC'd and the run repeated. |
 | `store.rs` decomposition | Not done | Deferred: no independently testable boundary (ENGINEERING.md §5) |
 
 ---

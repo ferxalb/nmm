@@ -24,6 +24,14 @@ branch**. The tests use only APIs that exist on the baseline, and
 | F1 | Index ownership | A second `Index` on the same directory, whether in another process (`nmm search` while `nmm serve` runs) or in the same process, ran the writer's recovery on open. It truncated a side log whose last record looked torn, wrote checkpoints and created partitions. The "torn" tail can be the writer's append still in flight. | The writer's side log loses committed records while its Tantivy commit and in-memory table still reference them. Searches can then miss fragments, and the next writer open sees an inconsistent partition (the I-L2 class of damage). Delivered bytes stay hash-verified, so wrong content is never returned. | `index/WRITER.lock` (OS file lock). Only its holder is writable. Every other instance is read-only: no create, truncate, checkpoint or GC, and `update` returns `Error::ReadOnly`. `nmm index --rebuild` refuses to run while another writer holds the lock. | `non_writer_instance_never_truncates_an_in_flight_side_log`, `non_writer_instance_never_writes_checkpoints` |
 | F2 | Checkpoint publication | A crash between creating `frags.ckpt.<pid>.<n>.tmp` and renaming it left the temporary file forever. Nothing removed leftovers. | Unbounded disk leak, at up to one checkpoint-sized file per crash. | The writer's generation GC removes temporary files, superseded generations and rejected files after load and after each publication (I-IX6). | `writer_removes_temporary_checkpoint_leftovers_after_a_crash` |
 
+**H1 (found by the P1-C open-loop runs, after the table above was frozen).** This defect is
+in a dependency, so `baseline_regressions.sh` does not cover it. Its test runs the `nmm`
+binary.
+
+| ID | Area | Defect | Consequence | Fix | Test |
+|---|---|---|---|---|---|
+| H1 | HTTP connection handling (`tiny_http` 0.12.0, the latest release) | `TaskPool::spawn` queued a new connection task whenever any pool thread was counted as waiting. A thread already woken for an earlier task still counts until it takes that task, so a burst of new connections queued more tasks than there were threads. Each task is a whole keep-alive connection. | A connection's requests were not read until another connection closed. In P1-C, single requests took 29.8–30.0 s (the run length) at 50–75 % load while p99.9 was ≤ 55 ms. On a fresh server, a burst of 8–128 connections stranded some of them in 14 of 80 rounds (`bench-results/p1.4/h1-conn-burst.txt`). It amounts to a client-visible stall, and it is a denial-of-service lever: held-open connections starve new ones. | Vendored `third_party/tiny_http` with one changed rule: queue only while waiting threads > queued tasks, otherwise start a thread (`third_party/README.md`). 0 stranded in 80 rounds after the fix. | `crates/nmm-cli/tests/http_conn_burst.rs` (fails before the fix: 4 of 8 stranded; passes 10/10 after) |
+
 ## 3. Issues found by analysis and fixed by construction
 
 These were not reproduced as failures on this host. The evidence column says why.
@@ -60,6 +68,17 @@ These were not reproduced as failures on this host. The evidence column says why
   retry against a new instance.
 - **O3 (resources).** Tantivy reader heap and segment mmaps are not charged in bytes, only
   bounded by `max_open` (RESOURCE_MODEL.md R-B1 and R-B2).
+- **O4 (disk).** `serve` never runs GC, and every commit writes a full JSON manifest (the known
+  limit R1 in ARCHITECTURE.md). On the scale store a manifest is about 0.75–1.5 MB, so the
+  P1-C run (a 2 % PUT mix, about 16,700 group commits in 18 minutes) left about 15 GB of
+  superseded manifests. A second run filled the disk, and PUTs failed with 500. `nmm gc
+  --keep-manifests 2` brought the store from 18 GB to 5.7 GB in 79 s. Disk use therefore grows
+  without bound under sustained writes unless an operator schedules `gc`. Risk register R-9.
+- **O5 (overload).** With at most 128 client connections, the server's intake queue (depth 256)
+  never filled in P1-C. It peaked at 124, so no request got a 503 even at 200 % of capacity,
+  and the backlog built up as client-side delay instead (PHASE1.4.md §P1-C). The queue bounds
+  memory, but load shedding only starts once more requests are in flight than the queue
+  depth.
 
 ---
 

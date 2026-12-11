@@ -37,6 +37,7 @@ def main():
     ap.add_argument("--queries", required=True); ap.add_argument("--ns", default="")
     ap.add_argument("--k", type=int, default=10); ap.add_argument("--put-frac", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=14); ap.add_argument("--out", required=True)
+    ap.add_argument("--slow-ms", type=float, default=1000.0, help="record requests slower than this (scheduled-to-done) with their timings")
     a = ap.parse_args()
     queries = [l.strip() for l in open(a.queries, encoding="utf-8") if l.strip()]
     rng = random.Random(a.seed)
@@ -46,6 +47,7 @@ def main():
     errors = [0]
     nxt = [0]
     lag = [0.0]
+    slow = []
     t0 = time.perf_counter() + 0.2
     end = t0 + a.duration
     total = int(a.rate * a.duration) if a.mode == "open" else None
@@ -84,6 +86,7 @@ def main():
                 due = time.perf_counter()
                 if due >= end:
                     return
+            sent = time.perf_counter()
             try:
                 kind, st = one(conn, i)
             except Exception:
@@ -96,6 +99,9 @@ def main():
                 status[st] = status.get(st, 0) + 1
                 if st == 200:
                     lat[kind].append((done - due) * 1000.0)
+                if (done - due) * 1000.0 > a.slow_ms and len(slow) < 200:
+                    slow.append({"i": i, "kind": kind, "status": st, "due_s": round(due - t0, 3),
+                                 "queued_client_ms": round(max(0.0, sent - due) * 1000, 2), "service_ms": round((done - sent) * 1000, 2)})
 
     ths = [threading.Thread(target=worker, daemon=True) for _ in range(a.concurrency)]
     for t in ths:
@@ -107,7 +113,8 @@ def main():
     out = {"mode": a.mode, "rate": a.rate if a.mode == "open" else None, "duration_s": a.duration,
            "concurrency": a.concurrency, "put_frac": a.put_frac, "scheduled": total if total is not None else nxt[0],
            "wall_s": round(wall, 3), "ok": ok, "ok_per_s": round(ok / wall, 2), "status": {str(k): v for k, v in status.items()},
-           "rejected_503": status.get(503, 0), "errors": errors[0], "max_send_lag_ms": round(lag[0] * 1000, 2)}
+           "rejected_503": status.get(503, 0), "errors": errors[0], "max_send_lag_ms": round(lag[0] * 1000, 2),
+           "slow_requests": slow}
     for kind, xs in lat.items():
         if xs:
             out[kind] = {"n": len(xs), **{f"p{p}": round(pct(xs, p), 3) for p in (50, 90, 95, 99, 99.9)}, "max": round(max(xs), 3)}
