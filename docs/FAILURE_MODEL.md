@@ -105,8 +105,13 @@ The 5 kills that did not land were all late checkpoint hits:
 
 The checkpoint cadence slows as the log grows (I-IX4: a tail of at least ¼ of the log or
 4 MiB), and the store is shared across points. A supplementary run that starts every
-checkpoint point from an empty store (`--fresh-store-per-point --points index.ckpt.*`) is in
-`sigkill-ckpt.json` (PHASE1.4.md §C6).
+checkpoint point from an empty store (`--fresh-store-per-point --points index.ckpt.*`, hits
+{1, 3, 10}, binary `74aac07b`) is in `sigkill-ckpt.json.gz` (PHASE1.4.md §C6). Results:
+- **12/12 kills landed**, so every targeted (point, hit) of the campaign has now been killed;
+- 42,701 acknowledged PUTs, 0 lost;
+- 4 unacknowledged writes durable (ambiguous), all at `index.ckpt.after_rename`;
+- 0 verify errors before and after GC;
+- the index caught up in all 12 runs.
 
 What this campaign does not cover:
 - power loss (no page-cache loss: SIGKILL keeps the kernel's dirty pages). That is covered only

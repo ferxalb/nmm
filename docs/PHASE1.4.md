@@ -21,7 +21,8 @@ memory controller, rustc 1.99.0 (pinned) plus nightly for Miri, cargo-fuzz and t
 | `nmm-cand` | `d90bba09…173b` | `703aee5` | B2 (gate run) |
 | `nmm-cand-sigkill` | `a39641d7…218a` | `5c7adaf` plus test-only changes (no runtime difference) | C6 main campaign |
 | `nmm-cand2` | `cd3598eb…efb0` | `f7fb801` before rustfmt of `cache.rs` (code-identical) | B3 sweep, diagnostics |
-| `nmm-f7fb801` | `1c6a8203…aecc` | `f7fb801` | B4, P1-C, C6 supplement |
+| `nmm-f7fb801` | `1c6a8203…aecc` | `f7fb801` | B4, P1-C run 1 |
+| `nmm-h1` | `74aac07b…49aa` | `da25661` (H1 fix; no other runtime change since `f7fb801`) | P1-C run 2, C6 checkpoint supplement, H1 burst test |
 
 ## 1. Outcome
 
@@ -47,7 +48,7 @@ open.
 | C3 Miri | ⟨C3⟩ | §C3 |
 | C4 fuzz ≥ 30 min per target | PASS | 7 targets × 1,801 s with ASan, about 286M executions, 0 crashes and 0 oracle failures. `range` and `codec` plateau early. §C4 |
 | C5 ASan / TSan | PASS | TSan: 59/59 tests in `nmm-core` and `nmm-index`; 8 reports, all in third-party `oneshot` (fence synchronization, classified as false positives). ASan: 7 fuzz targets, 0 errors. §C5 |
-| C6 SIGKILL at commit boundaries | PASS | 37/42 kills landed (5 late checkpoint hits not reached in 60 s, covered by the supplement). 95,115 acknowledged PUTs, **0 lost**, 0 verify errors before and after GC. §C6. |
+| C6 SIGKILL at commit boundaries | PASS | Main campaign: 37/42 kills landed. The 5 late checkpoint hits not reached in 60 s were then covered by the supplement, 12/12 on a fresh store per point. 95,115 acknowledged PUTs, **0 lost**, 0 verify errors before and after GC. §C6. |
 | P1-A decomposition | PASS (partial scope) | `cache.rs`, `budget.rs`, `sync.rs` and `fault.rs` extracted. Lock order defined. `store.rs` not split (justified in ENGINEERING.md §5). |
 | P1-B device characterization | DONE (characterization) | fio 5 reps plus a commit-path probe. fdatasync about 90 µs, publication 0.2–0.3 ms, cold 4 KiB read about 45 µs. I/O is not the bottleneck. A per-commit flush this fast suggests a host write cache (power-loss durability is unverifiable here). | §P1-B |
 | P1-C open-loop overload | DONE (characterization); 1 defect found and fixed (H1) | Below capacity p99 ≤ 32 ms. At 120–200 % goodput holds at 1,228–1,318 req/s, and recovery is immediate. No 503 at any load (queue never full, O5). §P1-C |
@@ -358,7 +359,19 @@ hits {1, 3, 10}:
 A harness defect was found and fixed: it had counted durable unacknowledged writes as lost
 (REGRESSIONS.md).
 
-⟨C6SUP⟩
+**Checkpoint supplement** (binary `74aac07b`). The 5 checkpoint kills the main campaign missed
+were all late hits: checkpoint cadence slows as the side log grows. The 4 checkpoint points
+were therefore re-run from a fresh store per point (`--fresh-store-per-point`), hits {1, 3, 10},
+4 writers, 60 s kill window:
+- **12/12 kills landed**;
+- 42,701 acknowledged PUTs, **0 lost**;
+- 4 unacknowledged writes became durable (ambiguous, at `index.ckpt.after_rename`, where the
+  store commit is already published);
+- 0 verify errors before and after GC;
+- the index caught up in every run, with 0 sampled tokens missing.
+
+Together with the main campaign, **every one of the 14 instrumented points was killed at every
+targeted hit**. Raw data: `correctness/sigkill-ckpt.json.gz`.
 
 ## 6. P1
 
