@@ -11,6 +11,7 @@
 //! - [`manifest`]: atomically published, checksummed manifest sequence.
 //! - [`store`]: the engine (transactions, reads, verify, stats).
 //! - [`fault`]: named fault points at commit boundaries (crash and error injection).
+//! - [`outcome`]: the pure decision rules of commit reconciliation (Phase 1.5, R-5).
 
 pub mod backend;
 pub mod chunker;
@@ -20,7 +21,9 @@ pub mod error;
 pub mod fault;
 pub mod hash;
 pub mod keys;
+pub mod maintenance;
 pub mod manifest;
+pub mod outcome;
 pub mod record;
 pub mod s3;
 pub mod segment;
@@ -29,4 +32,5 @@ pub mod store;
 pub use backend::PowerLossBackend;
 pub use error::{Error, Result};
 pub use hash::Hash32;
-pub use store::{BatchItem, CompactOptions, CompactReport, GcOptions, GcReport, NsPolicy, ObjectInfo, PinInfo, Store, StoreConfig};
+pub use maintenance::MergeOptions;
+pub use store::{BatchItem, CompactOptions, CompactReport, Footprint, GcOptions, GcReport, MergeReport, NsPolicy, ObjectInfo, PinInfo, ReconcileStats, Store, StoreConfig};

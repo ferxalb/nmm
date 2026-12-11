@@ -92,7 +92,8 @@ fn second_writer_is_fenced() {
     let mut t2 = s2.begin().unwrap();
     t2.put_bytes("n", "a", b"2", vec![]).unwrap();
     t1.commit().unwrap();
-    assert!(matches!(t2.commit(), Err(Error::Conflict(_))));
+    // Phase 1.5 (R-5): losing the manifest race is a definitive abort (was `Conflict`).
+    assert!(matches!(t2.commit(), Err(Error::Aborted(_))));
 }
 
 /// SQLite-style sliding fault injection: fail the N-th mutating I/O of a commit for every N.
@@ -511,7 +512,8 @@ fn stale_writer_cannot_recreate_a_garbage_collected_manifest() {
         assert!(!d.path().join("manifest/00000000000000000001.json").exists(), "premise: manifest 1 was collected");
     }
     let r = t.commit();
-    assert!(matches!(&r, Err(Error::Conflict(m)) if m.contains("GC boundary")), "{r:?}");
+    // Phase 1.5 (R-5): fenced by the GC boundary is a definitive abort (was `Conflict`).
+    assert!(matches!(&r, Err(Error::Aborted(m)) if m.contains("GC boundary")), "{r:?}");
     let s = Store::open_local(d.path()).unwrap();
     assert!(s.head("ns", "zombie", Selector::Latest).is_err());
     assert_eq!(s.seq(), 20);
@@ -601,3 +603,43 @@ fn compaction_reclaims_old_versions_while_preserving_snapshots_and_pins() {
     assert!(fresh.head("ns", "doc", Selector::Version(4)).is_err());
 }
 
+
+/// Phase 1.5 regression. `refresh` read the in-memory state under the read lock and applied the
+/// new segments under the write lock. A commit installed by another thread in between was then
+/// applied twice (its segments appended again, shifting every later chunk location), or an
+/// older manifest was installed over it. The writer's state must stay identical to a fresh open.
+#[test]
+fn concurrent_refresh_never_rewinds_or_corrupts_the_writer_state() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), small_cfg()).unwrap();
+    let s = Arc::new(Store::open_local_writer(d.path()).unwrap());
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refresher = {
+        let (s, stop) = (s.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut last = 0;
+            while !stop.load(Ordering::Relaxed) {
+                s.refresh().unwrap();
+                let seq = s.seq();
+                assert!(seq >= last, "visible state went back from {last} to {seq}");
+                last = seq;
+            }
+        })
+    };
+    for i in 0..400u64 {
+        let v = data(i, 64 + (i as usize % 7) * 300);
+        let mut t = s.begin().unwrap();
+        t.put_bytes("ns", &format!("k{i}"), &v, vec![]).unwrap();
+        t.commit().unwrap();
+        assert_eq!(s.get_bytes("ns", &format!("k{i}"), Selector::Latest).unwrap(), v, "k{i} right after its commit");
+    }
+    stop.store(true, Ordering::Relaxed);
+    refresher.join().unwrap();
+    let fresh = Store::open_local(d.path()).unwrap();
+    assert_eq!(s.seq(), fresh.seq());
+    assert_eq!(s.stats().unwrap().segments, fresh.stats().unwrap().segments);
+    for i in 0..400u64 {
+        let k = format!("k{i}");
+        assert_eq!(s.get_bytes("ns", &k, Selector::Latest).unwrap(), fresh.get_bytes("ns", &k, Selector::Latest).unwrap(), "{k}");
+    }
+}

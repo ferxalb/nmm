@@ -601,3 +601,18 @@ Store contains 4 real namespaces (`source`, `swesmith`, `trajs`, `trajs_extra`):
 | `baseline_fragments` | 55.6% (806t) | 72.2% (1847t) | 82.4% (3885t) | 88.0% (7981t) |
 | `baseline_sessions_truncated` | 41.1% (1024t) | 50.5% (2048t) | 70.2% (4096t) | 85.3% (8186t) |
 
+
+## Phase 1.5
+
+Measured on the Phase 1.4 host; full method and CIs in [PHASE1.5.md](PHASE1.5.md). P-NI: 5
+alternating reps, bootstrap 95 % CI (10,000 resamples, seed 15). Ratios are candidate / baseline.
+
+| Measurement | Ratio [95 % CI] | Evidence |
+|---|---|---|
+| bytes written per acknowledged PUT, P1-C mix on the scale store (R9-3, threshold ≤ 0.2) | 0.789 [0.744, 0.865], FAIL | `bench-results/p1.5/r9/mix.jsonl` |
+| bytes written, 6,000 sequential 4 KiB PUTs into an empty store | 0.106 [0.106, 0.107] | `r9/sustained.jsonl` |
+| p99 PUT latency, same workload | **2.00 [1.85, 2.12] (regression)** | `r9/sustained.jsonl` |
+| p50 PUT latency, same workload | 0.745 [0.68, 0.85] | `r9/sustained.jsonl` |
+| churn search p95 (B2 workload, cache 2) | 0.983 [0.953, 1.077] | `b2/summary.jsonl` |
+| ingest total wall time (pinned corpora) | 1.054 [0.936, 1.054] | `v6/ingest-pni.jsonl` |
+| open-loop capacity (single calibration run) | 1,224.7 / 1,367.6 req/s = 0.90 | `r11/final`, `r11/base` |

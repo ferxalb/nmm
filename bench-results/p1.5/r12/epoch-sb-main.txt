@@ -1,0 +1,28 @@
+    Updating crates.io index
+     Locking 3 packages to highest compatible versions
+      Adding atomic-maybe-uninit v0.3.23
+      Adding crossbeam-epoch v0.9.21 (/home/user/stores/upstream/crossbeam/crossbeam-epoch)
+      Adding crossbeam-utils v0.8.23 (/home/user/stores/upstream/crossbeam/crossbeam-utils)
+ Downloading crates ...
+  Downloaded atomic-maybe-uninit v0.3.23
+   Compiling atomic-maybe-uninit v0.3.23
+   Compiling crossbeam-utils v0.8.23 (/home/user/stores/upstream/crossbeam/crossbeam-utils)
+   Compiling crossbeam-epoch v0.9.21 (/home/user/stores/upstream/crossbeam/crossbeam-epoch)
+   Compiling r12-epoch v0.0.0 (/home/user/nmm/bench/p15/r12/epoch)
+warning: unused dependency `crossbeam-epoch`
+  --> Cargo.toml:12:1
+   |
+12 | crossbeam-epoch = "=0.9.21"
+   | ^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `crossbeam-epoch`
+warning: `r12-epoch` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 2.33s
+     Running unittests src/lib.rs (/home/user/stores/r12-target-master/miri/x86_64-unknown-linux-gnu/debug/build/r12-epoch/f4ae792af67f5b7b/out/r12_epoch-f4ae792af67f5b7b)
+running 1 test
+test tests::two_threads_pin_and_flush ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+   Doc-tests r12_epoch
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

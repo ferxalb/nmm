@@ -328,3 +328,60 @@ sustained writes (AUDIT O4).
 **Code structure.** `nmm-index/src/cache.rs` (generic `PartCache<V>`, single flight, revive,
 admission), `budget.rs`, `sync.rs` (Loom shim) and `nmm-core/src/fault.rs` (named fault points:
 env `NMM_FAULT`, or thread-scoped in tests). Lock order: CONCURRENCY.md §2.
+
+## 15. Phase 1.5 changes (see PHASE1.5.md, FORMAT.md, INVARIANTS.md, FAILURE_MODEL.md, RESOURCE_MODEL.md, RUNBOOK.md)
+
+**Publication outcomes (R-5).** Every manifest records an operation id (`op`,
+`writer/counter/random`). An error at or after the publication attempt no longer reaches the
+caller as a bare I/O error. The store re-reads `manifest/<seq>` and compares the `op` to decide
+between three outcomes (`store/outcome.rs`, a pure function):
+- **committed:** the manifest carries our `op`.
+- **aborted:** the sequence number is free, or another `op` holds it.
+- **indeterminate:** the outcome is unknown. Examples: a failed directory sync after the link,
+  or a remote read that cannot rule out an in-flight write.
+
+On an object store a negative read is not final. Within the writer lease, the store re-drives
+the *identical* conditional create once, which either lands or returns "exists". Then it decides
+by reading. While an outcome is indeterminate, the `Store` refuses to publish anything else, and
+`reconcile()` resolves it on the same instance without a restart. HTTP maps the outcomes to
+200, 409/503 with `X-NMM-Outcome: aborted`, and 500 with `X-NMM-Outcome: indeterminate`.
+
+**Merging small segments (R-9).** Each group commit adds at least one segment, and every
+manifest lists every live segment, so cumulative manifest bytes grew quadratically with commits.
+`Store::merge_segments` (planner in `maintenance.rs`) works as follows:
+- It rewrites runs of adjacent small segments, in manifest order and tiered by size, into one
+  segment, and publishes a new manifest.
+- Merged records keep their original sequence numbers (record tags 4/5, readable since
+  Phase 1.2), so as-of reads, versions and the index are unchanged.
+- It changes no on-disk format (FORMAT.md change log).
+- Inputs stay reachable through the superseded manifest for the GC grace period.
+
+The RocksDB-style edit log with periodic snapshots was rejected: it would add a mutable,
+rewritten artefact and a format change to a design built on immutable create-if-absent manifests
+(RESEARCH.md R15-1).
+
+**Maintenance in `serve` (R-9).** The writer thread does all merging, so no other thread changes
+store state:
+- after every `--merge-every-commits` (32) group commits;
+- on a timed job every `--maintenance-secs` (10).
+
+The maintenance thread writes catalog checkpoints, runs GC bounded by `--gc-max-deletes` (with
+200 ms catch-up runs while deletions are deferred), and measures the store footprint (live vs
+obsolete bytes). GC's grace period protects readers of superseded manifests and the uploads of
+in-flight transactions. The writer lease is therefore kept below a third of the grace period,
+and `serve` shortens the lease rather than accepting an unsafe grace. Storage admission refuses
+writes with 507 below `--min-free-bytes` or above `--max-store-bytes`. AUDIT O4 ("serve does not
+run GC") is closed.
+
+**Bounded serving (R-11).** `tiny_http` (vendored, patches 2 and 3) adds the following:
+- a connection cap with a canned 503 and `Retry-After`;
+- an idle and I/O timeout per socket;
+- accept-error back-off instead of ending the accept thread;
+- fallible socket splitting and thread starts.
+
+All of these are counted in `/metrics`. Every offered request is accounted for: served, rejected
+by status (503, 507, 413), closed by timeout, or shed. The bounds table is in RESOURCE_MODEL.md
+§6.
+
+**Unchanged.** The one-writer `LOCK` file, immutable manifests and checkpoints, RAII budgets,
+deterministic retrieval and byte-exact reads. One executable, no new crates.

@@ -1,0 +1,22 @@
+# concurrent_refresh_never_rewinds_or_corrupts_the_writer_state with the Phase 1.5 refresh/commit-install guards removed (pre-fix logic), 3 runs
+thread 'concurrent_refresh_never_rewinds_or_corrupts_the_writer_state' (24764) panicked at crates/nmm-core/tests/store.rs:633:20:
+called `Result::unwrap()` on an `Err` value: Aborted("manifest 20 already exists: another writer committed concurrently")
+stack backtrace:
+--
+thread '<unnamed>' (24769) panicked at crates/nmm-core/tests/store.rs:624:17:
+visible state went back from 20 to 19
+stack backtrace:
+thread 'concurrent_refresh_never_rewinds_or_corrupts_the_writer_state' (24780) panicked at crates/nmm-core/tests/store.rs:633:20:
+called `Result::unwrap()` on an `Err` value: Aborted("manifest 195 already exists: another writer committed concurrently")
+stack backtrace:
+--
+thread '<unnamed>' (24785) panicked at crates/nmm-core/tests/store.rs:622:29:
+called `Result::unwrap()` on an `Err` value: NotFound("seg/1b394cc6314bed914db0a78859953ad4.nseg")
+stack backtrace:
+thread 'concurrent_refresh_never_rewinds_or_corrupts_the_writer_state' (24796) panicked at crates/nmm-core/tests/store.rs:633:20:
+called `Result::unwrap()` on an `Err` value: Aborted("manifest 272 already exists: another writer committed concurrently")
+stack backtrace:
+--
+thread '<unnamed>' (24801) panicked at crates/nmm-core/tests/store.rs:624:17:
+visible state went back from 273 to 234
+stack backtrace:

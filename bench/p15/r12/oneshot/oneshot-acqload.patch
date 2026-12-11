@@ -1,0 +1,8 @@
+665c665
+<                 fence(Acquire);
+---
+>                 let _ = channel.state.load(Acquire); // R-12 experiment: acquire load instead of fence
+680c680
+<                 fence(Acquire);
+---
+>                 let _ = channel.state.load(Acquire); // R-12 experiment: acquire load instead of fence

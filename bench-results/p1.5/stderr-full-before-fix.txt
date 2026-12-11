@@ -1,0 +1,15 @@
+thread 'an_unwritable_log_does_not_stop_the_writer' (26326) panicked at crates/nmm-cli/tests/overload.rs:354:9:
+server exited during startup
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.12s
+
+thread 'an_unwritable_log_does_not_stop_the_writer' (26351) panicked at crates/nmm-cli/tests/overload.rs:354:9:
+server exited during startup
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.12s
+
+thread 'an_unwritable_log_does_not_stop_the_writer' (26380) panicked at crates/nmm-cli/tests/overload.rs:354:9:
+server exited during startup
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.13s
+

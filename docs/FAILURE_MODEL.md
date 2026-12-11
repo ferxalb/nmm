@@ -27,6 +27,11 @@ one atomic load. They are configured in one of two ways:
 | `backend.create_if_absent.after_link` | **manifest published**; directory not yet fsynced | published, durable on journaling FS after the dir fsync; *ambiguous to the caller* |
 | `store.commit.after_manifest` | published and durable; GC-boundary check and in-memory apply pending | published; caller sees an error ⇒ *ambiguous* |
 | `backend.put_file.before_rename` / `after_rename` | segment upload (local rename) | segment not yet visible / visible but unreferenced |
+| `backend.create_if_absent.sync_dir` *(1.5)* | local create: linked, directory fsync about to run (an injected error here is a failed fsync, `Error::Sync`) | published; durability of the link unproven ⇒ `Indeterminate` |
+| `store.merge.before_upload` *(1.5)* | merge output written to a temporary, not uploaded | nothing visible |
+| `store.merge.before_manifest` *(1.5)* | merged segment durable, unreferenced | nothing published (orphan reclaimed after `grace`) |
+| `store.gc.delete_segment` *(1.5)* | GC is about to delete one unreferenced segment older than `grace` (once per delete) | the segments deleted so far are gone and the rest remain; nothing reachable is touched; the next GC run continues |
+| `store.gc.delete_manifest` *(1.5)* | GC boundary written; GC is about to delete one superseded manifest (once per delete) | superseded manifests partly deleted, oldest first; the boundary already fences stale writers |
 | `index.update.before_log_sync` | side-log records written, not fsynced | Tantivy not committed |
 | `index.update.after_log_sync` | side-log records durable | Tantivy not committed (exactly the F1 window) |
 | `index.update.after_commit` | Tantivy committed with `{seq, log_len}` | `meta.json` not yet updated (the E2 window) |
@@ -40,8 +45,8 @@ one atomic load. They are configured in one of two ways:
 | Failure | Guarantee | Evidence |
 |---|---|---|
 | Crash (SIGKILL) at any store boundary | Every acknowledged write survives, byte-exact. A commit is all-or-nothing. The store reopens and deep-verifies clean. | [proc] `bench/p14/sigkill_points.py` (§3); [sim-pl] `power_loss.rs`; Phase 0 `bench/crash_test.py` |
-| I/O error (EIO/ENOSPC) at any store commit boundary | `commit` returns an error. After reopen, the store shows the transaction completely or not at all. An error after publication (`after_link`, `after_manifest`) is an **ambiguous response**: the write may be durable although unacknowledged. A client reconciles by reading back, which never yields a partial state. | [local] `tests/model.rs` (fault-injected commits, ≥ 10,000 seeds) |
-| The same `Store` instance after an ambiguous commit error | Not self-healing. Its in-memory state lacks the published commit, so its next commit conflicts on `manifest/<seq+1>` (`Error::Conflict`, nothing published) until the store is reopened. **Liveness limitation, not a safety defect**: risk register R-5. | [local] by construction; the model always reopens after a failed commit |
+| I/O error (EIO/ENOSPC) at any store commit boundary | *(1.5)* `commit` returns `Ok` (published and durable, possibly after reconciliation), `Aborted` (never published) or `Indeterminate` (§4); segment-upload errors before the publication attempt are plain `Io` errors and mean "not published". The store shows the transaction completely or not at all. | [local] `tests/model.rs` (fault-injected commits, 10,000 seeds; the outcome is checked against a fresh open), `reconcile.rs` |
+| The same `Store` instance after an ambiguous commit error | *(1.5, R-5 closed)* Self-healing: the outcome is reconciled against `manifest/<seq>` and the operation id, the in-memory state adopts the published state, and the next `begin()` works without a reopen. Phase 1.4 behaviour (next commit failed with `Conflict` until reopen) is the regression test `same_store_commits_again_after_an_ambiguous_commit_error`. | [local] `reconcile.rs`, `model.rs` (no reopen after failures since 1.5) |
 | Crash or I/O error at any index update boundary | The update fails or the process dies. The committed side-log prefix and Tantivy state stay consistent: the uncommitted log tail is truncated by the next *writer* open. A retry converges to the same hits as a fresh rebuild, without duplicate occurrences (E1, E2). | [local] `lifecycle.rs::index_update_faults_at_every_boundary_converge_on_retry`, `model_index.rs`; [proc] §3 |
 | I/O error or crash during checkpoint creation | It never fails an update and never changes results. The authoritative log is untouched, because checkpoint code only reads it. Leftover temporaries are removed by the next writer open. A generation published without the writer knowing is valid and is used on the next open. | [local] `lifecycle.rs::checkpoint_publication_faults_never_harm_the_log_or_results`, `regressions_p14.rs::writer_removes_temporary_checkpoint_leftovers_after_a_crash` |
 | Corrupt, stale, foreign or incompatible checkpoint | It is rejected by header checksum, structure checks, name/header `log_len` identity, or the log-tail binding, and the log is replayed. In a writer, the rejected file is deleted and replaced, so it costs **one** full replay. At most 3 candidates are validated per open. Body corruption that passes the structural checks can yield wrong *candidates*, never out-of-bounds access and never unverified bytes. Delivered text is checked against the fragment hash (S-B1). `Index::verify_checkpoints` checks bodies. | [local] `side.rs` tests, `lifecycle.rs::corrupt_generation_costs_one_full_replay_then_is_replaced`, fuzz target `checkpoint` |
@@ -51,7 +56,9 @@ one atomic load. They are configured in one of two ways:
 | Resource exhaustion (cache budget) | An open that cannot fit after evicting unpinned partitions waits up to 100 ms for pinned partitions to be released, and is then refused (`Error::Busy`, HTTP 503 + `Retry-After`). Nothing is admitted over budget. | `lifecycle.rs::cache_byte_budget_rejects_instead_of_exceeding_and_recovers`, Loom models, B3 sweep |
 | HTTP overload | Admission is bounded: queue of `--queue-depth`, then an immediate 503. A request that waited longer than `--deadline-ms` gets 503 without being executed. The server recovers when load falls. | P1-C open-loop results ([BENCHMARKS.md](BENCHMARKS.md) §Phase 1.4) |
 | Stale writer / expired lease (remote) | A writer behind the GC boundary is not acknowledged (S-D3). Lease expiry aborts the commit before publication. | [emu] `s3_emulated.rs`, `store.rs` tests |
-| Lost response / ambiguous remote create | Reconciled through `x-amz-meta-write-id` (R2's documented guidance). | [emu] `s3_emulated.rs` (Phase 1.2 fix) |
+| Lost response / ambiguous remote create | Reconciled through `x-amz-meta-write-id` (R2's documented guidance) inside `S3Backend::create_if_absent`; *(1.5)* if that is still ambiguous, `Store::publish` reconciles on `op` (§4). | [emu] `s3_emulated.rs` (Phase 1.2 fix); [sim] `reconcile.rs` remote modes |
+| Connection flood / descriptor exhaustion *(1.5)* | The listener keeps accepting after `EMFILE`/`ENFILE` (back-off up to 1 s); connections beyond `--max-connections` get 503 + `Retry-After`; idle sockets close after `--io-timeout-ms`. | `overload.rs` (EMFILE test fails on the baseline) |
+| Storage exhaustion *(1.5)* | Writes are refused with 507 (`X-NMM-Outcome: rejected`) below `--min-free-bytes` or above `--max-store-bytes`; reads, GC and merges (if they have room) continue. An ENOSPC inside a commit is an ordinary pre-publication error (`Aborted`/`Io`) or, after the link, `Indeterminate`. | `overload.rs::writes_beyond_the_storage_budget_get_507_and_reads_keep_working`, `model.rs` (`err` = ENOSPC at every point) |
 
 ## 3. Real-process SIGKILL campaign (gate C6)
 
@@ -118,3 +125,89 @@ What this campaign does not cover:
   by the simulated power-loss backend (`[sim-pl]`).
 - kills inside Tantivy's own commit, other than at the three `index.update.*` points;
 - concurrent kills of several processes.
+
+## 4. Publication outcomes (Phase 1.5, R-5)
+
+Every publication (commit, compaction, merge) ends in exactly one of three outcomes:
+
+| Outcome | Meaning | Caller action | HTTP (`nmm serve`) |
+|---|---|---|---|
+| `Ok` | published, durable, not behind the GC boundary | none | 200 |
+| `Aborted` | never published, and never will be (create returned "exists": another writer's manifest; or the create provably did not land and the backend settles on return; or the GC boundary passed it) | retry as a new operation is safe | 503 + `Retry-After: 1`, `X-NMM-Outcome: aborted` (409 for `Conflict` = lease/lock lost) |
+| `Indeterminate` | may be published; the store could not decide (remote unreachable, lease expired with the create unobserved, or a durability barrier failed after the link) | read back before retrying; the store refuses new transactions until `reconcile()` decides (automatic in `begin()` and in serve maintenance) | 500, `X-NMM-Outcome: indeterminate` |
+
+How the decision is made (`outcome::decide`, pure; `Store::reconcile_publication`, I/O):
+
+1. Issue the conditional create of `manifest/<seq>` with the operation's `op` id embedded.
+2. `Ok(true)` → confirm against the GC boundary (`confirm_fence`, up to 3 reads; a boundary at or
+   past `seq` ⇒ `Aborted`; unreadable ⇒ `Indeterminate`).
+3. `Ok(false)` → `Aborted` (the key existed before the request; keys are immutable).
+4. `Err` → observe `manifest/<seq>`:
+   - ours (same `op`) → make it durable (`sync_key`) and confirm the fence → `Ok`;
+   - theirs (another `op`) → `Aborted`, and the store adopts the published state;
+   - absent and the backend settles on return (local filesystem) → `Aborted`;
+   - absent on a remote backend → re-drive the **identical** conditional create once while the
+     writer lease holds (R2: a 404 is not final against an in-flight PUT; If-None-Match makes the
+     re-drive safe), else `Indeterminate`. A negative remote read is never taken as an abort;
+   - unreadable → `Indeterminate`.
+
+A failed `fsync` of the directory after the link (`Error::Sync`) is `Indeterminate` even when the
+manifest reads back as ours: after a failed fsync, a later successful fsync proves nothing
+(fsyncgate), so the store does not claim durability it cannot prove. It continues from the
+published state without blocking new transactions.
+
+Counters: `Store::reconcile_stats()` and `/metrics` `nmm_reconcile_*`.
+
+## 5. Disk pressure and failed I/O in a live server (Phase 1.5, R9-4 / V3)
+
+Harness: `bench/p15/disk_pressure.py`. Four clients PUT incompressible objects into a running
+`nmm serve`. Maintenance is aggressive: merges after 4 commits, GC every second with a 3 s
+grace. The free-space reserve is off (`--min-free-bytes 0`), so the filesystem itself refuses
+the writes. The server's log is on the same filesystem. After the load and a recovery phase
+(40 PUTs once the grace period has passed), a fresh server reads back every acknowledged PUT by
+sha256. Then come `nmm verify` (deep), `nmm gc --grace-secs 0` and `nmm verify` again. Binary at
+`4907c42`.
+
+| Run | Responses | Recovery | Lost acked | Partial | Unexplained | verify / after gc |
+|---|---|---|---|---|---|---|
+| real ENOSPC, 40 MiB tmpfs, 1,500 × 64 KiB | 350 × 200, 1,150 × 507 `aborted` | 40/40 × 200 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.before_sync` (commit fsync) | 399 × 200, 1 × 503 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.sync_dir` (directory fsync after link) | 399 × 200, 1 × 500 `indeterminate` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `put_file.before_rename` (segment upload) | 398 × 200, 2 × 503 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.commit.after_manifest` (published, then error) | 400 × 200 (reconciled as committed) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.merge.before_upload` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+| ENOSPC at `store.merge.before_manifest` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_segment` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_manifest` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+
+Every injected fault fired: each merge and GC case logged its error and counted one
+maintenance error. Raw results: `bench-results/p1.5/disk/enospc-real.json`, `faults.jsonl`.
+
+**Rerun on the final candidate** (`90e446c`, `nmm-final` sha256 `32671442…7632`, after the
+outcome-header change), `bench-results/p1.5/disk-final/`:
+
+| Run | Responses | Recovery | Lost acked | Partial | Unexplained | verify / after gc |
+|---|---|---|---|---|---|---|
+| real ENOSPC, 40 MiB tmpfs, 1,500 × 64 KiB | 326 × 200, 1,174 × 507 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.before_sync` | 398 × 200, 2 × 503 `aborted` (reconciled aborted) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.sync_dir` | 397 × 200, 3 × 500 `indeterminate` (1 publication unproven, then decided) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `put_file.before_rename` | 399 × 200, 1 × 503 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.commit.after_manifest` | 400 × 200 (reconciled committed) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.merge.before_upload` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+| error at `store.merge.before_manifest` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_segment` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_manifest` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+
+In the real-ENOSPC run, `verify` printed "checkpoint ignored, scanning segment footers:
+checkpoint does not describe a prefix of the manifest" before reporting OK. Verification falls
+back to scanning and stays correct. The cause, probably merges rewriting the segment list under
+an older checkpoint, was not investigated (risk R-21).
+
+The first real-ENOSPC run found AUDIT F15-7. The writer thread panicked in `eprintln!` because
+the log file was on the full disk, and 887 later requests got "writer unavailable". The second
+run, after the `elog!` fix, also answered ENOSPC with 503; the third, after the 507 mapping
+(F15-8), is the row above.
+
+**Limits.** tmpfs does not implement fsync, so the ENOSPC run tests space exhaustion, not
+barrier failures. Barrier failures are tested by injection (the `sync`/`sync_dir` rows, and the
+model). Neither tests a disk that lies about flushes.

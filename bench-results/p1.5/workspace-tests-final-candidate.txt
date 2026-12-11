@@ -1,0 +1,215 @@
+   Compiling nmm-index v0.1.0 (/home/user/nmm/crates/nmm-index)
+   Compiling nmm-core v0.1.0 (/home/user/nmm/crates/nmm-core)
+   Compiling nmm-cli v0.1.0 (/home/user/nmm/crates/nmm-cli)
+    Finished `release` profile [optimized + debuginfo] target(s) in 4m 06s
+     Running unittests src/main.rs (target/release/deps/nmm-a723186eac0ede62)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/http_conn_burst.rs (target/release/deps/http_conn_burst-ebb0716194e263c7)
+
+running 1 test
+test a_burst_of_keep_alive_connections_is_served_while_all_stay_open ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.51s
+
+     Running tests/overload.rs (target/release/deps/overload-adbf313f5e35fc56)
+
+running 9 tests
+test a_grace_period_too_short_for_any_lease_is_refused ... ok
+test connections_beyond_the_cap_get_503_with_retry_after_and_are_counted ... ok
+test an_unwritable_log_does_not_stop_the_writer ... ok
+test silent_connections_are_closed_after_the_io_timeout ... ok
+test writes_beyond_the_storage_budget_get_507_and_reads_keep_working ... ok
+test descriptor_exhaustion_does_not_stop_the_server ... ok
+test commit_count_merges_bound_live_segments_between_timed_runs ... ok
+test writes_refused_for_space_are_accepted_again_once_maintenance_reclaims_it ... ok
+test maintenance_bounds_manifests_and_segments_without_losing_writes ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.26s
+
+     Running unittests src/lib.rs (target/release/deps/nmm_core-a935813c2e94aa3f)
+
+running 24 tests
+test codec::tests::bomb_and_mismatch_rejected ... ok
+test codec::tests::roundtrip_and_skip ... ok
+test fault::tests::parse_rules_and_fire_on_the_nth_hit_only ... ok
+test backend::tests::create_if_absent_is_exclusive ... ok
+test hash::tests::hex_roundtrip ... ok
+test keys::tests::rejects_traversal ... ok
+test hash::tests::tenant_keys_separate_ids ... ok
+test maintenance::tests::backstop_bounds_the_number_of_small_segments_in_any_layout ... ok
+test maintenance::tests::large_segments_are_never_merged_and_runs_must_reach_fanout ... ok
+test maintenance::tests::outputs_respect_the_target_and_work_is_bounded_per_call ... ok
+test maintenance::tests::plan_is_deterministic ... ok
+test manifest::tests::checksum_detects_tear ... ok
+test manifest::tests::manifest_with_op_decodes_under_the_phase_1_4_schema ... ok
+test outcome::tests::a_negative_remote_read_is_never_an_abort ... ok
+test outcome::tests::every_observation_maps_to_exactly_the_documented_decision ... ok
+test record::tests::decode_never_panics ... ok
+test maintenance::tests::appending_commits_behaves_like_a_counter_with_bounded_rewrites ... ok
+test record::tests::roundtrip ... ok
+test s3::tests::aws_published_vector_get_object_range ... ok
+test s3::tests::http_date ... ok
+test segment::tests::parse_never_panics ... ok
+test segment::tests::write_parse_roundtrip ... ok
+test chunker::tests::streaming_equals_in_memory ... ok
+test codec::tests::prefix_decode_matches_full_decode ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/model.rs (target/release/deps/model-798ad635d8ec8c90)
+
+running 1 test
+test random_operation_sequences_match_reference_model ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.86s
+
+     Running tests/p12_audit.rs (target/release/deps/p12_audit-ec2d1efe1708b396)
+
+running 7 tests
+test commit_across_compaction_never_publishes_dangling_chunks ... ok
+test prune_deleted_never_resurrects_a_deleted_key ... ok
+test read_fragment_is_exact_and_verified_for_every_codec ... ok
+test versions_stay_monotonic_after_prune_deleted ... ok
+test gc_grace_counts_from_supersession_not_segment_age ... ok
+test compaction_repack_keeps_the_namespace_compression_level ... ok
+test interrupted_compaction_and_gc_at_every_io_boundary ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+
+     Running tests/power_loss.rs (target/release/deps/power_loss-a9b987c839aac1b2)
+
+running 2 tests
+test simulated_power_loss_reordered_manifest_without_segment_is_detected ... ok
+test simulated_power_loss_across_every_barrier_and_torn_write ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/reconcile.rs (target/release/deps/reconcile-27468d82ceccf0d7)
+
+running 7 tests
+test remote_lost_response_is_committed_by_reading_back_our_operation_id ... ok
+test failed_directory_fsync_after_publication_is_indeterminate_never_success ... ok
+test remote_competing_writer_means_aborted_and_the_store_adopts_its_state ... ok
+test remote_unknown_outcome_blocks_commits_until_reconciled_then_recovers_in_place ... ok
+test remote_negative_read_is_not_final_the_identical_create_is_redriven ... ok
+test local_commit_outcomes_are_classified_and_match_durable_state ... ok
+test same_store_commits_again_after_an_ambiguous_commit_error ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/s3_emulated.rs (target/release/deps/s3_emulated-ad751e9aad2508b2)
+
+running 7 tests
+test ambiguous_commit_response_is_resolved_by_readback ... ok
+test conflicting_writers_exactly_one_wins ... ok
+test stale_manifest_writer_cannot_overwrite ... ok
+test ambiguous_create_checks_writer_identity_not_payload ... ok
+test compaction_and_gc_over_s3_preserves_snapshots ... ok
+test transient_5xx_is_retried_and_does_not_lose_or_duplicate ... ok
+test store_roundtrip_over_s3_with_multipart_and_group_frames ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.91s
+
+     Running tests/s3_real.rs (target/release/deps/s3_real-c4429364fd7d01d0)
+
+running 2 tests
+test real_store_roundtrip_multipart_and_two_writers ... ok
+test real_conditional_write_semantics ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/store.rs (target/release/deps/store-8d723bde020473d9)
+
+running 17 tests
+test compaction_reclaims_old_versions_while_preserving_snapshots_and_pins ... ok
+test batch_matches_serial_and_grouped_roundtrips_after_reopen ... ok
+test corruption_is_detected_never_silently_returned ... ok
+test delete_snapshot_and_asof ... ok
+test enospc_fails_cleanly_and_store_stays_usable ... ok
+test concurrent_readers_see_only_complete_commits ... ok
+test grouped_frame_corruption_is_detected ... ok
+test roundtrip_versions_dedup_ranges ... ok
+test checkpoint_opens_with_fewer_reads_and_survives_corruption_and_staleness ... ok
+test gc_never_deletes_reachable_data_and_is_resumable ... ok
+test second_writer_is_fenced ... ok
+test stalled_writer_is_fenced_by_lease_before_gc_can_hurt_it ... ok
+test torn_newest_manifest_falls_back ... ok
+test unknown_feature_refuses_to_open_and_old_configs_still_open ... ok
+test stale_writer_cannot_recreate_a_garbage_collected_manifest ... ok
+test sliding_fault_injection_is_atomic ... ok
+test concurrent_refresh_never_rewinds_or_corrupts_the_writer_state ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.27s
+
+     Running unittests src/lib.rs (target/release/deps/nmm_index-82660975cb61a579)
+
+running 11 tests
+test budget::tests::reservations_are_strict_and_released_on_drop ... ok
+test cache::tests::byte_admission_evicts_unpinned_and_rejects_when_only_pinned_remain ... ok
+test fragment::tests::line_numbers ... ok
+test fragment::tests::edits_are_local ... ok
+test fragment::tests::covers_exactly_and_bounded ... ok
+test p12_tests::evicted_but_held_partition_is_reused_not_reopened ... ok
+test side::tests::checkpoint_policy_bounds_tail ... ok
+test cache::tests::admission_waits_for_a_pin_to_be_released_then_rejects_after_the_deadline ... ok
+test side::tests::corrupt_or_unbound_checkpoint_is_rejected_and_log_replayed ... ok
+test side::tests::checkpoint_generations_match_flat_reference ... ok
+test side::tests::checkpoint_parser_survives_mutations ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s
+
+     Running tests/index.rs (target/release/deps/index-d63d3ffe6d93a20f)
+
+running 6 tests
+test search_versions_dedup_budget_exact_and_recovery ... ok
+test failed_update_leaves_partition_consistent_with_its_log ... ok
+test cross_namespace_search_is_global_bm25_over_the_union ... ok
+test update_after_crash_before_meta_save_does_not_duplicate_occurrences ... ok
+test per_namespace_lru_cache_lazy_loading_and_concurrent_readers ... ok
+test side_checkpoints_preserve_hits_across_reopen_eviction_and_corruption ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+
+     Running tests/lifecycle.rs (target/release/deps/lifecycle-998d9dc676289c5d)
+
+running 5 tests
+test corrupt_generation_costs_one_full_replay_then_is_replaced ... ok
+test cache_byte_budget_rejects_instead_of_exceeding_and_recovers ... ok
+test index_update_faults_at_every_boundary_converge_on_retry ... ok
+test concurrent_publication_eviction_and_foreign_readers_are_safe ... ok
+test checkpoint_publication_faults_never_harm_the_log_or_results ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.58s
+
+     Running tests/model_index.rs (target/release/deps/model_index-5b058abe1ffee622)
+
+running 1 test
+test index_matches_fresh_rebuild_under_faults_reopen_and_eviction ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.78s
+
+     Running tests/regressions_p14.rs (target/release/deps/regressions_p14-ec80786262d41578)
+
+running 3 tests
+test non_writer_instance_never_truncates_an_in_flight_side_log ... ok
+test writer_removes_temporary_checkpoint_leftovers_after_a_crash ... ok
+test non_writer_instance_never_writes_checkpoints ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+   Doc-tests nmm_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nmm_index
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

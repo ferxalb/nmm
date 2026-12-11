@@ -77,7 +77,10 @@ fn init_env() {
                     ANY.store(true, Ordering::Release);
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!("nmm: ignoring NMM_FAULT: {e}"),
+                Err(e) => {
+                    use std::io::Write as _;
+                    let _ = writeln!(std::io::stderr(), "nmm: ignoring NMM_FAULT: {e}");
+                }
             }
         }
     });
@@ -110,7 +113,11 @@ pub fn total_hits() -> u64 {
 fn fire(a: Action, point: &str) -> std::io::Result<()> {
     match a {
         Action::Kill => {
-            eprintln!("nmm: fault point {point}: SIGKILL");
+            {
+                use std::io::Write as _;
+                // Not `eprintln!`: a failed write to stderr must not turn the kill into a panic.
+                let _ = writeln!(std::io::stderr(), "nmm: fault point {point}: SIGKILL");
+            }
             #[cfg(unix)]
             // SAFETY: kill(2) on our own pid with a valid signal number; no memory is involved.
             unsafe {

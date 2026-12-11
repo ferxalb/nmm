@@ -1,0 +1,12 @@
+[package]
+name = "r12-oneshot"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: not a member of the NMM workspace.
+[workspace]
+
+[dependencies]
+# Exact version from the NMM Cargo.lock (via tantivy 0.27.0).
+oneshot = "=0.1.13"

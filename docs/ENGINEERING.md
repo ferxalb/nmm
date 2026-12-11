@@ -149,3 +149,88 @@ only where the result is independently testable, and the commit path is covered 
 the model, power-loss and SIGKILL tests. A mechanical split would add risk without a test
 boundary. The cache and budget extraction from `nmm-index/lib.rs` was done, because Loom needed
 it.
+
+## 6. Phase 1.5: the engineering contract
+
+The permanent rules P-1 … P-7 (`INVARIANTS.md`) are implemented by the following contract. A
+change that cannot meet one of these points needs a written exception in this section.
+
+### 6.1 Ownership and lifecycle
+
+| Object | Owner | Lifetime | Released by |
+|---|---|---|---|
+| `Store` | the process | process | drop |
+| writer lock (`LOCK`, OS file lock; local stores) | the `Store` opened with `open_local_writer` | that `Store` | drop or process exit (the OS releases it, also on SIGKILL) |
+| writer lease (a time bound, `DEFAULT_LEASE` = 600 s) | each transaction, compaction and merge | from its first segment upload to its publication | exceeding it fails the operation with `Conflict` before publication, because GC (grace = 3 × lease) may by then have reclaimed its unpublished segments |
+| `Txn` | the caller of `begin()` | until `commit()` or drop | drop discards staged segments (they become orphans, reclaimed after `grace`) |
+| pending publication (`Store::pending`) | the `Store` | from an `Unknown` outcome until `reconcile()` decides it | `reconcile()`; `begin()` calls it first |
+| merge output (`mrg-…` temp, then `seg/<id>`) | the writer thread | until its manifest is published or the call fails | a failed merge leaves an orphan segment, reclaimed after `grace` |
+| `tmp` file of `LocalBackend::create_if_absent` | the call | the call | `RemoveOnDrop` guard on every path (Phase 1.5 fix: it leaked on error paths) |
+| served connection (tiny_http) | one pool thread | until close, IO timeout or server exit | `ActiveConn` guard decrements the active count on every exit path |
+| rejected connection | the rejection thread | ≤ 250 ms drain | closed after the canned 503 |
+| index partitions, budgets | unchanged from Phase 1.4 (`CONCURRENCY.md` §3, `RESOURCE_MODEL.md`) | | |
+
+### 6.2 Deterministic state transitions separated from I/O
+
+Decisions with many cases are pure functions over observed facts, unit-tested exhaustively,
+and called by the I/O code:
+
+- `nmm_core::outcome::decide(observed, settles_on_return, lease_ok, redriven) -> Decision`:
+  the publication outcome of R-5. The I/O side (`Store::observe`, `reconcile_publication`,
+  `confirm_fence`) only gathers `Observed` and executes `Decision`.
+- `nmm_core::maintenance::plan(sizes, options, target) -> Vec<Range>`: which adjacent segments
+  merge. The I/O side (`Store::merge_segments`) copies frames and publishes.
+
+### 6.3 Threads and lock order
+
+- **Store state** (`RwLock<State>`) and the **pending publication** (`Mutex`) are leaf locks:
+  no other lock is taken while either is held, and `reconcile` drops the pending lock before
+  `refresh` takes the state lock. Backend I/O happens under the pending lock only (it
+  serialises reconcilers by design), never under the state lock except the in-memory apply.
+- **Single state-changing thread** in `nmm serve` (S-C2): commits, `reconcile`, `merge_segments`
+  run on `nmm-writer`. `checkpoint`, `gc` and `footprint` run on `nmm-maint`; they only read
+  state or delete unreferenced objects, which GC liveness (`FORMAT.md` §4) makes safe against a
+  concurrent writer.
+- `refresh()` may be called from any thread: since Phase 1.5 it never rewinds and never applies
+  on top of a state that moved (S-C1).
+
+### 6.4 Arithmetic, allocation and inputs
+
+- Sizes from disk or the network are validated before allocation (Phase 0 rule, unchanged).
+- New Phase 1.5 arithmetic on counts and bytes uses `saturating_*` where an overflow is
+  conceivable (budget sums, free-space products, nofile estimate) and plain arithmetic only
+  where the operands are bounded by construction (counters of in-process events).
+- Every new queue is bounded: the rejection queue (64), the request queue (`--queue-depth`),
+  the write wait (`--write-timeout-ms`), maintenance work per run (`--merge-max-input-bytes`,
+  `--gc-max-deletes`).
+
+### 6.5 Fault injection stays local
+
+Fault points are configured only by the `NMM_FAULT` environment variable of the process, or by
+`fault::set` in tests. No HTTP route, header or CLI flag of `nmm serve` reaches them, so a remote
+client cannot trigger one.
+
+### 6.6 `unsafe` added in Phase 1.5
+
+| ID | Where | What | Why it is sound |
+|---|---|---|---|
+| U6 | `nmm-cli/src/serve.rs` `free_bytes` | `libc::statvfs` into `MaybeUninit<statvfs>` | The path is a NUL-terminated `CString` that outlives the call; the out-pointer is a properly sized and aligned `statvfs`; the value is read (`assume_init`) only after the call returned 0. Read-only syscall; no aliasing. |
+
+No `unsafe` was added to `nmm-core` or `nmm-index`. The vendored `tiny_http` patch adds none.
+
+### 6.7 Server threads never panic on their own I/O side channels
+
+A thread of `nmm serve` (accept, rejection, connection, intake, worker, writer, indexer,
+maintenance) must not panic on a failure it does not own: a full log disk, a refused thread or a
+failed descriptor duplication. Each of these ended a thread for good in Phase 1.5 testing
+(AUDIT F15-6, F15-7). Rules:
+
+- Log with `elog!` (`serve.rs`), never `eprintln!`/`println!`, which panic when the write fails.
+- Start threads with `thread::Builder::spawn` and handle the error.
+- No `unwrap` on I/O results on these threads. The remaining `unwrap`s in `serve.rs` are of
+  three kinds. (1) Mutex poisoning of the request queue: no code that can panic runs under that
+  lock. (2) `Header::from_bytes` of ASCII values: constants, hex digests, integers. (3)
+  `serde_json` serialization of a `Value` or of a search response, which cannot fail for these
+  types: string keys only, and non-finite floats serialize as `null`.
+- A dropped reply channel is reported to the client as `indeterminate`, because the writer may
+  have committed before it went away (AUDIT F15-8).

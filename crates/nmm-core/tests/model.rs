@@ -10,6 +10,9 @@
 //! - deep verify is clean; reopen (with and without checkpoint) preserves all of the above.
 //! Seeds are deterministic; `NMM_MODEL_SEEDS` raises the number of sequences (default 64).
 //!
+//! Phase 1.5 (R-5): a failed commit no longer reopens the store. The same instance continues,
+//! and its classified result (committed, aborted, indeterminate) must match the durable state.
+//!
 //! Phase 1.4 (P0-C) adds fault-injected commits. About 1 in 6 transactions runs with an I/O
 //! error (EIO or ENOSPC) injected at one named commit boundary (`nmm_core::fault`). The error
 //! may come before or after the manifest is published. The test then reopens the store, as a
@@ -20,7 +23,7 @@
 use nmm_core::chunker::ChunkParams;
 use nmm_core::fault::{self, Action, Rule};
 use nmm_core::store::{Selector, Store, StoreConfig};
-use nmm_core::{CompactOptions, Error, GcOptions, NsPolicy};
+use nmm_core::{CompactOptions, Error, GcOptions, MergeOptions, NsPolicy};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::collections::BTreeMap;
@@ -166,6 +169,11 @@ fn check(s: &Store, m: &Model, ctx: &str) {
     }
 }
 
+static MERGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MERGED_SEGMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// GC runs that an injected fault stopped part-way.
+static GC_FAULTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn run(seed: u64) {
     let d = tempfile::tempdir().unwrap();
     let mut r = ChaCha8Rng::seed_from_u64(seed);
@@ -258,11 +266,12 @@ fn run(seed: u64) {
                 }
                 let was_empty = t.is_empty();
                 let prev_seq = m.seq;
-                const POINTS: [&str; 7] = [
+                const POINTS: [&str; 8] = [
                     "store.commit.before_manifest",
                     "backend.create_if_absent.before_sync",
                     "backend.create_if_absent.before_link",
                     "backend.create_if_absent.after_link",
+                    "backend.create_if_absent.sync_dir",
                     "store.commit.after_manifest",
                     "backend.put_file.before_rename",
                     "backend.put_file.after_rename",
@@ -283,24 +292,31 @@ fn run(seed: u64) {
                         }],
                         || t.commit(),
                     );
+                    // Phase 1.5 (R-5): the same instance keeps going; it is never reopened.
+                    // Its classified result is checked against durable state read by an
+                    // independent instance.
+                    let durable_seq = Store::open_local(d.path()).unwrap().seq();
+                    assert!(
+                        durable_seq == prev_seq || durable_seq == prev_seq + 1,
+                        "{ctx}: durable seq {durable_seq} after commit from {prev_seq} ({point})"
+                    );
+                    assert_eq!(s.seq(), durable_seq, "{ctx}: instance seq differs from durable seq ({point}, {res:?})");
+                    assert_eq!(s.reconcile_stats().pending_seq, None, "{ctx}: local outcomes never stay pending");
                     match res {
-                        Ok(ci) => ci.seq, // the boundary was not on this commit's path
-                        Err(_) => {
-                            // Ambiguous outcome: reopen and read back what is durable.
-                            drop(s);
-                            s = Store::open_local_writer(d.path()).unwrap();
-                            let now = s.seq();
-                            assert!(
-                                now == prev_seq || now == prev_seq + 1,
-                                "{ctx}: seq {now} after a failed commit from {prev_seq} ({point})"
-                            );
-                            if now == prev_seq {
-                                // not published: nothing of the transaction may be visible
-                                check(&s, &m, &format!("{ctx} after failed commit at {point}"));
-                                continue;
-                            }
-                            now
+                        // committed, possibly after reconciliation: must be durable
+                        Ok(ci) => {
+                            assert_eq!(ci.seq, durable_seq, "{ctx}: Ok but not durable ({point})");
+                            ci.seq
                         }
+                        // definitively not published
+                        Err(Error::Aborted(_)) | Err(Error::Io(_)) => {
+                            assert_eq!(durable_seq, prev_seq, "{ctx}: {point}: reported unpublished but durable");
+                            check(&s, &m, &format!("{ctx} after failed commit at {point}"));
+                            continue;
+                        }
+                        // published, durability unproven: the store follows the published state
+                        Err(Error::Indeterminate(_)) if durable_seq == prev_seq + 1 => durable_seq,
+                        Err(e) => panic!("{ctx}: {point}: unexpected outcome {e}"),
                     }
                 } else {
                     t.commit().unwrap().seq
@@ -370,7 +386,48 @@ fn run(seed: u64) {
                     m.snaps.insert(n, prev_seq);
                 }
             }
-            55..=69 => {
+            65..=69 => {
+                // Phase 1.5 (R-9): merge adjacent runs of small segments, sometimes under an
+                // injected fault. Content never changes; only the segment layout does.
+                let o = MergeOptions {
+                    small_bytes: [4 << 10, 64 << 10, 1 << 20, 64 << 20][r.random_range(0..4)],
+                    fanout: [2, 3, 8][r.random_range(0..3)],
+                    max_small: [0, 2, 16][r.random_range(0..3)],
+                    max_input_bytes: [1, u64::MAX][r.random_range(0..2)],
+                    dry_run: r.random_bool(0.05),
+                };
+                const MPOINTS: [&str; 7] = [
+                    "store.merge.before_upload",
+                    "backend.put_file.before_rename",
+                    "backend.put_file.after_rename",
+                    "store.merge.before_manifest",
+                    "backend.create_if_absent.before_link",
+                    "backend.create_if_absent.after_link",
+                    "store.commit.after_manifest",
+                ];
+                let prev = m.seq;
+                let res = if r.random_range(0..4) == 0 {
+                    let point = MPOINTS[r.random_range(0..MPOINTS.len())];
+                    let action = if r.random_bool(0.5) { Action::Eio } else { Action::NoSpace };
+                    fault::scoped(vec![Rule { point: point.into(), nth: 1, action }], || s.merge_segments(&o))
+                } else {
+                    s.merge_segments(&o)
+                };
+                let durable_seq = Store::open_local(d.path()).unwrap().seq();
+                assert!(durable_seq == prev || durable_seq == prev + 1, "{ctx}: merge moved seq {prev} -> {durable_seq}");
+                assert_eq!(s.seq(), durable_seq, "{ctx}: merge: instance vs durable seq ({res:?})");
+                if let Ok(rep) = &res {
+                    let merged = rep.groups > 0 && !rep.dry_run;
+                    assert_eq!(durable_seq, prev + merged as u64, "{ctx}: {rep:?}");
+                    if merged {
+                        assert_eq!(s.stats().unwrap().segments, rep.segments_after, "{ctx}");
+                        MERGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        MERGED_SEGMENTS.fetch_add(rep.segments_before - rep.segments_after, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                m.seq = durable_seq;
+            }
+            55..=64 => {
                 let o = CompactOptions {
                     keep_versions: [Some(1), Some(2), Some(3), None][r.random_range(0..4)],
                     keep_since_ms: None,
@@ -386,12 +443,27 @@ fn run(seed: u64) {
                 // asserts contract observables plus "whatever the store kept is exact".
             }
             70..=77 => {
-                s.gc(&GcOptions {
+                let o = GcOptions {
                     grace: Duration::ZERO,
                     keep_manifests: 2,
+                    // Phase 1.5: bounded reclamation must never delete a reachable object
+                    max_deletes: [0, 1, 3][r.random_range(0..3)],
                     ..Default::default()
-                })
-                .unwrap();
+                };
+                // Phase 1.5 (R9-4): a GC that fails part-way (ENOSPC or EIO at a delete, or while
+                // writing the GC boundary) must leave every reachable object in place; `check`
+                // below and the next GC run see the store it left.
+                const GPOINTS: [&str; 3] = ["store.gc.delete_segment", "store.gc.delete_manifest", "backend.create_if_absent.before_link"];
+                if r.random_range(0..4) == 0 {
+                    let point = GPOINTS[r.random_range(0..GPOINTS.len())];
+                    let action = if r.random_bool(0.5) { Action::Eio } else { Action::NoSpace };
+                    let nth = r.random_range(1..4);
+                    if fault::scoped(vec![Rule { point: point.into(), nth, action }], || s.gc(&o)).is_err() {
+                        GC_FAULTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    s.gc(&o).unwrap();
+                }
             }
             78..=83 => {
                 if r.random_bool(0.5) {
@@ -435,4 +507,8 @@ fn random_operation_sequences_match_reference_model() {
     for seed in first..first + n {
         run(seed);
     }
+    let (merges, merged) = (MERGES.load(std::sync::atomic::Ordering::Relaxed), MERGED_SEGMENTS.load(std::sync::atomic::Ordering::Relaxed));
+    let gc_faulted = GC_FAULTED.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("model: seeds {first}..{}: {merges} published merges removed {merged} segments; {gc_faulted} GC runs stopped by a fault", first + n);
+    assert!(n < 16 || merges > 0, "the model must exercise merges");
 }

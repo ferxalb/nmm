@@ -1,0 +1,17 @@
+# model gate on d4bc066 (store.rs and model.rs as committed; 4907c42 changes only a log call in fault.rs)
+== shard0 (NMM_MODEL_FIRST_SEED=0 NMM_MODEL_SEEDS=2500)
+test random_operation_sequences_match_reference_model ... model: seeds 0..2500: 2884 published merges removed 9939 segments; 516 GC runs stopped by a fault
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 867.14s
+EXIT 0
+== shard1 (NMM_MODEL_FIRST_SEED=2500 NMM_MODEL_SEEDS=2500)
+test random_operation_sequences_match_reference_model ... model: seeds 2500..5000: 2869 published merges removed 10147 segments; 541 GC runs stopped by a fault
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 863.92s
+EXIT 0
+== shard2 (NMM_MODEL_FIRST_SEED=5000 NMM_MODEL_SEEDS=2500)
+test random_operation_sequences_match_reference_model ... model: seeds 5000..7500: 2813 published merges removed 9873 segments; 523 GC runs stopped by a fault
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 866.04s
+EXIT 0
+== shard3 (NMM_MODEL_FIRST_SEED=7500 NMM_MODEL_SEEDS=2500)
+test random_operation_sequences_match_reference_model ... model: seeds 7500..10000: 2832 published merges removed 10459 segments; 501 GC runs stopped by a fault
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 868.89s
+EXIT 0

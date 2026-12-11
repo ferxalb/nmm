@@ -1,3 +1,26 @@
+# Phase 1.5 — Regressions, Rejected Experiments and Negative Findings
+
+Host: 4 vCPU, 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline = `e8eeafa` (Phase 1.4, binary
+`nmm-base`, sha256 `409d14e9…0c25`). Raw data: `bench-results/p1.5/`. Verdicts:
+[PHASE1.5.md](PHASE1.5.md). Every defect below has a regression test that fails before its fix.
+
+| Item | Result | Decision |
+| --- | --- | --- |
+| Ambiguous commit after a publication error (R-5) | On the baseline, after an EIO at `backend.create_if_absent.after_link` (manifest published, error returned), the next commit on the same instance failed with "manifest 2 already exists: another writer committed concurrently": the caller was told the published commit failed, and the instance could not commit again without a reopen (`bench-results/p1.5/r5-regression-on-baseline.txt`). | **Fixed**: committed / aborted / indeterminate outcomes with in-place reconciliation (`tests/reconcile.rs`). |
+| Concurrent `refresh()` could rewind the writer's in-memory state | Regression test fails 3/3 on the old logic (state 20→19 and 273→234, "manifest N already exists", missing segment) (`refresh-race-before-fix.txt`). No baseline caller runs `refresh` concurrently with commits: latent API defect. | **Fixed** (`concurrent_refresh_never_rewinds_or_corrupts_the_writer_state`). |
+| Accept thread ended on the first `accept()` error (EMFILE) | Server stopped accepting for good (`r11-emfile-on-baseline.txt`). | **Fixed** (tiny_http patch 2). |
+| Accept thread panicked when splitting a socket failed (EMFILE at `try_clone`) | Found because the patch 2 test failed intermittently (1 of 3, 1 of 15 runs): each connection costs two descriptors, so the failure depended on parity. Process alive, listener dead. | **Fixed** (patch 3). The test now runs at limits 63 and 64 and fails 4/4 without the patch (`r11-clone-emfile-before-fix.txt`). |
+| `eprintln!` panics when stderr cannot be written | With the server log on a full disk, the writer thread panicked while logging a skipped merge, and every later write failed (`writer unavailable`) until a restart. Found by the ENOSPC run (887 such responses). | **Fixed** (`elog!`). Test with stderr on `/dev/full` fails 3/3 before, passes 3/3 after (`stderr-full-*.txt`). |
+| Merges only on the timed maintenance run | Between 10 s runs a writer at ~300 commits/s accumulated thousands of live small segments, so every manifest stayed large. | **Changed**: also merge after `--merge-every-commits` (32) commits on the writer thread. |
+| GC deleted at most `max_deletes` per 10 s run | In the 6,000-commit run (cand2) GC deferred 3,986 manifests: one manifest per commit outran 100 deletions per second. | **Changed**: 200 ms catch-up runs while deletions are deferred (`sustained-cand2.jsonl`). |
+| Inline merges on the writer thread | Worst-case sequential 4 KiB PUTs: p99 latency 2.17× baseline (CI 1.87–2.42), median 0.77×, throughput 1.19×, bytes written 0.106× (cand2, 5 ABBA reps). | **Accepted cost** (tail latency for bounded manifests and 9× less I/O); the preregistered P-NI uses medians. Moving merges off the writer thread was rejected: it would need a second store-mutating thread and a new ordering argument. |
+| A short `--gc-grace-secs` with the 600 s writer lease | GC could delete the uploads of a transaction still in flight. | **Changed**: `serve` shortens the lease to grace/3 and refuses a grace under 3 s. |
+| The maintenance integration test expected ≤ 6 manifests | Merge predecessors are kept for the grace period by design (readers), so the expectation was wrong, not the code. | Test fixed (short grace in the test); RESOURCE_MODEL.md states the bound. |
+| ENOSPC before publication answered 503 | The outcome was explicit (`aborted`) but the status suggested a quick retry. | **Changed** to 507 `aborted`. |
+| RocksDB-style manifest edit log | Would bound manifest size directly. | **Rejected**: a mutable `CURRENT` pointer and a format change in a design built on immutable create-if-absent manifests (RESEARCH R15-1). |
+
+---
+
 # Phase 1.4 — Regressions, Rejected Experiments and Negative Findings
 
 Host: 4 vCPU Xeon @ 2.3 GHz (no PMU), 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline =

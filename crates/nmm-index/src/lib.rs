@@ -574,7 +574,10 @@ impl Index {
                 drop(oc);
                 if std::env::var_os("NMM_INDEX_PROFILE_OPEN").is_some() {
                     let pr = &p.profile;
-                    eprintln!(
+                    use std::io::Write as _;
+                    // Not `eprintln!`, which panics when stderr cannot be written (e.g. a full disk).
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "nmm-index open ns={ns} total_us={us} tantivy_us={} side_us={} reader_us={} ckpt={} ckpt_log={} replayed={} rejected={} wrote_ckpt={} charge={}",
                         pr.tantivy_open_us, pr.side_us, pr.reader_us, load.from_checkpoint, load.checkpoint_log_len, load.replayed_bytes, load.rejected_checkpoint, pr.wrote_checkpoint, p.charge.lock().unwrap().bytes()
                     );

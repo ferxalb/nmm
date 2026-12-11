@@ -1,0 +1,20 @@
+thread 'descriptor_exhaustion_does_not_stop_the_server' (22219) panicked at crates/nmm-cli/tests/overload.rs:101:17:
+server stopped serving after descriptor exhaustion (limit 63, round 0)
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 10.75s
+
+thread 'descriptor_exhaustion_does_not_stop_the_server' (22276) panicked at crates/nmm-cli/tests/overload.rs:101:17:
+server stopped serving after descriptor exhaustion (limit 63, round 0)
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 10.76s
+
+thread 'descriptor_exhaustion_does_not_stop_the_server' (22333) panicked at crates/nmm-cli/tests/overload.rs:101:17:
+server stopped serving after descriptor exhaustion (limit 63, round 0)
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 10.77s
+
+thread 'descriptor_exhaustion_does_not_stop_the_server' (22390) panicked at crates/nmm-cli/tests/overload.rs:101:17:
+server stopped serving after descriptor exhaustion (limit 63, round 0)
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 10.75s
+

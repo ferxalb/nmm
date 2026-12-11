@@ -1,0 +1,9 @@
+Same baseline binary (409d14e9) run three times on identical input, plus the candidate run. Fields that differ (timings excluded):
+field	lme-base.json	lme-base-repeat1.json	lme-base-repeat2.json	lme-cand.json
+context_budget.baseline_fragments.4096_tokens.mean_tokens_delivered	3884.8324468085107	3884.8324468085107	3884.8324468085107	3884.815425531915
+context_budget.baseline_fragments.8192_tokens.mean_tokens_delivered	7981.143085106383	7981.110638297872	7981.110638297872	7981.110638297872
+context_budget.nmm_fragments.4096_tokens.mean_tokens_delivered	4069.7909574468085	4069.773936170213	4069.76914893617	4069.786170212766
+context_budget.nmm_fragments.8192_tokens.mean_tokens_delivered	8165.197872340425	8165.122872340426	8165.122872340426	8165.249468085106
+index_disk_bytes	173393571	153619245	152880667	177110789
+store.physical_bytes	93099459	93097567	93098169	93100133
+store.total_ratio	2.6639366615438655	2.663990800103294	2.6639735739593333	2.6639173759289902

@@ -1,0 +1,88 @@
+warning: unused dependency `crossbeam-epoch`
+  --> Cargo.toml:12:1
+   |
+12 | crossbeam-epoch = "=0.9.21"
+   | ^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `crossbeam-epoch`
+warning: `r12-epoch` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/home/user/stores/r12-target/miri/x86_64-unknown-linux-gnu/debug/build/r12-epoch/0e82ea759a6d0b03/out/r12_epoch-0e82ea759a6d0b03)
+running 1 test
+test tests::two_threads_pin_and_flush ... warning: integer-to-pointer cast
+   --> /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/atomic.rs:204:11
+    |
+204 |         &*(ptr as *const T)
+    |           ^^^^^^^^^^^^^^^^^ integer-to-pointer cast
+    |
+    = help: this program is using integer-to-pointer casts or (equivalently) `ptr::with_exposed_provenance`, which means that Miri might miss pointer bugs in this program
+    = help: see https://doc.rust-lang.org/nightly/std/ptr/fn.with_exposed_provenance.html for more details on that operation
+    = help: to ensure that Miri does not miss bugs in your program, use Strict Provenance APIs (https://doc.rust-lang.org/nightly/std/ptr/index.html#strict-provenance, https://crates.io/crates/sptr) instead
+    = help: you can then set `MIRIFLAGS=-Zmiri-strict-provenance` to ensure you are not relying on `with_exposed_provenance` semantics
+    = help: alternatively, `MIRIFLAGS=-Zmiri-permissive-provenance` disables this warning
+    = note: this is on thread `tests::two_thre`
+    = note: stack backtrace:
+            0: <crossbeam_epoch::internal::Local as crossbeam_epoch::Pointable>::deref::<'_>
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/atomic.rs:204:11: 204:28
+            1: crossbeam_epoch::Shared::<'_, crossbeam_epoch::internal::Local>::deref
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/atomic.rs:1414:9: 1414:22
+            2: crossbeam_epoch::sync::list::List::<crossbeam_epoch::internal::Local>::insert
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/sync/list.rs:176:41: 176:58
+            3: crossbeam_epoch::internal::Local::register
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/internal.rs:348:13: 348:65
+            4: crossbeam_epoch::Collector::register
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/collector.rs:45:9: 45:30
+            5: tests::two_threads_pin_and_flush
+                at src/lib.rs:15:17: 15:29
+            6: tests::two_threads_pin_and_flush::{closure#0}
+                at src/lib.rs:13:35: 13:35
+error: Undefined Behavior: trying to retag from <128175> for SharedReadWrite permission at alloc39277[0x8], but that tag does not exist in the borrow stack for this location
+   --> /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/internal.rs:567:9
+    |
+567 |         &*local_ptr
+    |         ^^^^^^^^^^^ this error occurs as part of retag at alloc39277[0x0..0x180]
+    |
+    = help: this indicates a potential bug in the program: it performed an invalid operation, but the Stacked Borrows rules it violated are still experimental
+    = help: see https://github.com/rust-lang/unsafe-code-guidelines/blob/master/wip/stacked-borrows.md for further information
+help: <128175> was created by a SharedReadWrite retag at offsets [0x0..0x8]
+   --> src/lib.rs:24:17
+    |
+ 24 |                 h.pin().flush();
+    |                 ^^^^^^^
+    = note: this is on thread `tests::two_thre`
+    = note: stack backtrace:
+            0: <crossbeam_epoch::internal::Local as crossbeam_epoch::sync::list::IsElement<crossbeam_epoch::internal::Local>>::element_of
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/internal.rs:567:9: 567:20
+            1: <crossbeam_epoch::sync::list::Iter<'_, crossbeam_epoch::internal::Local, crossbeam_epoch::internal::Local> as std::iter::Iterator>::next
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/sync/list.rs:290:37: 290:53
+            2: crossbeam_epoch::internal::Global::try_advance
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/internal.rs:245:22: 245:45
+            3: crossbeam_epoch::internal::Global::collect
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/internal.rs:200:28: 200:51
+            4: crossbeam_epoch::internal::Local::pin
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/internal.rs:453:17: 453:46
+            5: crossbeam_epoch::LocalHandle::pin
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crossbeam-epoch-0.9.21/src/collector.rs:81:18: 81:37
+            6: tests::two_threads_pin_and_flush::{closure#0}
+                at src/lib.rs:24:17: 24:24
+            7: std::thread::scope::<'_, {closure@src/lib.rs:16:28: 16:31}, ()>::{closure#0}
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/thread/scoped.rs:158:51: 158:60
+            8: <std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@src/lib.rs:16:28: 16:31}, ()>::{closure#0}}> as std::ops::FnOnce<()>>::call_once
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic/unwind_safe.rs:272:9: 272:19
+            9: std::panicking::catch_unwind::do_call::<std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@src/lib.rs:16:28: 16:31}, ()>::{closure#0}}>, ()>
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/panicking.rs:583:43: 583:46
+            10: std::panicking::catch_unwind::<(), std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@src/lib.rs:16:28: 16:31}, ()>::{closure#0}}>>
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/panicking.rs:551:19: 551:77
+            11: std::panic::catch_unwind::<std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@src/lib.rs:16:28: 16:31}, ()>::{closure#0}}>, ()>
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/panic.rs:359:14: 359:40
+            12: tests::two_threads_pin_and_flush
+                at src/lib.rs:16:9: 26:11
+            13: tests::two_threads_pin_and_flush::{closure#0}
+                at src/lib.rs:13:35: 13:35
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+error: aborting due to 1 previous error; 1 warning emitted
+error: test failed, to rerun pass `--lib`
+Caused by:
+  process didn't exit successfully: `/root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin/cargo-miri runner /home/user/stores/r12-target/miri/x86_64-unknown-linux-gnu/debug/build/r12-epoch/0e82ea759a6d0b03/out/r12_epoch-0e82ea759a6d0b03` (exit status: 1)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
