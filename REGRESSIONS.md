@@ -1,3 +1,19 @@
+# Phase 1.2 — Regressions, Rejected Experiments and Negative Findings
+
+Phase 1.2 numbers are on a 4-vCPU Xeon (not the 2-vCPU host of Phase 1.1); baseline = `0632def`
+plus the A6 arena fix (without it the baseline cannot index on this host). Formal latency
+comparisons are in `BENCHMARKS.md` §Phase 1.2.
+
+| Item | Result | Decision |
+|---|---|---|
+| Baseline test suite on 4 vCPU | 2 index tests fail (Tantivy arena < 15 MB/thread) | Defect A6, fixed |
+| Smaller initial Tantivy top-k (k + slack instead of `max(4k,16)`) | First version: trajs text p95 regressed (budget skips forced re-search). Filtered version: 4/4000 tuning hit lists differ at equal-score top-k boundaries | **Rejected**, reverted; Phase 1.1 rule kept |
+| Trained zstd dictionaries per 64 KiB chunk (H-B1) | Held-out: 0.45× (trajs_extra) and 0.90× (swesmith) of grouped 4 MiB frames' ratio | **Rejected** |
+| Prefix-decoded fetch, cached visibility resolve, serial single-run reads | Hit lists identical to baseline (4000/4000 tuning) | Accepted (see BENCHMARKS for held-out reps) |
+| Cross-namespace search | New capability; single-namespace hit lists unchanged (4000/4000) | Accepted |
+
+---
+
 # NMM — Phase 0 / Phase 1 / Phase 1.1 Regression Matrix (`REGRESSIONS.md`)
 
 > **Auto-generated** from `bench-results/p1.1/*.json` by `python3 bench/report_p11.py`.

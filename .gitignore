@@ -27,3 +27,4 @@ rustc-ice-*.txt
 /bench-data/
 /bench-results/raw-tmp/
 *.nmm-store/
+__pycache__/

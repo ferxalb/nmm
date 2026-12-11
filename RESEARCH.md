@@ -168,3 +168,26 @@ Status legend:
 - **Direct implication for NMM:**
   - Phase 0 compared NMM's fragment-level BM25 only against a **whole-session** BM25 baseline.
   - In Phase 1.1, we must also compare against a **stronger fragment-level / turn-level BM25 baseline** (e.g. fixed-window or turn-level BM25 and standalone Tantivy) at identical token budgets, and explicitly verify **citation correctness** (every returned `nmm://...#bytes=a-b&root=...` reference re-fetches exact bytes matching the store and root hash).
+
+---
+
+# Phase 1.2 — Evidence Ledger (2026-12-11)
+
+Each row links a technique to its primary source and to the NMM measurement that accepted or
+rejected it. "Read" means the primary source was fetched and read in Phase 1.2; numbers in the
+last column are NMM's own measurements (raw files under `bench-results/p1.2/`).
+
+| # | Technique / question | Primary source (read) | What the source says | NMM measurement & decision |
+|---|---|---|---|---|
+| L1 | GC fencing of stale writers | SlateDB RFC 0026 `rfcs/0026-garbage-collector-boundary.md` (draft) | Inclusive, monotonic boundary; GC durably raises it to ≥ i before deleting id i; a writer reports success for id i only after observing boundary < i; "increase `min_age`" alone rejected as a fix; boundary reads must bypass caches. | NMM's `gc/boundary` (Phase 1.1) matches the two invariants. Phase 1.2 found a *different* gap the RFC does not cover: segment age was measured from segment mtime, not from manifest supersession (A4, `AUDIT.md`). Fixed; regression test `gc_grace_counts_from_supersession_not_segment_age`. |
+| L2 | Random access in compressed data | zstd `contrib/seekable_format` spec v0.1.0 | Independent frames + skippable seek table (8–12 B/entry, 9 B footer); a range read decodes whole frames; no frame-size guidance. | NMM already stores independent frames with an offset table in the segment. Phase 1.2 adds *prefix* decoding (stop at the last needed byte, `codec::decompress_prefix`) which the seekable format does not do: fetch stage 295 → 246 µs (source), grouped trajs text p95 6.49 → 4.47 ms (single runs; formal reps in `BENCHMARKS.md`). Verification kept: delivered bytes are checked against the fragment BLAKE3, fallback to whole-chunk content-ID verification. |
+| L3 | Global BM25 across partitions | Tantivy 0.27 `Bm25StatisticsProvider`, `Searcher::search_with_statistics_provider` | Provider supplies `total_num_tokens(field)`, `total_num_docs()`, `doc_freq(term)`; used to "adjust the statistics used in computing BM25 scores". | Used to define cross-namespace ranking: BM25 with statistics summed over the selected partitions = BM25 over the union. Exact top-k by watermark merge. Tested against a reference namespace holding the union (`cross_namespace_search_is_global_bm25_over_the_union`). |
+| L4 | Chunk → block grouping | Hugging Face Xet, "From Chunks to Blocks" (2025-02-12) | ~64 KB chunks bundled after dedup into blocks ≤ 64 MB (≈1000× fewer CAS entries); 0.1 % "key chunks" for a global dedup index. Compression not described. | NMM grouped frames (`ZstdGroup`, 4 MiB) are the same idea applied to compression context. 24.86× on trajs reproduced exactly. Larger groups raise read cost (fetch decodes up to the needed byte of a 4 MiB frame). |
+| L5 | Content-defined chunking speed | FastCDC, USENIX ATC'16 | ~10× Rabin, ~3× Gear/AE, near-Rabin dedup; cut-point skipping + normalized chunking. | NMM uses FastCDC (64 KiB avg). Share of ingest CPU: see the Workstream A profile in `BENCHMARKS.md`. |
+| L6 | Trained dictionaries vs grouping (H-B1) | zstd dictionary training (ZDICT, `zstd --train`) | Dictionaries help small independent inputs. | **Rejected.** Held-out ratio of best dictionary (112 KiB) per 64 KiB chunk vs grouped 4 MiB frames: 11.17× vs 25.01× on trajs_extra (0.45), 6.64× vs 7.35× on swesmith (0.90). Acceptance (≥ 0.8 on both) failed. `bench-results/p1.2/dict-vs-group.json`. |
+| L7 | Small-write latency over TCP | RFC 896 (Nagle), RFC 1122 §4.2.3.2 (delayed ACK) | Nagle holds a small segment until outstanding data is ACKed; receivers may delay ACKs (≤ 500 ms, typically 40 ms on Linux). | tiny_http writes headers and body separately → every keep-alive response waited ~40 ms. TCP_NODELAY: source HTTP p95 44.0 → 1.48 ms. |
+| L8 | Exactness of top-k with smaller candidate pools | Block-Max WAND (Ding & Suel 2011; Grand et al. ECIR 2020) | BMW is exact for the requested k; ties at the k boundary are broken by doc order. | A smaller initial k (k + slack) changed equal-score boundary choices in 4/4000 tuning hit lists → **rejected**, Phase 1.1 `(4k).max(16)` kept (`REGRESSIONS.md`). |
+
+Not yet acted on (documented, no measurement): VCDIFF/Git-pack deltas for repository history
+(history ratio is already dominated by exact-chunk dedup), RocksDB pipelined writes (see Workstream A profile), CrashMonkey/ACE-style bounded workload enumeration
+(Phase 1.2 uses fault injection at every I/O boundary plus a randomized reference model instead).
