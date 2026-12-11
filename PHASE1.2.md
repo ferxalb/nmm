@@ -118,6 +118,13 @@ fragments: 9.8 ms HTTP p95) and cross-namespace (10.7 ms HTTP p95). 10M fragment
 - Index-build time on this VM varies ~70 % run to run (writeback); index timings are indicative.
 - Windows tests not executed; macOS not compiled; no real S3/R2 evidence.
 - Index format migration not fault-tested.
+- Partition-cache misses are expensive: with `NMM_INDEX_CACHE_NS=2` and queries cycling over 8
+  namespaces of the 5.5M store, p95 is 384 ms (vs 4.9 ms with the default 64-partition cache);
+  each miss re-opens the Tantivy index and replays the namespace side log. Results stay identical
+  (0 of 1,200 hit lists differ) and peak RSS is lower (1.0 vs 1.49 GB). The cache must cover the
+  working set; a persisted side-table snapshot would remove the replay (not done).
+- Not executed in Phase 1.2: MS MARCO / BEIR, Lucene and FTS5 re-runs (Phase 1.1 FTS5 results stand,
+  unverified here), 10M fragments, real S3/R2.
 
 ## 7. Infrastructure blockers
 

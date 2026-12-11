@@ -187,6 +187,13 @@ Hit lists identical between the two (0 differing, every rep).
 Targets: ≤ 20 ms p95 at scale is met at 5.5M fragments, single-namespace (largest namespace, 1.45M
 fragments: 9.8 ms HTTP p95) and cross-namespace (10.7 ms HTTP p95). 10M fragments not measured.
 
+### 1.6 Bounded partition cache under churn
+
+`bench/p12/cache_churn.py`, 5.5M store, 1,200 refs-only queries round-robin over 8 namespaces
+(`cache-churn.json`): cache of 2 partitions → p95 384.5 ms, peak RSS 1,023 MiB; default cache
+(64) → p95 4.9 ms, peak RSS 1,489 MiB; **0 differing hit lists**. A miss costs a partition open
+plus side-log replay.
+
 ## 2. Ingest and reconstruction (Workstream A)
 
 `nmm bench ingest` (fresh store, **cold input**: input page cache dropped before timing; MB/s =
