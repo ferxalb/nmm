@@ -794,10 +794,19 @@ fn search(
     // Per-stage breakdown (engine-measured): index (Tantivy top-k), resolve (fragment -> visible
     // occurrence), fetch (CAS read + decode + verify). Summed over the measured pass.
     let stage = std::cell::RefCell::new([0u64; 4]);
+    let occ = std::cell::RefCell::new(0u64);
+    let objs = std::cell::RefCell::new(HashMap::<String, Vec<u8>>::new());
+    let source_contains = |src: &str, hk: &str, hv: u64, off: u64, len: u32| -> bool {
+        let Ok(frag) = s.get_bytes(ns, hk, Selector::Version(hv)).map(|b| b[off as usize..off as usize + len as usize].to_vec()) else { return false };
+        let mut m = objs.borrow_mut();
+        let body = m.entry(src.to_string()).or_insert_with(|| s.get_bytes(ns, src, Selector::Latest).unwrap_or_default());
+        !frag.is_empty() && body.windows(frag.len()).any(|w| w == &frag[..])
+    };
     let run = |fetch: bool, budget: usize| -> Result<(Vec<f64>, u64, u64, u64, (Vec<u64>, Vec<u64>))> {
         *stage.borrow_mut() = [0; 4];
         let mut lat = Vec::new();
         let mut success = 0;
+        let mut success_occ = 0u64;
         let mut delivered = 0;
         let mut io_before = s.backend().io_stats().read_bytes;
         let mut io_bytes = 0;
@@ -824,6 +833,13 @@ fn search(
             if resp.hits.iter().any(|h| &h.key == key) {
                 success += 1;
             }
+            // Capability-equivalent known-item metric (Phase 1.2): fragment dedup reports a shared
+            // fragment once, under its first visible occurrence, so the query's source object may
+            // hold the hit only as one of `also_in`. Count a hit if the source object contains the
+            // hit's bytes (same rule as the standalone-Tantivy baseline). Outside the timed region.
+            if resp.hits.iter().any(|h| &h.key == key || source_contains(key, &h.key, h.version, h.offset, h.len)) {
+                success_occ += 1;
+            }
             delivered += resp.delivered_bytes;
             let mut keys_seen = HashSet::new();
             let mut full = 0u64;
@@ -839,6 +855,7 @@ fn search(
             full_object_bytes.push(full);
             full_object_stored.push(full_c);
         }
+        *occ.borrow_mut() = success_occ;
         Ok((lat, success, delivered, io_bytes, (full_object_bytes, full_object_stored)))
     };
     let mut out = json!({"experiment": "search", "store": store_dir.display().to_string(), "ns": ns, "queries": queries.len(), "k": k,
@@ -868,14 +885,18 @@ fn search(
     let stage_json = |st: [u64; 4], n: usize| json!({"index_us_mean": st[0] as f64 / n as f64, "resolve_us_mean": st[1] as f64 / n as f64,
         "fetch_us_mean": st[2] as f64 / n as f64, "engine_total_us_mean": st[3] as f64 / n as f64});
     let (lat_refs, succ_refs, _, _, _) = run(false, 0)?;
+    let occ_refs = *occ.borrow();
     let stage_refs = stage_json(*stage.borrow(), lat_refs.len());
     let (lat_text, succ_text, deliv, io, (full, full_c)) = run(true, budget)?;
+    let occ_text = *occ.borrow();
     let stage_text = stage_json(*stage.borrow(), lat_text.len());
     let full_sum: u64 = full.iter().sum();
     let full_c_sum: u64 = full_c.iter().sum();
-    out["warm_refs_only"] = json!({"latency": lat_summary(&lat_refs), "known_item_success_at_k": succ_refs as f64 / queries.len() as f64, "stages": stage_refs});
+    out["warm_refs_only"] = json!({"latency": lat_summary(&lat_refs), "known_item_success_at_k": succ_refs as f64 / queries.len() as f64,
+        "known_item_success_at_k_occurrence": occ_refs as f64 / queries.len() as f64, "stages": stage_refs});
     out["warm_text_stages"] = stage_text;
     out["warm_with_text"] = json!({"latency": lat_summary(&lat_text), "budget_bytes": budget, "known_item_success_at_k": succ_text as f64 / queries.len() as f64,
+        "known_item_success_at_k_occurrence": occ_text as f64 / queries.len() as f64,
         "delivered_bytes_total": deliv, "store_bytes_read_total": io, "full_hit_objects_bytes_total": full_sum,
         "full_hit_objects_compressed_bytes_total": full_c_sum,
         "transfer_reduction_vs_full_objects_uncompressed": 1.0 - io as f64 / full_sum.max(1) as f64,
@@ -975,23 +996,32 @@ fn standalone_tantivy_baseline(s: &Store, ns: &str, queries: &[(String, String, 
     let parser = tantivy::query::QueryParser::for_index(&idx, vec![f_body]);
     let mut lat = Vec::new();
     let mut success = 0;
+    let mut success_occ = 0u64;
+    let mut srcs: HashMap<String, String> = HashMap::new();
     for pass in 0..2 {
         for (qt, key, _) in queries {
             let (tq, _) = parser.parse_query_lenient(qt);
             let t = Instant::now();
             let top = searcher.search(&tq, &tantivy::collector::TopDocs::with_limit(k).order_by_score())?;
             let mut hit_key = false;
+            let mut bodies = Vec::new();
             for (_, addr) in top {
                 let d: tantivy::TantivyDocument = searcher.doc(addr)?;
-                let _body = d.get_first(f_body).and_then(|v| v.as_str());
+                let body = d.get_first(f_body).and_then(|v| v.as_str()).map(str::to_owned);
                 if d.get_first(f_key).and_then(|v| v.as_str()) == Some(key.as_str()) {
                     hit_key = true;
                 }
+                bodies.push(body);
             }
             if pass == 1 {
                 lat.push(t.elapsed().as_secs_f64() * 1e3);
                 if hit_key {
                     success += 1;
+                }
+                // capability-equivalent rule (see the NMM run): the source object contains the hit text
+                let src = srcs.entry(key.clone()).or_insert_with(|| String::from_utf8_lossy(&s.get_bytes(ns, key, Selector::Latest).unwrap_or_default()).into_owned());
+                if hit_key || bodies.iter().flatten().any(|b| !b.is_empty() && src.contains(b.as_str())) {
+                    success_occ += 1;
                 }
             }
         }
@@ -1000,7 +1030,8 @@ fn standalone_tantivy_baseline(s: &Store, ns: &str, queries: &[(String, String, 
         "docs": n,
         "build_s": build_s,
         "disk_bytes": disk_bytes,
-        "warm_with_text": {"latency": lat_summary(&lat), "known_item_success_at_k": success as f64 / queries.len() as f64},
+        "warm_with_text": {"latency": lat_summary(&lat), "known_item_success_at_k": success as f64 / queries.len() as f64,
+            "known_item_success_at_k_occurrence": success_occ as f64 / queries.len() as f64},
         "note": "standalone Tantivy: latest versions only, no fragment dedup, text stored in Tantivy doc store",
     }))
 }
