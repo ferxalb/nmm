@@ -1,0 +1,11 @@
+{
+ "experiment": "B-C1 compaction re-encode level (real data)",
+ "input": "first 400 instance directories of bench-data/trajectories (9,084 files, 594,271,427 B), namespace policy zstd-9, group 4 MiB, store default level 3",
+ "procedure": "put (put_files); rm every second file in sorted order (4,542 keys); compact --keep-versions 1 --prune-deleted --min-sparsity 0; compare stats physical with a fresh store holding only the survivors",
+ "physical_before_delete_MiB": 23.09,
+ "compacted_baseline_MiB": 16.76,
+ "compacted_fixed_MiB": 14.27,
+ "fresh_survivors_MiB": 13.93,
+ "verify_after_fixed_compaction": "OK",
+ "binaries": {"baseline": "store.rs at 3758333 (before B-C1)", "fixed": "this commit"}
+}

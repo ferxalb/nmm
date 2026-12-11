@@ -270,3 +270,69 @@ fn read_fragment_is_exact_and_verified_for_every_codec() {
         }
     }
 }
+
+/// B-C1: compaction re-packs the live members of a partially-live group frame (and re-encodes
+/// single survivors) with the *store default* zstd level instead of the namespace policy's level,
+/// so a grouped high-level namespace silently lost compression after `compact` (measured on 400
+/// real trajectory directories: 16.76 MiB after compaction vs 13.93 MiB for a fresh store of the
+/// survivors). The compacted store must be about as small as a fresh store of the survivors.
+#[test]
+fn compaction_repack_keeps_the_namespace_compression_level() {
+    use nmm_core::{BatchItem, NsPolicy};
+    let policy = || NsPolicy { zstd_level: Some(19), group_bytes: Some(2 << 20), ..Default::default() };
+    // Store default level 1: its 512 KiB window cannot see matches 600 KB back; level 19's can.
+    let base = StoreConfig { zstd_level: 1, ..cfg() };
+    let rnd = |seed: u64, n: usize| -> Vec<u8> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; b'a' + (x % 26) as u8 }).collect()
+    };
+    // pair k: `a` = 600 KB of random letters, `b` = `a` with one byte changed every 2 KB (no
+    // shared chunks, so no dedup, but long matches 600 KB back); `c` = small filler, deleted later.
+    let file = |k: u64, which: char| -> Vec<u8> {
+        let mut a = rnd(k + 1, 600_000);
+        match which {
+            'a' => a,
+            'b' => {
+                for j in (0..a.len()).step_by(2048) {
+                    a[j] = b'#';
+                }
+                a
+            }
+            _ => rnd(1_000 + k, 30_000),
+        }
+    };
+    let keys: Vec<(String, u64, char)> = (0..3u64).flat_map(|k| ['a', 'b', 'c'].map(|w| (format!("run/p{k}{w}"), k, w))).collect();
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), base.clone()).unwrap();
+    Store::set_policy(d.path(), "t", policy()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    // put_batch is the path that forms group frames (streaming `put` never groups).
+    let datas: Vec<Vec<u8>> = keys.iter().map(|(_, k, w)| file(*k, *w)).collect();
+    let mut t = s.begin().unwrap();
+    t.put_batch("t", &keys.iter().zip(&datas).map(|((key, _, _), d)| BatchItem { key, data: d, meta: vec![] }).collect::<Vec<_>>()).unwrap();
+    t.commit().unwrap();
+    let mut t = s.begin().unwrap();
+    for (key, _, w) in &keys {
+        if *w == 'c' {
+            t.delete("t", key).unwrap();
+        }
+    }
+    t.commit().unwrap();
+    let rep = s.compact(&CompactOptions { keep_versions: Some(1), prune_deleted: true, min_sparsity: 0.0, ..Default::default() }).unwrap();
+    assert!(rep.segments_rewritten > 0);
+    let compacted = s.stats().unwrap().physical_bytes;
+    for (key, k, w) in &keys {
+        if *w != 'c' {
+            assert_eq!(s.get_bytes("t", key, Selector::Latest).unwrap(), file(*k, *w));
+        }
+    }
+    let f = tempfile::tempdir().unwrap();
+    Store::init_local(f.path(), base).unwrap();
+    Store::set_policy(f.path(), "t", policy()).unwrap();
+    let s2 = Store::open_local_writer(f.path()).unwrap();
+    let mut t = s2.begin().unwrap();
+    t.put_batch("t", &keys.iter().zip(&datas).filter(|((_, _, w), _)| *w != 'c').map(|((key, _, _), d)| BatchItem { key, data: d, meta: vec![] }).collect::<Vec<_>>()).unwrap();
+    t.commit().unwrap();
+    let fresh = s2.stats().unwrap().physical_bytes;
+    assert!((compacted as f64) <= fresh as f64 * 1.10, "compacted {compacted} B vs fresh {fresh} B: repack lost the namespace level");
+}

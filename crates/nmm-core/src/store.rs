@@ -649,7 +649,10 @@ impl Store {
 
             let mut v_before = 0u64;
             let mut v_after = 0u64;
-            let mut live_chunks: HashSet<Hash32> = HashSet::new();
+            // live chunk -> zstd level to use if compaction must re-encode it: the highest level among
+            // the namespace policies of the retained objects referencing it (chunk ids are not
+            // namespace-scoped). Phase 1.2: re-encoding used the store default level (B-C1).
+            let mut live_chunks: HashMap<Hash32, i32> = HashMap::new();
             let mut recs: Vec<Record> = Vec::new();
 
             for m_ns in st.objects.values() {
@@ -708,7 +711,8 @@ impl Store {
                             });
                         } else {
                             for c in o.chunks.iter() {
-                                live_chunks.insert(c.id);
+                                let lvl = self.policy(&o.ns).1;
+                                live_chunks.entry(c.id).and_modify(|l| *l = (*l).max(lvl)).or_insert(lvl);
                             }
                             recs.push(Record::Put(PutRecord {
                                 ns: o.ns.clone(),
@@ -751,7 +755,7 @@ impl Store {
             let mut live_b = 0u64;
             for e in &ft.entries {
                 total_b += e.ulen as u64;
-                if live_chunks.contains(&e.id) && !covered.contains(&e.id) {
+                if live_chunks.contains_key(&e.id) && !covered.contains(&e.id) {
                     live_b += e.ulen as u64;
                 }
             }
@@ -761,7 +765,7 @@ impl Store {
             if ft.records.is_empty() && dead_frac < opts.min_sparsity && live_b > 0 {
                 kept_segs.push(sref.clone());
                 for e in &ft.entries {
-                    if live_chunks.contains(&e.id) {
+                    if live_chunks.contains_key(&e.id) {
                         covered.insert(e.id);
                     }
                 }
@@ -838,7 +842,7 @@ impl Store {
                         j += 1;
                     }
                     let group = &ft.entries[i..j];
-                    let live_members: Vec<&segment::Entry> = group.iter().filter(|m| live_chunks.contains(&m.id) && !covered.contains(&m.id)).collect();
+                    let live_members: Vec<&segment::Entry> = group.iter().filter(|m| live_chunks.contains_key(&m.id) && !covered.contains(&m.id)).collect();
                     if !live_members.is_empty() {
                         let mut raw = vec![0u8; e.clen as usize];
                         self.backend.read_at(&skey, e.off, &mut raw)?;
@@ -862,7 +866,7 @@ impl Store {
                                     members.push((m.id, m.ulen));
                                 }
                                 let mut out = Vec::new();
-                                if codec::compress_group(&cat, self.cfg.zstd_level, &mut out) {
+                                if codec::compress_group(&cat, live_members.iter().map(|m| live_chunks[&m.id]).max().unwrap_or(self.cfg.zstd_level), &mut out) {
                                     let w = open_writer(&mut cur_writer, &staging, wid)?;
                                     w.append_group(&members, &out)?;
                                 } else {
@@ -870,7 +874,7 @@ impl Store {
                                     for m in &live_members {
                                         let sl = &frame[m.inner as usize..(m.inner + m.ulen) as usize];
                                         let mut o = Vec::new();
-                                        let c = codec::compress(sl, self.cfg.zstd_level, self.cfg.entropy_probe, &mut o);
+                                        let c = codec::compress(sl, live_chunks[&m.id], self.cfg.entropy_probe, &mut o);
                                         let payload = if c == Codec::Raw { sl } else { &o };
                                         w.append(m.id, c, payload, m.ulen)?;
                                     }
@@ -879,7 +883,7 @@ impl Store {
                                 let m = live_members[0];
                                 let sl = &frame[m.inner as usize..(m.inner + m.ulen) as usize];
                                 let mut o = Vec::new();
-                                let c = codec::compress(sl, self.cfg.zstd_level, self.cfg.entropy_probe, &mut o);
+                                let c = codec::compress(sl, live_chunks[&m.id], self.cfg.entropy_probe, &mut o);
                                 let payload = if c == Codec::Raw { sl } else { &o };
                                 let w = open_writer(&mut cur_writer, &staging, wid)?;
                                 w.append(m.id, c, payload, m.ulen)?;
@@ -894,7 +898,7 @@ impl Store {
                     }
                     i = j;
                 } else {
-                    if live_chunks.contains(&e.id) && !covered.contains(&e.id) {
+                    if live_chunks.contains_key(&e.id) && !covered.contains(&e.id) {
                         let mut raw = vec![0u8; e.clen as usize];
                         self.backend.read_at(&skey, e.off, &mut raw)?;
                         let w = open_writer(&mut cur_writer, &staging, wid)?;
