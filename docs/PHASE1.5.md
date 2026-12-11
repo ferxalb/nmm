@@ -76,9 +76,26 @@ maintenance on (grace 30 s): obsolete bytes peaked at 49.5 MB against the config
 105.3 MB after equilibrium; growth of the total store tracked live data within 10 %; no upward
 trend in obsolete bytes; 48,092 PUTs, 0 errors.
 
-**R9-3 <<R93STATUS>>** (primary statistic per amendment M1, `r9/mix.jsonl`, `bench/p15/r9_mix.sh`).
+**R9-3 FAIL** (primary statistic per amendment M1, `r9/mix.jsonl`, `bench/p15/r9_mix.sh`).
 
-<<R93>>
+Five ABBA reps of 300 s at 600 req/s (2 % PUTs, about 3,500–3,700 acknowledged PUTs per run,
+the same count for both binaries within a rep), each on a fresh copy of the same scale store:
+
+| | baseline | candidate |
+|---|---|---|
+| server `write_bytes` per acknowledged PUT, per rep | 236 / 197 / 227 / 236 / 223 KB | 178 / 186 / 173 / 172 / 174 KB |
+| ratio of means (candidate / baseline) | | **0.789**, 95 % CI [0.744, 0.865] |
+| threshold | | ≤ 0.2 — **not met** |
+
+(`r9/mix.jsonl`, `r9/mix-pni.json`, server metrics and client results in `r9/mix-raw/`.)
+
+Why H2 does not hold here: H2 assumed that manifest bytes dominate the bytes written per commit.
+That is true for an empty store written by sequential small PUTs (the secondary measurement
+below, ratio 0.106), but not on the scale store under the mixed load. In the candidate's rep 4,
+3,325 group commits wrote about 630 MB while live manifests averaged about 15 KB
+(`nmm_store_manifest_bytes` 1.89 MB over 127 manifests), so manifests account for roughly
+50 MB **[modelled]**. Most of the rest is the per-commit index update, which Phase 1.5 did not
+change. Per-file attribution was not measured (no per-file I/O accounting on this host).
 
 *Secondary, worst case* (not a gate; `r9/sustained.jsonl`, 5 ABBA reps, 6,000 sequential 4 KiB
 PUTs, one group commit each, `nmm-cand4`):
@@ -133,8 +150,8 @@ Every confirmed defect has a test that failed before its fix: R-5 reopen, the re
 | ID | Status | Result |
 |---|---|---|
 | V1 | **DEFERRED — EXTERNAL VALIDATION REQUIRED** | Not run here and no abbreviated soak was run or counted (amendment M2). Harness, configuration, criteria and limits: [V1_ENDURANCE_HANDOFF.md](V1_ENDURANCE_HANDOFF.md). |
-| V2 | <<V2STATUS>> | <<V2>> |
-| V3 | <<V3STATUS>> | <<V3>> |
+| V2 | **PASS** | `sigkill_points.py` on `nmm-final` (`crash/sigkill-final.json`), serve with maintenance every 1 s, GC grace 6 s, checkpoints every 20 updates, 4 writers; SIGKILL at the 1st, 3rd and 40th hit of every instrumented point (commit, reconcile, merge, GC, index). 49 of 57 point/hit pairs reached: 0 lost acknowledged writes, 0 verify errors before and after `gc`, index caught up, 0 missing searches; 17 writes whose response was lost were found durable. Not reached in the 60 s window (reported, not passed): `index.ckpt.create`@40, `before_sync`@3/40, `before_rename`@1/40, `after_rename`@1/3/40. Earlier run on `e7cc51a`: 44 of 51, same invariants (`crash/sigkill.json`). SIGKILL does not test power loss. |
+| V3 | **PASS** | = R9-4. On `nmm-final` (`disk-final/`): real ENOSPC on a 40 MiB tmpfs (326 × 200, 1,174 × 507 `aborted`) and 8 injected EIO/ENOSPC faults at commit fsync, directory fsync, segment upload, post-publication, merge upload, merge publication, GC segment and GC manifest delete. 9/9: every fault fired, 0 lost acknowledged writes, 0 partial objects, 0 failures without an explicit outcome, writes recover (40/40), deep verify clean before and after `gc`. Table: FAILURE_MODEL.md §5. |
 | V4 | = R11-3 | see §3 |
 | V5 | **FAIL** | see below |
 | V6 | **PARTIAL** | see below |
@@ -188,7 +205,7 @@ difference (0.993), so these are recorded as single observations only.
 | ID | Risk | Likelihood | Impact | Mitigation / next step |
 |---|---|---|---|---|
 | R-15 | crossbeam-epoch 0.9.21 Stacked Borrows violation (fixed on `main` only) and unreleased ordering fixes #1355/#1363 | low | medium | update to 0.9.22 when released; rerun `bench/p15/r12/run.sh` |
-| R-16 | inline merges on the writer thread: p99 PUT latency ×2.0 on sequential small PUTs; <<R16EXTRA>> | high | medium | tune `--merge-every-commits` / `--merge-max-input-bytes`; moving merges off the writer thread needs a new ordering argument (Phase 2) |
+| R-16 | inline merges on the writer thread: p99 PUT latency ×2.0 on sequential small PUTs; periodic search and PUT latency spikes under open-loop load, one per commit-count merge (R11-3) | high | medium | tune `--merge-every-commits` / `--merge-max-input-bytes`; moving merges off the writer thread needs a new ordering argument (Phase 2) |
 | R-17 | obsolete storage is bounded by grace × write rate, not by a fixed size | medium | low | `--max-store-bytes`; a shorter `--gc-grace-secs` (the lease adapts) |
 | R-18 | remote durability unvalidated (no R2/S3 run) | high | high | `s3_real` with `NMM_S3_REAL_TESTS=1` on a dedicated bucket |
 | R-19 | power-loss durability untested (SIGKILL and simulated loss only) | medium | high | physical power-cut testing on target hardware |

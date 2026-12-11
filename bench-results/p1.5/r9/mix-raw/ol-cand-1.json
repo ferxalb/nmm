@@ -1,0 +1,77 @@
+{
+ "mode": "open",
+ "rate": 600.0,
+ "duration_s": 300.0,
+ "concurrency": 32,
+ "put_frac": 0.02,
+ "scheduled": 180000,
+ "wall_s": 300.793,
+ "ok": 180000,
+ "ok_per_s": 598.42,
+ "status": {
+  "200": 180000
+ },
+ "rejected_503": 0,
+ "errors": 0,
+ "max_send_lag_ms": 832.56,
+ "slow_requests": [
+  {
+   "i": 178795,
+   "kind": "put",
+   "status": 200,
+   "due_s": 297.992,
+   "queued_client_ms": 658.92,
+   "service_ms": 503.69
+  },
+  {
+   "i": 178809,
+   "kind": "put",
+   "status": 200,
+   "due_s": 298.015,
+   "queued_client_ms": 651.25,
+   "service_ms": 495.15
+  },
+  {
+   "i": 178748,
+   "kind": "put",
+   "status": 200,
+   "due_s": 297.913,
+   "queued_client_ms": 648.06,
+   "service_ms": 600.11
+  },
+  {
+   "i": 178774,
+   "kind": "put",
+   "status": 200,
+   "due_s": 297.957,
+   "queued_client_ms": 653.0,
+   "service_ms": 551.98
+  },
+  {
+   "i": 178831,
+   "kind": "put",
+   "status": 200,
+   "due_s": 298.052,
+   "queued_client_ms": 655.55,
+   "service_ms": 454.77
+  }
+ ],
+ "search": {
+  "n": 176512,
+  "p50": 2.197,
+  "p90": 11.84,
+  "p95": 27.084,
+  "p99": 696.973,
+  "p99.9": 858.605,
+  "max": 920.796
+ },
+ "put": {
+  "n": 3488,
+  "p50": 4.753,
+  "p90": 120.125,
+  "p95": 257.206,
+  "p99": 719.118,
+  "p99.9": 1146.398,
+  "max": 1248.168
+ }
+}
