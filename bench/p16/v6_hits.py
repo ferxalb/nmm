@@ -29,8 +29,13 @@ def main():
     # runs main() at import, so the order is reproduced here.
     qs = [sets[j][i] for i in range(max(len(x) for x in sets)) for j in range(len(sets)) if i < len(sets[j])]
     env = dict(os.environ, NMM_INDEX_CACHE_NS="64")
-    srv = subprocess.Popen([a.bin, "serve", "--store", a.store, "--listen", f"127.0.0.1:{a.port}", "--threads", "4",
-                            "--maintenance-secs", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    import socket
+    sk = socket.socket(); sk.bind(("127.0.0.1", 0)); a.port = sk.getsockname()[1]; sk.close()
+    args = [a.bin, "serve", "--store", a.store, "--listen", f"127.0.0.1:{a.port}", "--threads", "4"]
+    # Maintenance off where the binary has the flag (Phase 1.5+); the Phase 1.4 baseline has none.
+    if "--maintenance-secs" in subprocess.run([a.bin, "serve", "--help"], capture_output=True, text=True).stdout:
+        args += ["--maintenance-secs", "0"]
+    srv = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     try:
         for _ in range(600):
             try:
@@ -38,6 +43,8 @@ def main():
                 if c.getresponse().status == 200:
                     break
             except OSError:
+                if srv.poll() is not None:
+                    raise SystemExit(f"server exited with {srv.returncode}")
                 time.sleep(0.2)
         conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=120)
         hits = []
