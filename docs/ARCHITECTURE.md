@@ -249,3 +249,32 @@ coalesced I/O is a single run executes on the calling thread.
 - Tantivy writer arena: 16 MiB per indexing thread (A6).
 
 **HTTP.** The listener sets `TCP_NODELAY` (N1).
+
+
+## 13. Phase 1.3 changes (see PHASE1.3.md, INVARIANTS.md, ENGINEERING.md)
+
+**No change to the store format or the index format number.** Stores and indexes written by
+Phase 1.2 open unchanged. Phase 1.2 binaries can read Phase 1.3 indexes: they ignore the new
+`frags.ckpt` files and replay the side log, which stays complete and authoritative.
+
+**Side-table checkpoints (`index/ns/<ns>/frags.ckpt`).** The per-namespace side table (keys,
+fragment hashes, occurrences) has two generations. The base is an immutable, memory-mapped
+checkpoint holding the side log up to a recorded length. The delta is in memory and holds the log
+tail plus updates. Opening a partition validates the checkpoint's structure and header checksum,
+checks its binding to the log (length and a hash of the 64 KiB before it), and replays only the
+tail. Checkpoints are written after a committed update when the tail exceeds the policy
+(≥ 256 KiB and ≥ ¼ of the log, or ≥ 4 MiB), and on first open of an index that has none. The
+layout and rationale are in ENGINEERING.md §3, and the invariants are I-IX1…I-IX4.
+
+**Partition cache.** Misses are single-flight *per namespace* (the Phase 1.2 global open lock
+serialized unrelated opens). Evicted partitions are dropped outside the cache lock. Cache
+statistics report opens, replay bytes, heap bytes and mapped bytes, also through `/v1/stats` and
+`/metrics`.
+
+**Update failure atomicity (E1) and crash idempotence (E2).** A failed partition update discards
+the in-memory instance. Re-indexing after a crash skips versions the partition already committed.
+
+**Measured effect** (scale store, 5.53M fragments, exact Phase 1.2 churn workload): partition
+opens went from 64–440 ms to 1.2–3.9 ms (warm page cache) and 8–15 ms (cold page cache). Churn p95
+went from 395.9 to 8.98 ms (median of 5 alternating reps), and peak RSS under churn from 1,007 to
+241 MiB. Hit lists are identical to Phase 1.2.

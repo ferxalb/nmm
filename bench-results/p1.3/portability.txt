@@ -1,0 +1,14 @@
+== x86_64-unknown-linux-gnu (native)
+passed 64 failed 0
+== aarch64-unknown-linux-gnu (cross + qemu-user)
+passed 64 failed 0
+== x86_64-pc-windows-gnu (cross-compile only; no wine)
+    Finished `release` profile [optimized + debuginfo] target(s) in 2m 13s
+== x86_64-apple-darwin (cargo check)
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`
+error: failed to run custom build command for `aws-lc-sys v0.47.0`
+== aarch64-apple-darwin (cargo check)
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`
+error: failed to run custom build command for `aws-lc-sys v0.47.0`
+== aarch64-pc-windows-gnullvm (cargo check)
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`

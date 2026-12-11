@@ -1,0 +1,65 @@
+source       refs_only http_l p95 A    0.843 [0.722, 0.963]  B   0.739 [0.658, 0.839]  x1.14 OVERLAP
+source       refs_only http_l p99 A    0.967 [0.845, 1.195]  B   0.878 [0.781, 1.176]  x1.1 OVERLAP
+source       refs_only engine p95 A    0.564 [0.536, 0.635]  B   0.532 [0.502, 0.578]  x1.06 OVERLAP
+source       refs_only engine p99 A    0.667 [0.617, 0.815]  B   0.633 [0.565, 0.723]  x1.05 OVERLAP
+source       text      http_l p95 A    1.186 [1.086, 1.272]  B   1.177 [0.986, 1.285]  x1.01 OVERLAP
+source       text      http_l p99 A    1.338 [1.296, 1.583]  B   1.404 [1.203, 1.805]  x0.95 OVERLAP
+source       text      engine p95 A    0.885 [0.867, 0.945]  B   0.870 [0.782, 1.023]  x1.02 OVERLAP
+source       text      engine p99 A    1.099 [1.057, 1.213]  B   1.086 [1.018, 1.439]  x1.01 OVERLAP
+trajs        refs_only http_l p95 A    1.975 [1.872, 2.022]  B   1.842 [1.739, 1.848]  x1.07 
+trajs        refs_only http_l p99 A    2.924 [2.861, 2.937]  B   2.950 [2.806, 3.032]  x0.99 OVERLAP
+trajs        refs_only engine p95 A    1.800 [1.653, 1.848]  B   1.565 [1.54, 1.647]  x1.15 
+trajs        refs_only engine p99 A    2.700 [2.655, 2.762]  B   2.697 [2.633, 2.775]  x1.0 OVERLAP
+trajs        text      http_l p95 A    2.341 [2.166, 2.567]  B   1.966 [1.903, 2.573]  x1.19 OVERLAP
+trajs        text      http_l p99 A    3.206 [2.981, 3.232]  B   3.101 [3.002, 3.273]  x1.03 OVERLAP
+trajs        text      engine p95 A    2.080 [1.932, 2.255]  B   1.760 [1.687, 2.17]  x1.18 OVERLAP
+trajs        text      engine p99 A    2.958 [2.779, 2.988]  B   2.861 [2.823, 2.964]  x1.03 OVERLAP
+swesmith     refs_only http_l p95 A    1.713 [1.65, 1.994]  B   1.769 [1.754, 1.826]  x0.97 OVERLAP
+swesmith     refs_only http_l p99 A    2.146 [2.096, 2.407]  B   2.191 [2.171, 2.368]  x0.98 OVERLAP
+swesmith     refs_only engine p95 A    1.493 [1.441, 1.707]  B   1.546 [1.535, 1.579]  x0.97 OVERLAP
+swesmith     refs_only engine p99 A    1.948 [1.912, 2.109]  B   1.997 [1.988, 2.119]  x0.98 OVERLAP
+swesmith     text      http_l p95 A    2.106 [1.985, 2.456]  B   2.119 [1.961, 2.32]  x0.99 OVERLAP
+swesmith     text      http_l p99 A    2.621 [2.478, 3.65]  B   2.605 [2.505, 2.95]  x1.01 OVERLAP
+swesmith     text      engine p95 A    1.878 [1.706, 2.11]  B   1.820 [1.72, 2.035]  x1.03 OVERLAP
+swesmith     text      engine p99 A    2.360 [2.247, 3.131]  B   2.291 [2.279, 2.502]  x1.03 OVERLAP
+trajs_extra  refs_only http_l p95 A    3.516 [3.341, 4.096]  B   3.005 [2.955, 3.277]  x1.17 
+trajs_extra  refs_only http_l p99 A    4.955 [4.677, 5.381]  B   4.645 [4.324, 5.113]  x1.07 OVERLAP
+trajs_extra  refs_only engine p95 A    3.193 [3.113, 3.733]  B   2.739 [2.685, 2.832]  x1.17 
+trajs_extra  refs_only engine p99 A    4.591 [4.3, 4.894]  B   4.352 [4.141, 4.61]  x1.05 OVERLAP
+trajs_extra  text      http_l p95 A    3.628 [3.305, 4.66]  B   3.207 [3.116, 3.512]  x1.13 OVERLAP
+trajs_extra  text      http_l p99 A    4.925 [4.764, 5.359]  B   4.746 [4.572, 5.38]  x1.04 OVERLAP
+trajs_extra  text      engine p95 A    3.422 [3.07, 4.357]  B   2.962 [2.852, 3.068]  x1.16 
+trajs_extra  text      engine p99 A    4.622 [4.574, 4.962]  B   4.477 [4.388, 4.926]  x1.03 OVERLAP
+nebius5_11   refs_only http_l p95 A    5.881 [5.758, 6.181]  B   5.160 [4.751, 5.233]  x1.14 
+nebius5_11   refs_only http_l p99 A    9.376 [8.711, 11.058]  B   7.572 [7.343, 8.488]  x1.24 
+nebius5_11   refs_only engine p95 A    5.424 [5.066, 5.787]  B   4.453 [4.415, 4.885]  x1.22 
+nebius5_11   refs_only engine p99 A    9.053 [8.53, 9.985]  B   7.114 [6.8, 8.281]  x1.27 
+nebius5_11   text      http_l p95 A    6.196 [5.959, 6.817]  B   5.181 [4.907, 5.814]  x1.2 
+nebius5_11   text      http_l p99 A    9.723 [8.963, 10.468]  B   7.515 [7.293, 8.298]  x1.29 
+nebius5_11   text      engine p95 A    5.960 [5.75, 6.332]  B   4.837 [4.622, 5.41]  x1.23 
+nebius5_11   text      engine p99 A    9.442 [8.662, 9.98]  B   7.168 [7.034, 8.018]  x1.32 
+swesmith1_7  refs_only http_l p95 A    5.670 [5.456, 5.735]  B   5.567 [5.472, 5.875]  x1.02 OVERLAP
+swesmith1_7  refs_only http_l p99 A    7.622 [7.476, 7.984]  B   7.966 [7.608, 8.944]  x0.96 OVERLAP
+swesmith1_7  refs_only engine p95 A    5.365 [5.222, 5.489]  B   5.273 [5.186, 5.672]  x1.02 OVERLAP
+swesmith1_7  refs_only engine p99 A    7.432 [7.266, 7.689]  B   7.471 [7.415, 8.564]  x0.99 OVERLAP
+swesmith1_7  text      http_l p95 A    6.011 [5.877, 6.172]  B   6.078 [5.733, 6.685]  x0.99 OVERLAP
+swesmith1_7  text      http_l p99 A    8.609 [7.688, 8.737]  B   8.002 [7.714, 8.842]  x1.08 OVERLAP
+swesmith1_7  text      engine p95 A    5.727 [5.61, 5.829]  B   5.736 [5.488, 6.397]  x1.0 OVERLAP
+swesmith1_7  text      engine p99 A    8.256 [7.394, 8.349]  B   7.734 [7.509, 8.579]  x1.07 OVERLAP
+swezero      refs_only http_l p95 A    4.656 [4.519, 5.036]  B   4.495 [4.461, 4.586]  x1.04 OVERLAP
+swezero      refs_only http_l p99 A    8.019 [7.615, 10.304]  B   8.114 [7.732, 10.55]  x0.99 OVERLAP
+swezero      refs_only engine p95 A    4.451 [4.222, 4.741]  B   4.277 [4.158, 4.368]  x1.04 OVERLAP
+swezero      refs_only engine p99 A    7.675 [7.402, 9.994]  B   7.907 [7.518, 10.27]  x0.97 OVERLAP
+swezero      text      http_l p95 A    5.183 [4.554, 5.697]  B   4.754 [4.72, 5.216]  x1.09 OVERLAP
+swezero      text      http_l p99 A    8.181 [7.874, 11.509]  B   8.488 [8.121, 12.468]  x0.96 OVERLAP
+swezero      text      engine p95 A    4.703 [4.396, 5.264]  B   4.487 [4.471, 5.007]  x1.05 OVERLAP
+swezero      text      engine p99 A    7.888 [7.67, 11.254]  B   8.246 [7.737, 12.239]  x0.96 OVERLAP
+swezero4_9   refs_only http_l p95 A    8.618 [8.453, 8.939]  B   8.337 [7.914, 8.649]  x1.03 OVERLAP
+swezero4_9   refs_only http_l p99 A   13.856 [13.254, 14.295]  B  13.791 [13.585, 14.636]  x1.0 OVERLAP
+swezero4_9   refs_only engine p95 A    8.376 [8.224, 8.614]  B   8.155 [7.75, 8.26]  x1.03 OVERLAP
+swezero4_9   refs_only engine p99 A   13.546 [13.04, 14.102]  B  13.598 [13.344, 14.277]  x1.0 OVERLAP
+swezero4_9   text      http_l p95 A    8.843 [8.458, 9.881]  B   8.720 [8.42, 8.929]  x1.01 OVERLAP
+swezero4_9   text      http_l p99 A   14.447 [13.949, 18.245]  B  14.742 [13.857, 15.062]  x0.98 OVERLAP
+swezero4_9   text      engine p95 A    8.556 [8.189, 9.587]  B   8.423 [8.019, 8.503]  x1.02 OVERLAP
+swezero4_9   text      engine p99 A   14.080 [13.701, 17.825]  B  14.285 [13.421, 14.501]  x0.99 OVERLAP
+{'source/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'source/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'trajs/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'trajs/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swesmith/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swesmith/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'trajs_extra/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'trajs_extra/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'nebius5_11/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'nebius5_11/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swesmith1_7/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swesmith1_7/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swezero/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swezero/text': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swezero4_9/refs_only': {'lists_per_run': 300, 'differing_lists_total': 0}, 'swezero4_9/text': {'lists_per_run': 300, 'differing_lists_total': 0}}

@@ -21,9 +21,12 @@
 //! atomically in `meta.json`.
 
 pub mod fragment;
+mod side;
+pub use side::CheckpointPolicy;
 
 use fragment::{fragment, looks_like_text, FragParams};
-use nmm_core::enc::{Dec, Enc};
+use nmm_core::enc::Enc;
+use side::{NsSide, Occ, T_FRAG, T_OCC};
 use nmm_core::store::{ObjectInfo, Selector, Store};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -62,93 +65,6 @@ const DEFAULT_MAX_OPEN_NS: usize = 64;
 /// 2-thread footprint (32 MiB) and scales linearly (max 8 threads = 128 MiB).
 const WRITER_ARENA_PER_THREAD: usize = 16 << 20;
 
-#[derive(Clone, Copy)]
-struct Occ {
-    key: u32,
-    version: u64,
-    off: u64,
-    len: u32,
-    line: u32,
-    next: u32, // linked list of occurrences per fragment; u32::MAX = end
-}
-
-#[derive(Default)]
-struct NsSide {
-    key_names: Vec<String>,
-    key_ids: HashMap<String, u32>,
-    frag_hash: Vec<[u8; 16]>,
-    frag_head: Vec<u32>,
-    by_hash: HashMap<[u8; 16], u32>,
-    occs: Vec<Occ>,
-    /// Per-key cache of the latest visible version (Phase 1.2), parallel to `key_names`:
-    /// `epoch:32 | absent:1 | version:31`, valid only while `epoch` equals the partition's current
-    /// visibility epoch (see `NsPartition::vis_epoch`). 0 = unknown. Lets `search` resolve
-    /// fragments with thousands of occurrences with one `Store::head` per key per store state
-    /// instead of one per occurrence.
-    vis: Vec<std::sync::atomic::AtomicU64>,
-}
-
-const T_KEY: u8 = 2;
-const T_FRAG: u8 = 3;
-const T_OCC: u8 = 4;
-
-impl NsSide {
-    fn intern_key(&mut self, key: &str, log: &mut Enc) -> u32 {
-        if let Some(&i) = self.key_ids.get(key) {
-            return i;
-        }
-        let i = self.key_names.len() as u32;
-        self.key_names.push(key.to_string());
-        self.key_ids.insert(key.to_string(), i);
-        self.vis.push(std::sync::atomic::AtomicU64::new(0));
-        log.u8(T_KEY);
-        log.str(key);
-        i
-    }
-    fn add_occ(&mut self, fno: u32, o: Occ) {
-        let idx = self.occs.len() as u32;
-        let mut o = o;
-        o.next = self.frag_head[fno as usize];
-        self.frag_head[fno as usize] = idx;
-        self.occs.push(o);
-    }
-    fn replay(&mut self, b: &[u8]) -> std::result::Result<(), nmm_core::Error> {
-        let mut d = Dec::new(b);
-        while !d.is_empty() {
-            match d.u8()? {
-                T_KEY => {
-                    let s = d.string()?;
-                    let i = self.key_names.len() as u32;
-                    self.key_ids.insert(s.clone(), i);
-                    self.key_names.push(s);
-                    self.vis.push(std::sync::atomic::AtomicU64::new(0));
-                }
-                T_FRAG => {
-                    let h: [u8; 16] = d.take(16)?.try_into().unwrap();
-                    let fno = self.frag_hash.len() as u32;
-                    self.frag_hash.push(h);
-                    self.frag_head.push(u32::MAX);
-                    self.by_hash.insert(h, fno);
-                }
-                T_OCC => {
-                    let fno = d.varint()? as u32;
-                    let key = d.varint()? as u32;
-                    let version = d.varint()?;
-                    let off = d.varint()?;
-                    let len = d.varint()? as u32;
-                    let line = d.varint()? as u32;
-                    if fno as usize >= self.frag_head.len() || key as usize >= self.key_names.len() {
-                        return Err(nmm_core::Error::corrupt("side log reference out of range"));
-                    }
-                    self.add_occ(fno, Occ { key, version, off, len, line, next: 0 });
-                }
-                t => return Err(nmm_core::Error::corrupt(format!("side log tag {t}"))),
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
 struct Payload {
     format: u32,
@@ -175,6 +91,7 @@ struct NsPartition {
     /// (store seq the visibility cache describes, its epoch). A new store seq starts a new epoch,
     /// invalidating every cached entry at once.
     vis_epoch: Mutex<(u64, u32)>,
+    profile: OpenProfile,
 }
 
 impl NsPartition {
@@ -196,7 +113,8 @@ impl NsPartition {
 }
 
 impl NsPartition {
-    fn open_or_create(dir: &Path) -> Result<Self> {
+    fn open_or_create(dir: &Path, policy: CheckpointPolicy) -> Result<Self> {
+        let t_open = Instant::now();
         let tdir = dir.join("tantivy");
         fs::create_dir_all(&tdir)?;
         let mut sb = Schema::builder();
@@ -216,6 +134,7 @@ impl NsPartition {
             .as_deref()
             .and_then(|p| serde_json::from_str(p).ok())
             .unwrap_or_default();
+        let tantivy_open_us = t_open.elapsed().as_micros() as u64;
         let log_path = dir.join("frags.log");
         let mut log = File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?;
         let len = log.metadata()?.len();
@@ -226,13 +145,24 @@ impl NsPartition {
             log.set_len(payload.log_len)?;
             log.sync_all()?;
         }
-        let mut side = NsSide::default();
-        if payload.log_len > 0 {
-            let bytes = fs::read(&log_path)?;
-            side.replay(&bytes[..payload.log_len as usize])?;
+        let t_side = Instant::now();
+        let ckpt = dir.join(side::CKPT_FILE);
+        let (mut side, load) = NsSide::load(&ckpt, &mut log, payload.log_len)?;
+        // Bounded replay for indexes that predate checkpoints (or whose checkpoint was rejected):
+        // checkpoint once now, so the next open replays at most the policy's tail. A failure here
+        // only costs replay time later; the side log remains the source of truth.
+        let mut wrote_ckpt = false;
+        if policy.should_checkpoint(side.covered_log_len(), payload.log_len)
+            && side.write_checkpoint(dir, &mut log, payload.log_len).is_ok()
+        {
+            wrote_ckpt = side.rebase(&ckpt).is_ok();
         }
+        let side_us = t_side.elapsed().as_micros() as u64;
         log.seek(SeekFrom::End(0))?;
+        let t_reader = Instant::now();
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
+        let reader_us = t_reader.elapsed().as_micros() as u64;
+        let profile = OpenProfile { tantivy_open_us, side_us, reader_us, load, wrote_checkpoint: wrote_ckpt };
         Ok(NsPartition {
             index,
             reader,
@@ -242,8 +172,19 @@ impl NsPartition {
             log: Mutex::new(log),
             payload: Mutex::new(payload),
             vis_epoch: Mutex::new((u64::MAX, 0)),
+            profile,
         })
     }
+}
+
+/// Where the time of one partition open went (Phase 1.3 cache-churn profiling).
+#[derive(Clone, Copy, Debug, Default)]
+struct OpenProfile {
+    tantivy_open_us: u64,
+    side_us: u64,
+    reader_us: u64,
+    load: side::LoadInfo,
+    wrote_checkpoint: bool,
 }
 
 struct NsCache {
@@ -254,9 +195,18 @@ struct NsCache {
     /// `update` or a search still holds it). A miss first revives a live instance so that at most
     /// one `NsPartition` per namespace exists at a time (Phase 1.2 audit A5).
     live: HashMap<String, std::sync::Weak<NsPartition>>,
+    /// Per-namespace single-flight gates for partition opening (Phase 1.3). A miss on one
+    /// namespace no longer waits for an unrelated namespace's open.
+    opening: HashMap<String, Arc<Mutex<()>>>,
     hits: u64,
     misses: u64,
     evictions: u64,
+    opens: u64,
+    open_us_total: u64,
+    open_us_max: u64,
+    checkpoint_opens: u64,
+    replayed_log_bytes: u64,
+    rejected_checkpoints: u64,
 }
 
 impl NsCache {
@@ -266,9 +216,16 @@ impl NsCache {
             tick: 0,
             entries: HashMap::new(),
             live: HashMap::new(),
+            opening: HashMap::new(),
             hits: 0,
             misses: 0,
             evictions: 0,
+            opens: 0,
+            open_us_total: 0,
+            open_us_max: 0,
+            checkpoint_opens: 0,
+            replayed_log_bytes: 0,
+            rejected_checkpoints: 0,
         }
     }
     fn get(&mut self, ns: &str) -> Option<Arc<NsPartition>> {
@@ -281,21 +238,29 @@ impl NsCache {
         self.misses += 1;
         None
     }
-    fn insert(&mut self, ns: String, p: Arc<NsPartition>) {
+    /// Insert (or refresh) `ns`; returns the evicted partitions so the caller can drop them after
+    /// releasing the cache lock (dropping the last handle frees the side table and unmaps files).
+    #[must_use]
+    fn insert(&mut self, ns: String, p: Arc<NsPartition>) -> Vec<Arc<NsPartition>> {
         self.live.insert(ns.clone(), Arc::downgrade(&p));
         if self.live.len() > 2 * self.max_open + 16 {
             self.live.retain(|_, w| w.strong_count() > 0);
         }
         self.tick += 1;
         self.entries.insert(ns, (self.tick, p));
+        self.evict_to_capacity()
+    }
+    #[must_use]
+    fn evict_to_capacity(&mut self) -> Vec<Arc<NsPartition>> {
+        let mut out = Vec::new();
         while self.entries.len() > self.max_open {
-            if let Some(victim) = self.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
-                self.entries.remove(&victim);
-                self.evictions += 1;
-            } else {
-                break;
+            let Some(victim) = self.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) else { break };
+            if let Some((_, p)) = self.entries.remove(&victim) {
+                out.push(p);
             }
+            self.evictions += 1;
         }
+        out
     }
 }
 
@@ -306,18 +271,29 @@ pub struct CacheStats {
     pub hits: u64,
     pub misses: u64,
     pub evictions: u64,
+    /// Partition opens from disk (misses that were not served by a live instance).
+    pub opens: u64,
+    pub open_ms_total: f64,
+    pub open_ms_max: f64,
+    /// Opens that loaded a side-table checkpoint, and side-log bytes replayed by all opens.
+    pub checkpoint_opens: u64,
+    pub replayed_log_bytes: u64,
+    pub rejected_checkpoints: u64,
+    /// Resources held by cached partitions: side-table heap bytes (anonymous memory) and
+    /// memory-mapped checkpoint bytes (file-backed; resident only where touched).
+    pub side_heap_bytes: u64,
+    pub side_mapped_bytes: u64,
 }
 
 pub struct Index {
     dir: PathBuf,
     meta: RwLock<IndexMeta>,
     cache: Mutex<NsCache>,
-    /// Serializes partition *opening* (cache misses only), so two threads missing on the same
-    /// namespace cannot open two instances. Cache hits never take it.
-    open_lock: Mutex<()>,
     update_lock: Mutex<()>,
     pub params: FragParams,
     pub threads: usize,
+    /// When side-table checkpoints are written (Phase 1.3); see [`CheckpointPolicy`].
+    pub ckpt_policy: CheckpointPolicy,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -437,67 +413,124 @@ impl Index {
             dir: dir.to_owned(),
             meta: RwLock::new(meta),
             cache: Mutex::new(NsCache::new(max_open)),
-            open_lock: Mutex::new(()),
             update_lock: Mutex::new(()),
             params: FragParams::default(),
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8),
+            // NMM_INDEX_CKPT=0 disables writing side-table checkpoints (existing ones still load)
+            ckpt_policy: if std::env::var("NMM_INDEX_CKPT").is_ok_and(|v| v == "0") {
+                CheckpointPolicy { min_tail: u64::MAX, max_tail: u64::MAX }
+            } else {
+                CheckpointPolicy::default()
+            },
         })
     }
 
     pub fn set_max_open_ns(&self, max_open: usize) {
-        let mut c = self.cache.lock().unwrap();
-        c.max_open = max_open.max(1);
-        while c.entries.len() > c.max_open {
-            if let Some(victim) = c.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
-                c.entries.remove(&victim);
-                c.evictions += 1;
-            } else {
-                break;
-            }
-        }
+        let victims = {
+            let mut c = self.cache.lock().unwrap();
+            c.max_open = max_open.max(1);
+            c.evict_to_capacity()
+        };
+        drop(victims);
     }
 
     pub fn cache_stats(&self) -> CacheStats {
-        let c = self.cache.lock().unwrap();
-        CacheStats {
-            open_partitions: c.entries.len(),
-            max_open: c.max_open,
-            hits: c.hits,
-            misses: c.misses,
-            evictions: c.evictions,
+        let (mut st, parts) = {
+            let c = self.cache.lock().unwrap();
+            let st = CacheStats {
+                open_partitions: c.entries.len(),
+                max_open: c.max_open,
+                hits: c.hits,
+                misses: c.misses,
+                evictions: c.evictions,
+                opens: c.opens,
+                open_ms_total: c.open_us_total as f64 / 1e3,
+                open_ms_max: c.open_us_max as f64 / 1e3,
+                checkpoint_opens: c.checkpoint_opens,
+                replayed_log_bytes: c.replayed_log_bytes,
+                rejected_checkpoints: c.rejected_checkpoints,
+                side_heap_bytes: 0,
+                side_mapped_bytes: 0,
+            };
+            (st, c.entries.values().map(|e| e.1.clone()).collect::<Vec<_>>())
+        };
+        for p in parts {
+            let side = p.side.read().unwrap();
+            st.side_heap_bytes += side.heap_bytes();
+            st.side_mapped_bytes += side.mapped_bytes();
         }
+        st
     }
 
     fn ns_dir(&self, ns: &str) -> PathBuf {
         self.dir.join("ns").join(ns)
     }
 
+    /// Cached partition, or open it. Invariant A5 (one instance per namespace per process): opens
+    /// of one namespace are serialized by its single-flight gate, and under the gate a live
+    /// instance (cached or evicted-but-held) is always reused before opening from disk.
     fn get_or_open_ns(&self, ns: &str, create: bool) -> Result<Option<Arc<NsPartition>>> {
-        {
+        let gate = {
             let mut c = self.cache.lock().unwrap();
             if let Some(p) = c.get(ns) {
                 return Ok(Some(p));
             }
-        }
-        let _opening = self.open_lock.lock().unwrap();
+            c.opening.entry(ns.to_string()).or_default().clone()
+        };
+        let _flight = gate.lock().unwrap();
+        let release = |c: &mut NsCache| {
+            // the map's handle + ours: nobody else waits on this gate, so retire it
+            if c.opening.get(ns).is_some_and(|g| Arc::ptr_eq(g, &gate) && Arc::strong_count(g) == 2) {
+                c.opening.remove(ns);
+            }
+        };
+        let victims;
         {
             let mut c = self.cache.lock().unwrap();
-            if let Some(p) = c.entries.get(ns).map(|e| e.1.clone()) {
-                c.insert(ns.to_string(), p.clone()); // opened by another thread while we waited
-                return Ok(Some(p));
-            }
-            if let Some(p) = c.live.get(ns).and_then(|w| w.upgrade()) {
-                c.insert(ns.to_string(), p.clone()); // evicted but still held: revive it
+            let found = c.entries.get(ns).map(|e| e.1.clone()).or_else(|| c.live.get(ns).and_then(|w| w.upgrade()));
+            if let Some(p) = found {
+                // opened by another thread while we waited, or evicted but still held: reuse it
+                victims = c.insert(ns.to_string(), p.clone());
+                release(&mut c);
+                drop(c);
+                drop(victims);
                 return Ok(Some(p));
             }
         }
         let d = self.ns_dir(ns);
         if !create && !d.join("tantivy").join("meta.json").exists() {
+            release(&mut self.cache.lock().unwrap());
             return Ok(None);
         }
-        let part = Arc::new(NsPartition::open_or_create(&d)?);
+        let t0 = Instant::now();
+        let opened = NsPartition::open_or_create(&d, self.ckpt_policy);
+        let us = t0.elapsed().as_micros() as u64;
         let mut c = self.cache.lock().unwrap();
-        c.insert(ns.to_string(), part.clone());
+        let part = match opened {
+            Ok(p) => Arc::new(p),
+            Err(e) => {
+                release(&mut c);
+                return Err(e);
+            }
+        };
+        c.opens += 1;
+        c.open_us_total += us;
+        c.open_us_max = c.open_us_max.max(us);
+        let load = part.profile.load;
+        c.checkpoint_opens += load.from_checkpoint as u64;
+        c.replayed_log_bytes += load.replayed_bytes;
+        c.rejected_checkpoints += load.rejected_checkpoint as u64;
+        victims = c.insert(ns.to_string(), part.clone());
+        release(&mut c);
+        drop(c);
+        drop(victims);
+        if std::env::var_os("NMM_INDEX_PROFILE_OPEN").is_some() {
+            let p = part.profile;
+            eprintln!(
+                "nmm-index open ns={ns} total_us={us} tantivy_us={} side_us={} reader_us={} ckpt={} ckpt_log={} replayed={} rejected={} wrote_ckpt={}",
+                p.tantivy_open_us, p.side_us, p.reader_us, load.from_checkpoint, load.checkpoint_log_len, load.replayed_bytes, load.rejected_checkpoint, p.wrote_checkpoint
+            );
+        }
         Ok(Some(part))
     }
 
@@ -582,109 +615,26 @@ impl Index {
         for ns in ns_list {
             let todo = by_ns.remove(&ns).unwrap();
             let part = self.get_or_open_ns(&ns, true)?.unwrap();
-            let mut writer: tantivy::IndexWriter<TantivyDocument> =
-                part.index.writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
-            let mut log = Enc::new();
-
-            let mut i = 0;
-            while i < todo.len() {
-                let mut j = i;
-                let mut bytes = 0u64;
-                while j < todo.len() && (bytes < (128 << 20) || j == i) {
-                    bytes += todo[j].size.min(MAX_INDEX_OBJECT);
-                    j += 1;
-                }
-                type Prepared = Option<(Vec<u8>, Vec<(fragment::Frag, [u8; 16])>)>;
-                let prepared: Vec<std::result::Result<Prepared, nmm_core::Error>> = todo[i..j]
-                    .par_iter()
-                    .map(|o| {
-                        if o.deleted || o.size > MAX_INDEX_OBJECT {
-                            return Ok(None);
-                        }
-                        let head = store.read_range(o, 0, 8192)?;
-                        if !looks_like_text(&head) {
-                            return Ok(None);
-                        }
-                        let mut data = Vec::with_capacity(o.size as usize);
-                        store.read_to(o, &mut data)?;
-                        let frags = fragment(&data, self.params)
-                            .into_iter()
-                            .map(|f| {
-                                let h = blake3::hash(&data[f.off as usize..(f.off + f.len as u64) as usize]);
-                                (f, h.as_bytes()[..16].try_into().unwrap())
-                            })
-                            .collect();
-                        Ok(Some((data, frags)))
-                    })
-                    .collect();
-
-                let mut side = part.side.write().unwrap();
-                for (o, p) in todo[i..j].iter().zip(prepared) {
-                    let Some((data, frags)) = p? else {
-                        if !o.deleted {
-                            if o.size > MAX_INDEX_OBJECT {
-                                stats.skipped_large += 1;
-                            } else {
-                                stats.skipped_binary += 1;
-                            }
-                        }
-                        continue;
-                    };
-                    stats.versions_indexed += 1;
-                    stats.bytes_scanned += data.len() as u64;
-                    let kid = side.intern_key(&o.key, &mut log);
-                    for (f, h) in frags {
-                        stats.fragments_total += 1;
-                        let fno = match side.by_hash.get(&h) {
-                            Some(&n) => n,
-                            None => {
-                                let fno = side.frag_hash.len() as u32;
-                                side.frag_hash.push(h);
-                                side.frag_head.push(u32::MAX);
-                                side.by_hash.insert(h, fno);
-                                log.u8(T_FRAG);
-                                log.buf.extend_from_slice(&h);
-                                let text = String::from_utf8_lossy(&data[f.off as usize..(f.off + f.len as u64) as usize]);
-                                let mut doc = TantivyDocument::default();
-                                doc.add_u64(part.f_fno, fno as u64);
-                                doc.add_text(part.f_body, &text);
-                                writer.add_document(doc)?;
-                                stats.fragments_new += 1;
-                                stats.fragment_bytes_new += f.len as u64;
-                                fno
-                            }
-                        };
-                        side.add_occ(fno, Occ { key: kid, version: o.version, off: f.off, len: f.len, line: f.line, next: 0 });
-                        log.u8(T_OCC);
-                        log.varint(fno as u64);
-                        log.varint(kid as u64);
-                        log.varint(o.version);
-                        log.varint(f.off);
-                        log.varint(f.len as u64);
-                        log.varint(f.line as u64);
-                    }
-                }
-                i = j;
-            }
-
-            // Durability order: side log first, then Tantivy commit referencing its exact length.
-            let new_len = {
-                let mut lf = part.log.lock().unwrap();
-                lf.write_all(&log.buf)?;
-                lf.sync_all()?;
-                lf.stream_position()?
-            };
-            let payload = Payload { format: INDEX_FORMAT, seq: to, log_len: new_len };
-            let mut pc = writer.prepare_commit()?;
-            pc.set_payload(&serde_json::to_string(&payload).unwrap());
-            pc.commit()?;
-            writer.wait_merging_threads()?;
-            part.reader.reload()?;
-            *part.payload.lock().unwrap() = payload;
-
-            let (nf, no) = {
+            // Phase 1.3 audit E2: partitions commit before `meta.json` records the new global seq,
+            // so after a crash (or a failure in a later partition) between the two, a retry would
+            // re-index versions this partition already committed, duplicating their occurrences
+            // (wrong `also_in`, growing logs). The partition's own committed seq is authoritative.
+            let done = part.payload.lock().unwrap().seq;
+            let todo: Vec<Arc<ObjectInfo>> = todo.into_iter().filter(|o| o.seq > done).collect();
+            if todo.is_empty() {
                 let side = part.side.read().unwrap();
-                (side.frag_hash.len() as u64, side.occs.len() as u64)
+                updated_counts.push((ns, side.n_frags() as u64, side.n_occs() as u64));
+                continue;
+            }
+            let (nf, no) = match self.update_partition(store, &ns, &part, &todo, to, &mut stats) {
+                Ok(c) => c,
+                Err(e) => {
+                    // The in-memory side table may hold entries whose log records were never made
+                    // durable (and Tantivy documents that were never committed). Discard this
+                    // instance so the next use reopens from the committed log (Phase 1.3 E1).
+                    self.discard_partition(&ns, &part);
+                    return Err(e);
+                }
             };
             updated_counts.push((ns, nf, no));
             stats.namespaces_updated += 1;
@@ -700,6 +650,161 @@ impl Index {
         }
         stats.elapsed_ms = t0.elapsed().as_millis() as u64;
         Ok(stats)
+    }
+
+    /// Index `todo` (versions of one namespace, ascending seq) into `part` and commit it at `to`.
+    fn update_partition(&self, store: &Store, ns: &str, part: &NsPartition, todo: &[Arc<ObjectInfo>], to: u64, stats: &mut UpdateStats) -> Result<(u64, u64)> {
+        let mut writer: tantivy::IndexWriter<TantivyDocument> =
+            part.index.writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
+        let mut log = Enc::new();
+
+        let mut i = 0;
+        while i < todo.len() {
+            let mut j = i;
+            let mut bytes = 0u64;
+            while j < todo.len() && (bytes < (128 << 20) || j == i) {
+                bytes += todo[j].size.min(MAX_INDEX_OBJECT);
+                j += 1;
+            }
+            type Prepared = Option<(Vec<u8>, Vec<(fragment::Frag, [u8; 16])>)>;
+            let prepared: Vec<std::result::Result<Prepared, nmm_core::Error>> = todo[i..j]
+                .par_iter()
+                .map(|o| {
+                    if o.deleted || o.size > MAX_INDEX_OBJECT {
+                        return Ok(None);
+                    }
+                    let head = store.read_range(o, 0, 8192)?;
+                    if !looks_like_text(&head) {
+                        return Ok(None);
+                    }
+                    let mut data = Vec::with_capacity(o.size as usize);
+                    store.read_to(o, &mut data)?;
+                    let frags = fragment(&data, self.params)
+                        .into_iter()
+                        .map(|f| {
+                            let h = blake3::hash(&data[f.off as usize..(f.off + f.len as u64) as usize]);
+                            (f, h.as_bytes()[..16].try_into().unwrap())
+                        })
+                        .collect();
+                    Ok(Some((data, frags)))
+                })
+                .collect();
+
+            let mut side = part.side.write().unwrap();
+            for (o, p) in todo[i..j].iter().zip(prepared) {
+                let Some((data, frags)) = p? else {
+                    if !o.deleted {
+                        if o.size > MAX_INDEX_OBJECT {
+                            stats.skipped_large += 1;
+                        } else {
+                            stats.skipped_binary += 1;
+                        }
+                    }
+                    continue;
+                };
+                stats.versions_indexed += 1;
+                stats.bytes_scanned += data.len() as u64;
+                let kid = side.intern_key(&o.key, &mut log);
+                for (f, h) in frags {
+                    stats.fragments_total += 1;
+                    let fno = match side.find_frag(&h) {
+                        Some(n) => n,
+                        None => {
+                            let fno = side.add_frag(h);
+                            log.u8(T_FRAG);
+                            log.buf.extend_from_slice(&h);
+                            let text = String::from_utf8_lossy(&data[f.off as usize..(f.off + f.len as u64) as usize]);
+                            let mut doc = TantivyDocument::default();
+                            doc.add_u64(part.f_fno, fno as u64);
+                            doc.add_text(part.f_body, &text);
+                            writer.add_document(doc)?;
+                            stats.fragments_new += 1;
+                            stats.fragment_bytes_new += f.len as u64;
+                            fno
+                        }
+                    };
+                    side.add_occ(fno, Occ { key: kid, version: o.version, off: f.off, len: f.len, line: f.line });
+                    log.u8(T_OCC);
+                    log.varint(fno as u64);
+                    log.varint(kid as u64);
+                    log.varint(o.version);
+                    log.varint(f.off);
+                    log.varint(f.len as u64);
+                    log.varint(f.line as u64);
+                }
+            }
+            i = j;
+        }
+
+        // Durability order: side log first, then Tantivy commit referencing its exact length.
+        let new_len = {
+            let mut lf = part.log.lock().unwrap();
+            lf.write_all(&log.buf)?;
+            lf.sync_all()?;
+            lf.stream_position()?
+        };
+        let payload = Payload { format: INDEX_FORMAT, seq: to, log_len: new_len };
+        let mut pc = writer.prepare_commit()?;
+        pc.set_payload(&serde_json::to_string(&payload).unwrap());
+        pc.commit()?;
+        writer.wait_merging_threads()?;
+        part.reader.reload()?;
+        *part.payload.lock().unwrap() = payload;
+
+        // Bounded replay (Phase 1.3): after the commit the side table describes exactly the
+        // first `new_len` log bytes, so it can be checkpointed. Checkpoint failure is not an
+        // update failure: the log stays authoritative and the next open replays more.
+        // The checkpoint is written under the *read* lock: `update_lock` (held by this call) is the
+        // only path that mutates side tables, so the table cannot change meanwhile and searches
+        // are not blocked. The write lock is taken only to swap in the new base (rebase checks
+        // that the checkpoint describes the current table).
+        let ckpt_written = {
+            let side = part.side.read().unwrap();
+            let mut written = false;
+            if self.ckpt_policy.should_checkpoint(side.covered_log_len(), new_len) {
+                let mut lf = part.log.lock().unwrap();
+                written = side.write_checkpoint(&self.ns_dir(ns), &mut lf, new_len).is_ok();
+                lf.seek(SeekFrom::End(0))?;
+            }
+            written
+        };
+        let mut side = part.side.write().unwrap();
+        if ckpt_written {
+            let _ = side.rebase(&self.ns_dir(ns).join(side::CKPT_FILE));
+        }
+        Ok((side.n_frags() as u64, side.n_occs() as u64))
+    }
+
+    /// Check the whole-body checksum of every partition's side-table checkpoint (O(index size)).
+    /// Opening only validates structure and the header checksum (INVARIANTS I-IX3); this is the
+    /// full check. Returns the namespaces whose loaded checkpoint failed verification.
+    pub fn verify_checkpoints(&self) -> Result<Vec<String>> {
+        let mut bad = Vec::new();
+        let mut names: Vec<String> = self.meta.read().unwrap().ns_stats.keys().cloned().collect();
+        names.sort();
+        for ns in names {
+            if let Some(p) = self.get_or_open_ns(&ns, false)? {
+                if !p.side.read().unwrap().verify_base() {
+                    bad.push(ns);
+                }
+            }
+        }
+        Ok(bad)
+    }
+
+    /// Drop a partition instance from the cache and the live set (after a failed update).
+    fn discard_partition(&self, ns: &str, part: &Arc<NsPartition>) {
+        let victim = {
+            let mut c = self.cache.lock().unwrap();
+            if c.live.get(ns).and_then(|w| w.upgrade()).is_some_and(|p| Arc::ptr_eq(&p, part)) {
+                c.live.remove(ns);
+            }
+            match c.entries.get(ns) {
+                Some(e) if Arc::ptr_eq(&e.1, part) => c.entries.remove(ns),
+                _ => None,
+            }
+        };
+        drop(victim);
     }
 
     /// Lexical (BM25) / exact search over a single namespace partition with pure Block-Max WAND
@@ -791,7 +896,7 @@ impl Index {
                 let text = if q.fetch || q.exact {
                     // Prefix decode + exact verification against the fragment's BLAKE3 (falls back
                     // to whole-chunk verification on any mismatch): see Store::read_fragment.
-                    let b = store.read_fragment(&info, o.off, o.len as u64, &side.frag_hash[fno as usize])?;
+                    let b = store.read_fragment(&info, o.off, o.len as u64, side.frag_hash(fno).ok_or_else(|| Error::Corrupt("fragment number out of range".into()))?)?;
                     Some(String::from_utf8_lossy(&b).into_owned())
                 } else {
                     None
@@ -819,7 +924,7 @@ impl Index {
                     len: o.len,
                     line: o.line,
                     object_root: info.root.to_hex(),
-                    fragment: side.frag_hash[fno as usize].iter().map(|b| format!("{b:02x}")).collect(),
+                    fragment: side.frag_hash(fno).map(|h| h.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default(),
                     also_in: also,
                     text: if q.fetch { text } else { None },
                 });
@@ -895,11 +1000,8 @@ type Resolved = (Option<(Occ, Arc<ObjectInfo>)>, u32);
 fn resolve_slow(store: &Store, q: &Query, side: &NsSide, fno: u32) -> Resolved {
     let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
     let mut also = 0u32;
-    let mut oi = side.frag_head[fno as usize];
-    while oi != u32::MAX {
-        let o = side.occs[oi as usize];
-        oi = o.next;
-        let key = &side.key_names[o.key as usize];
+    for o in side.occs(fno) {
+        let Some(key) = side.key_name(o.key) else { continue };
         if let Some(p) = &q.prefix {
             if !key.starts_with(p.as_str()) {
                 continue;
@@ -913,7 +1015,7 @@ fn resolve_slow(store: &Store, q: &Query, side: &NsSide, fno: u32) -> Resolved {
             None => first = Some((o, info)),
             Some((f, _)) => {
                 also += 1;
-                if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
+                if (key, o.off) < (side.key_name(f.key).unwrap_or(""), f.off) {
                     first = Some((o, info));
                 }
             }
@@ -945,11 +1047,8 @@ fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch
     };
     let mut first: Option<Occ> = None;
     let mut also = 0u32;
-    let mut oi = side.frag_head[fno as usize];
-    while oi != u32::MAX {
-        let o = side.occs[oi as usize];
-        oi = o.next;
-        let key = &side.key_names[o.key as usize];
+    for o in side.occs(fno) {
+        let Some(key) = side.key_name(o.key) else { continue };
         if prefix.is_some_and(|p| !key.starts_with(p)) {
             continue;
         }
@@ -960,14 +1059,14 @@ fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch
             None => first = Some(o),
             Some(f) => {
                 also += 1;
-                if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
+                if (key, o.off) < (side.key_name(f.key).unwrap_or(""), f.off) {
                     first = Some(o);
                 }
             }
         }
     }
     let Some(o) = first else { return Some((None, 0)) };
-    let info = store.head(ns, &side.key_names[o.key as usize], Selector::Latest).ok()?;
+    let info = store.head(ns, side.key_name(o.key)?, Selector::Latest).ok()?;
     if info.version != o.version {
         return None; // raced with a commit: let the slow path decide
     }
@@ -1110,7 +1209,7 @@ impl Index {
                 }
                 let tf = Instant::now();
                 let text = if q.fetch || q.exact {
-                    let b = store.read_fragment(&info, o.off, o.len as u64, &side.frag_hash[fno as usize])?;
+                    let b = store.read_fragment(&info, o.off, o.len as u64, side.frag_hash(fno).ok_or_else(|| Error::Corrupt("fragment number out of range".into()))?)?;
                     Some(String::from_utf8_lossy(&b).into_owned())
                 } else {
                     None
@@ -1130,7 +1229,7 @@ impl Index {
                     len: o.len,
                     line: o.line,
                     object_root: info.root.to_hex(),
-                    fragment: side.frag_hash[fno as usize].iter().map(|b| format!("{b:02x}")).collect(),
+                    fragment: side.frag_hash(fno).map(|h| h.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default(),
                     also_in: also,
                     text: if q.fetch { text } else { None },
                 });

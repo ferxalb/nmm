@@ -1,0 +1,169 @@
+{
+ "bin": "/home/user/stores/nmm-c2",
+ "cache_ns": 4,
+ "dist": "sequential",
+ "seed": 13,
+ "namespaces": 8,
+ "queries": 1200,
+ "per_ns_queries": {
+  "source": 150,
+  "trajs": 150,
+  "swesmith": 150,
+  "trajs_extra": 150,
+  "nebius5_11": 150,
+  "swesmith1_7": 150,
+  "swezero": 150,
+  "swezero4_9": 150
+ },
+ "run": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 4.285667485832694,
+   "p50_ms": 3.749654000330338,
+   "p95_ms": 8.726873000341584,
+   "p99_ms": 14.96853300022849,
+   "p999_ms": 16.572410000208038,
+   "max_ms": 23.389982000026066
+  },
+  "rss_kib_every_100": [
+   212784,
+   245700,
+   215676,
+   252616,
+   215432,
+   255136,
+   217136,
+   250528,
+   213820,
+   248576,
+   214996,
+   247472
+  ],
+  "server_stats": {
+   "index": {
+    "cache": {
+     "checkpoint_opens": 1200,
+     "evictions": 1196,
+     "hits": 0,
+     "max_open": 4,
+     "misses": 1200,
+     "open_ms_max": 4.241,
+     "open_ms_total": 2425.074,
+     "open_partitions": 4,
+     "opens": 1200,
+     "rejected_checkpoints": 0,
+     "replayed_log_bytes": 0,
+     "side_heap_bytes": 942184,
+     "side_mapped_bytes": 281629840
+    },
+    "fragments": 5529677,
+    "seq": 8
+   },
+   "store": {
+    "compression_ratio": 5.195175156002589,
+    "dedup_ratio": 1.0039515162669839,
+    "logical_bytes_all_versions": 13964310790,
+    "logical_bytes_latest": 13964310790,
+    "manifest_bytes": 3705,
+    "manifest_seq": 8,
+    "metadata_bytes": 30049003,
+    "namespaces": 8,
+    "objects": 171715,
+    "per_namespace": {
+     "nebius5_11": 3126568357,
+     "source": 448581263,
+     "swesmith": 369834847,
+     "swesmith1_7": 2564437420,
+     "swezero": 2094582996,
+     "swezero4_9": 3143439382,
+     "trajs": 871666461,
+     "trajs_extra": 1345200064
+    },
+    "physical_bytes": 2707407775,
+    "segment_bytes": 2707403756,
+    "segments": 44,
+    "stored_frame_bytes": 2677358772,
+    "total_ratio": 5.157815870570143,
+    "unique_chunk_bytes": 13909347776,
+    "unique_chunks": 251393,
+    "versions": 171715
+   }
+  }
+ },
+ "reference": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 1.4789967149962042,
+   "p50_ms": 0.951084999996965,
+   "p95_ms": 4.551304999949934,
+   "p99_ms": 9.086699999897974,
+   "p999_ms": 12.44397900018157,
+   "max_ms": 20.652305000112392
+  },
+  "rss_kib_every_100": [
+   466176,
+   593336,
+   679316,
+   749604,
+   804048,
+   850068,
+   886572,
+   921184,
+   951812,
+   977692,
+   998520,
+   1017728
+  ],
+  "server_stats": {
+   "index": {
+    "cache": {
+     "checkpoint_opens": 8,
+     "evictions": 0,
+     "hits": 1192,
+     "max_open": 64,
+     "misses": 8,
+     "open_ms_max": 3.843,
+     "open_ms_total": 18.321,
+     "open_partitions": 8,
+     "opens": 8,
+     "rejected_checkpoints": 0,
+     "replayed_log_bytes": 0,
+     "side_heap_bytes": 1350248,
+     "side_mapped_bytes": 363685516
+    },
+    "fragments": 5529677,
+    "seq": 8
+   },
+   "store": {
+    "compression_ratio": 5.195175156002589,
+    "dedup_ratio": 1.0039515162669839,
+    "logical_bytes_all_versions": 13964310790,
+    "logical_bytes_latest": 13964310790,
+    "manifest_bytes": 3705,
+    "manifest_seq": 8,
+    "metadata_bytes": 30049003,
+    "namespaces": 8,
+    "objects": 171715,
+    "per_namespace": {
+     "nebius5_11": 3126568357,
+     "source": 448581263,
+     "swesmith": 369834847,
+     "swesmith1_7": 2564437420,
+     "swezero": 2094582996,
+     "swezero4_9": 3143439382,
+     "trajs": 871666461,
+     "trajs_extra": 1345200064
+    },
+    "physical_bytes": 2707407775,
+    "segment_bytes": 2707403756,
+    "segments": 44,
+    "stored_frame_bytes": 2677358772,
+    "total_ratio": 5.157815870570143,
+    "unique_chunk_bytes": 13909347776,
+    "unique_chunks": 251393,
+    "versions": 171715
+   }
+  }
+ },
+ "differing_hit_lists": 0
+}

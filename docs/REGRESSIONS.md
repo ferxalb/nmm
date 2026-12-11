@@ -1,3 +1,25 @@
+# Phase 1.3 — Regressions, Rejected Experiments and Negative Findings
+
+Host: 4-vCPU Xeon @ 2.3 GHz (AVX-512), 15 GiB, Linux 6.18, rustc 1.99.0. Baseline = `ae04bd3`
+(binary `nmm-base`, sha256 `ada6a1b7…`). Raw data: `bench-results/p1.3/`.
+
+| Item | Result | Decision |
+| --- | --- | --- |
+| Side-table checkpoints + single-flight opens (Workstream B) | Churn p95 395.9 → 8.98 ms (5 alternating reps, ranges disjoint). Hit lists: 0/6,000 churn, 0/4,800 held-out single-ns and 0/1,600 union differ from the baseline | **Accepted** |
+| Index disk footprint | +364 MB of checkpoints (1.47× the side logs, +13 % of the 2.72 GiB index) | Accepted cost (derived files, deletable) |
+| One-time migration on first open of a Phase 1.2 index | Largest namespace: 0.44 s replay + ~0.6 s checkpoint write = 1.03 s, once | Accepted, documented |
+| Update path: checkpoint written while searches run | Written under the read lock (no search stall); write lock held only for the rebase | Design choice (`update_partition`) |
+| K1 blocked, branch-free offset scan (Workstream C) | Isolated −50 %, end-to-end churn p95 +0.9 % (noise), p50 −3.4 % | **Rejected** (end-to-end gate ≥ 5 % not met); scalar kept |
+| TinyLFU / CLOCK admission | Not implemented: with 1.2–3.9 ms misses, admission has little left to save on these workloads (all four distributions have p95 ≤ 9.7 ms at cache 2) | Deferred (RESEARCH R13-3) |
+| Byte-weighted cache capacity | Not implemented (needs Tantivy mmap accounting); count-bounded cache plus heap/mapped accounting reported instead | Open |
+| Full-body checkpoint checksum on every open | Would cost O(size) (up to 84 MB per open) | Rejected; header + structure + log binding on open, full check via `verify_checkpoints` |
+| PGO / LTO=fat | Not run (`llvm-tools-preview` absent from the pinned minimal toolchain; no compute hotspot left on the churn path) | Not done |
+
+Phase 1.2 claims re-measured here: churn p95 384 ms → reproduced 381–410 ms. Default-cache churn
+reference 4.9 ms → 4.6–5.2 ms. 5,529,677 fragments → exact. 57/57 tests → 57/57 on the baseline.
+
+---
+
 # Phase 1.2 — Regressions, Rejected Experiments and Negative Findings
 
 Phase 1.2 numbers are on a 4-vCPU Xeon (not the 2-vCPU host of Phase 1.1); baseline = `0632def`

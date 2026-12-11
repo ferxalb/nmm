@@ -37,3 +37,4 @@ Phase 4 — Developer preview
 
 Phase 1.1 status & verdicts: see PHASE1.1.md (GO: A, B, D; PARTIAL: C, E, F) and BENCHMARKS.md.
 Phase 1.2 status & verdicts: see PHASE1.2.md (GO: audit/correctness, C retrieval, D lifecycle; PARTIAL: A ingest, B compression, E remote/portability). Branch `claude/upbeat-wright-l19uir`, not merged.
+Phase 1.3 status & verdicts: see PHASE1.3.md (GO: baseline reproduction, B cache churn, E correctness (scope-limited); PARTIAL: A modularity, F retrieval, G portability; NO-GO: C native kernels (none justified), D storage I/O (not executed)). Branch `claude/festive-franklin-fpf2dl`, not merged.

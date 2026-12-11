@@ -211,3 +211,152 @@ fn cross_namespace_search_is_global_bm25_over_the_union() {
         assert!((m1.score - a1.score).abs() > 1e-3, "global IDF should differ from per-namespace IDF");
     }
 }
+
+fn big_doc(topic: &str, n: usize) -> String {
+    let mut s = String::new();
+    for i in 0..n {
+        s.push_str(&format!("{topic} step {i}: run command id_{} and record output {}\n", i * 7919 % 100_003, i % 97));
+    }
+    s
+}
+
+fn hit_list(ix: &Index, s: &Store, ns: &str, q: &str) -> Vec<(String, u64, u64, u32, u32, String)> {
+    let mut qq = Query::new(ns, q);
+    qq.k = 20;
+    ix.search(s, &qq).unwrap().hits.into_iter().map(|h| (h.key, h.version, h.offset, h.len, h.also_in, format!("{:.5}", h.score))).collect()
+}
+
+/// Phase 1.3 (Workstream B): side-table checkpoints. Opening a partition loads the checkpoint
+/// and replays only the log tail; results equal a full replay at every step, across reopen,
+/// cache eviction, deletes and new versions; a corrupt checkpoint falls back to the full log.
+#[test]
+fn side_checkpoints_preserve_hits_across_reopen_eviction_and_corruption() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), StoreConfig::default()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let ixd = d.path().join("index");
+    let queries = ["step 12 command", "record output 5", "alpha", "beta step", "id_31"];
+    let mut snapshots: Vec<Vec<Vec<(String, u64, u64, u32, u32, String)>>> = Vec::new();
+    for round in 0..5 {
+        let mut t = s.begin().unwrap();
+        for f in 0..30 {
+            let topic = if f % 2 == 0 { "alpha" } else { "beta" };
+            t.put_bytes("a", &format!("f{f}.log"), big_doc(&format!("{topic} r{round}"), 400 + 10 * f).as_bytes(), vec![]).unwrap();
+        }
+        t.put_bytes("b", "other.log", big_doc("beta", 50).as_bytes(), vec![]).unwrap();
+        if round == 3 {
+            t.delete("a", "f3.log").unwrap();
+        }
+        t.commit().unwrap();
+        let mut ix = Index::open_or_create(&ixd).unwrap();
+        // checkpoint every update with this test's small logs; alternate rounds leave a tail
+        ix.ckpt_policy = nmm_index::CheckpointPolicy { min_tail: if round % 2 == 0 { 0 } else { u64::MAX }, max_tail: 0 };
+        ix.update(&s).unwrap();
+        let live: Vec<_> = queries.iter().map(|q| hit_list(&ix, &s, "a", q)).collect();
+        // reopen: checkpoint + tail
+        let ix2 = Index::open_or_create(&ixd).unwrap();
+        let re: Vec<_> = queries.iter().map(|q| hit_list(&ix2, &s, "a", q)).collect();
+        assert_eq!(live, re, "round {round}: reopened index differs");
+        // eviction churn with a 1-partition cache
+        ix2.set_max_open_ns(1);
+        for q in &queries {
+            assert_eq!(hit_list(&ix2, &s, "a", q), hit_list(&ix, &s, "a", q));
+            let _ = hit_list(&ix2, &s, "b", q);
+        }
+        assert!(ix2.cache_stats().evictions > 0);
+        assert!(ix2.verify_checkpoints().unwrap().is_empty());
+        snapshots.push(live);
+    }
+    let ck = ixd.join("ns/a/frags.ckpt");
+    assert!(ck.exists(), "no checkpoint was written for a multi-MiB side log");
+    let ix = Index::open_or_create(&ixd).unwrap();
+    let _ = hit_list(&ix, &s, "a", "alpha");
+    let st = ix.cache_stats();
+    assert_eq!(st.checkpoint_opens, 1);
+    assert!(st.side_mapped_bytes > 0 || std::env::var_os("NMM_INDEX_NO_MMAP").is_some());
+    // a corrupt checkpoint is rejected and the full log is replayed: same hits
+    let mut b = std::fs::read(&ck).unwrap();
+    b[20] ^= 0xff; // header (log_len field): caught by the header checksum
+    std::fs::write(&ck, &b).unwrap();
+    let ix3 = Index::open_or_create(&ixd).unwrap();
+    let after: Vec<_> = queries.iter().map(|q| hit_list(&ix3, &s, "a", q)).collect();
+    assert_eq!(&after, snapshots.last().unwrap());
+    assert_eq!(ix3.cache_stats().rejected_checkpoints, 1);
+}
+
+/// Phase 1.3 audit E1: an `update` that fails part-way (here: a store read fails verification)
+/// used to leave side-table entries in memory without their log records or Tantivy documents.
+/// The next successful update then wrote occurrence records referencing keys and fragments that
+/// exist in no log, so the fragments were unsearchable and the partition could not be reopened
+/// ("side log reference out of range"). The failed instance must be discarded.
+#[test]
+fn failed_update_leaves_partition_consistent_with_its_log() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), StoreConfig::default()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let ixd = d.path().join("index");
+    let ix = Index::open_or_create(&ixd).unwrap();
+    let mut t = s.begin().unwrap();
+    t.put_bytes("n", "seed.txt", b"seed document\n", vec![]).unwrap();
+    t.commit().unwrap();
+    ix.update(&s).unwrap();
+    let segs = |p: &std::path::Path| -> std::collections::BTreeSet<std::path::PathBuf> {
+        std::fs::read_dir(p.join("seg")).unwrap().map(|e| e.unwrap().path()).collect()
+    };
+    let before = segs(d.path());
+    let mut t = s.begin().unwrap();
+    t.put_bytes("n", "x.txt", doc("xenon", 200).as_bytes(), vec![]).unwrap();
+    t.commit().unwrap();
+    let mid = segs(d.path());
+    let mut t = s.begin().unwrap();
+    t.put_bytes("n", "y.txt", doc("yttrium", 200).as_bytes(), vec![]).unwrap();
+    t.commit().unwrap();
+    let y_seg = segs(d.path()).difference(&mid).next().unwrap().clone();
+    assert!(mid.difference(&before).count() == 1);
+    let good = std::fs::read(&y_seg).unwrap();
+    let mut bad = good.clone();
+    bad[8 + 20] ^= 0x55; // inside the first frame
+    std::fs::write(&y_seg, &bad).unwrap();
+    assert!(ix.update(&s).is_err(), "update must fail on a corrupt frame");
+    std::fs::write(&y_seg, &good).unwrap();
+    ix.update(&s).unwrap();
+    assert_eq!(ix.search(&s, &Query::new("n", "xenon")).unwrap().hits.len(), 10, "x.txt not searchable after the retried update");
+    let ix2 = Index::open_or_create(&ixd).expect("index reopens");
+    let r = ix2.search(&s, &Query::new("n", "xenon")).expect("partition reopens after a failed update");
+    assert_eq!(r.hits.len(), 10);
+    assert_eq!(ix2.search(&s, &Query::new("n", "yttrium")).unwrap().hits.len(), 10);
+}
+
+/// Phase 1.3 audit E2: partitions commit before `index/meta.json` records the global seq. A crash
+/// between the two (simulated by restoring the previous meta.json) made the next update re-index
+/// versions the partition had already committed: every occurrence was recorded twice (`also_in`
+/// inflated, side log doubled). The partition's committed seq must be authoritative.
+#[test]
+fn update_after_crash_before_meta_save_does_not_duplicate_occurrences() {
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), StoreConfig::default()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let ixd = d.path().join("index");
+    let ix = Index::open_or_create(&ixd).unwrap();
+    let mut t = s.begin().unwrap();
+    t.put_bytes("n", "seed.txt", b"seed\n", vec![]).unwrap();
+    t.commit().unwrap();
+    ix.update(&s).unwrap();
+    let seed_seq = ix.indexed_seq();
+    let meta_before = std::fs::read(ixd.join("meta.json")).unwrap();
+    let mut t = s.begin().unwrap();
+    t.put_bytes("n", "a.txt", doc("gamma", 100).as_bytes(), vec![]).unwrap();
+    t.put_bytes("n", "copy.txt", doc("gamma", 100).as_bytes(), vec![]).unwrap();
+    t.commit().unwrap();
+    ix.update(&s).unwrap();
+    let occ = ix.occurrences();
+    let hits = hit_list(&ix, &s, "n", "gamma request 7");
+    drop(ix);
+    std::fs::write(ixd.join("meta.json"), &meta_before).unwrap(); // crash before save_meta
+    let ix = Index::open_or_create(&ixd).unwrap();
+    assert_eq!(ix.indexed_seq(), seed_seq);
+    ix.update(&s).unwrap();
+    assert_eq!(ix.indexed_seq(), s.seq());
+    assert_eq!(ix.occurrences(), occ, "occurrences were indexed twice");
+    assert_eq!(hit_list(&ix, &s, "n", "gamma request 7"), hits, "also_in / hits changed by the retried update");
+}

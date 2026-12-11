@@ -1,0 +1,12 @@
+# Phase 1.3: verification of the Phase 1.2 dataset lineage (bench-results/p1.2/datasets.json)
+# downloads: bench/p12/fetch_p12.sh (pinned revisions); 28/28 sha256 match datasets.json downloads_sha256
+# corpora: python3 -I bench/p12/dataset_manifest.py DIR
+source {"dir": "bench-data/source", "files": 17579, "bytes": 448581263, "manifest_sha256": "7b7eafb277dea7e69e1b128c79bb5cad5b0ce1424713742fff5d3cbf3c20c868"}
+trajectories {"dir": "bench-data/trajectories", "files": 13340, "bytes": 871666461, "manifest_sha256": "266b31e4726378557737ee5b438ef1a31d3192fb6ed47797f5098cf2b597ab97"}
+swesmith_trajs {"dir": "bench-data/swesmith_trajs", "files": 3013, "bytes": 369834847, "manifest_sha256": "035ac6703518d1bb868f5b70f81ee547876dcb4bba575ef9c85fea32dc52bd8a"}
+trajs_extra {"dir": "bench-data/trajs_extra", "files": 20010, "bytes": 1345200064, "manifest_sha256": "fd9e1929377fe29f96c55d7370f7c25a2820dcf109329f1d8b7b52a110800c06"}
+scale/nebius5_11 {"dir": "bench-data/scale/nebius5_11", "files": 46686, "bytes": 3126568357, "manifest_sha256": "e0c6c8313260a9f960c63a776fd00948c2c483126ac956ac9add16168c3053ae"}
+scale/swesmith1_7 {"dir": "bench-data/scale/swesmith1_7", "files": 21087, "bytes": 2564437420, "manifest_sha256": "30884100ed0dd5fe88a9bec2cc2f1ea91feb5cbd32affad9b13a3200b34c80ba"}
+scale/swezero {"dir": "bench-data/scale/swezero", "files": 20000, "bytes": 2094582996, "manifest_sha256": "28d7b27a74ef60e16f2f2d451316557b59e3e98d4a278941e656380438b1e3f6"}
+scale/swezero4_9 {"dir": "bench-data/scale/swezero4_9", "files": 30000, "bytes": 3143439382, "manifest_sha256": "439d18b6e3d37d11fc7bb01a996d1322b92b49e81b7f43fa35ab0d92d837b08c"}
+# all 8 manifest_sha256 values equal datasets.json corpora[*].manifest_sha256

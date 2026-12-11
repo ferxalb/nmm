@@ -198,13 +198,18 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             s += &format!("nmm_search_seconds_sum {}\nnmm_get_seconds_sum {}\n", g(&m.search_us) as f64 / 1e6, g(&m.get_us) as f64 / 1e6);
             s += &format!("nmm_bytes_in_total {}\nnmm_bytes_out_total {}\n", g(&m.bytes_in), g(&m.bytes_out));
             s += &format!("nmm_store_seq {}\nnmm_index_seq {}\n", ctx.store.seq(), ctx.index.indexed_seq());
+            let c = ctx.index.cache_stats();
+            s += &format!(
+                "nmm_index_cache_open_partitions {}\nnmm_index_cache_hits_total {}\nnmm_index_cache_misses_total {}\nnmm_index_cache_evictions_total {}\nnmm_index_partition_opens_total {}\nnmm_index_partition_open_seconds_sum {}\nnmm_index_side_heap_bytes {}\nnmm_index_side_mapped_bytes {}\n",
+                c.open_partitions, c.hits, c.misses, c.evictions, c.opens, c.open_ms_total / 1e3, c.side_heap_bytes, c.side_mapped_bytes
+            );
             if let Some(st) = st {
                 s += &format!("nmm_logical_bytes {}\nnmm_physical_bytes {}\nnmm_objects {}\n", st.logical_bytes_all_versions, st.physical_bytes, st.objects);
             }
             Response::from_string(s).boxed()
         }
         (Method::Get, ["v1", "stats"]) => match ctx.store.stats() {
-            Ok(st) => json_resp(200, &serde_json::json!({"store": st, "index": {"seq": ctx.index.indexed_seq(), "fragments": ctx.index.fragments()}})).boxed(),
+            Ok(st) => json_resp(200, &serde_json::json!({"store": st, "index": {"seq": ctx.index.indexed_seq(), "fragments": ctx.index.fragments(), "cache": ctx.index.cache_stats()}})).boxed(),
             Err(e) => json_resp(500, &serde_json::json!({"error": e.to_string()})).boxed(),
         },
         (Method::Get, ["v1", "search"]) => {

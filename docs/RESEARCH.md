@@ -8,6 +8,37 @@ Status legend:
 
 ---
 
+# Phase 1.3 — Research ledger (2026-12-11)
+
+Status tags as above: **[read]** = primary source fetched and read in this session (for long
+pages, the first ~40k characters were read verbatim and the remainder came from an extracted
+summary; such points are marked *summary*). **[mem]** = background knowledge, not re-read this
+session. **[measured]** = NMM measurement (`bench-results/p1.3/`).
+
+| # | Source | What it says (relevant part) | Applied to NMM |
+|---|---|---|---|
+| R13-1 | Tantivy `ARCHITECTURE.md` (docs.rs, v0.27) **[read]** | Segments are immutable. A `Searcher` "captures a snapshot of the index at one point of time" and holds a list of `SegmentReader`. With `MmapDirectory`, readers "require very little anonymous memory … loading an index is as fast as mmapping its files." | Measured: Tantivy open + reader creation is 0.4–1.0 ms per partition (`OpenProfile`). The 384–405 ms churn cost was **not** in Tantivy: 99 % was side-log replay (64–440 ms per namespace). The fix applies the same pattern to NMM's side table: an immutable, mmapped generation. |
+| R13-2 | RocksDB wiki *Block-Cache* **[read]** | LRU and Clock caches are sharded with per-shard capacity. LRU "requires a locking mutex of the shard" because every read updates metadata. With `strict_capacity_limit=false`, pinned blocks can exceed capacity. A high-priority pool (index/filter blocks) gives scan resistance. HyperClockCache is described only as advanced. | Our cache has ≤ 64 entries and a hit costs one mutex acquire (~100 ns), so sharding is irrelevant at this scale. **Pinned-entry accounting** is adopted: evicted-but-held partitions stay alive (A5) and their memory is released when the last reader drops. `cache_stats` now reports heap bytes and mapped bytes. A byte-weighted capacity was **not** implemented (see ENGINEERING.md §B). |
+| R13-3 | TinyLFU (Einziger, Friedman, Manes, arXiv 1512.00727) and the Caffeine *Efficiency* wiki **[read; details partly *summary*]** | Admission decides whether a new item is "worth admitting … at the expense of the eviction candidate" from a 4-bit CountMin sketch with periodic halving. The W-TinyLFU window (~1 %) protects bursts. "Even an LRU eviction policy enhanced with TinyLFU" matched the best results on most traces. Plain LRU loses on scans and skewed popularity. TinyLFU struggles on sparse bursts. | With checkpoints a miss costs 1.2–3.9 ms instead of 64–440 ms. Admission would only matter if misses were still expensive. Rejected for now as unnecessary complexity. Revisit when partitions number ≫ cache size and the miss cost is dominated by cold-disk I/O. |
+| R13-4 | TigerBeetle *Safety* + `ARCHITECTURE.md` **[read; misdirected-write detail *summary*]** | Assumes the disk "will fail" (silent corruption, misdirected I/O). Fsync failures are "particularly hard" (fsyncgate), so it uses Direct I/O. Deterministic VOPR simulation is reproducible by seed. Blocks are immutable, checksummed and hash-chained, with checksums stored with the parent. Memory is allocated statically. | Checkpoints are checksummed and bound to the log by a hash of its tail. Differential tests are seeded. We do **not** adopt Direct I/O (index is derived state; the store already treats fsync failure as a failed commit). Static allocation is not adopted (would be a rewrite). |
+| R13-5 | zstd API manual 1.5.7 (moved to meta.github.io) **[read; streaming part *summary*]** | Reuse one `ZSTD_DCtx` per thread ("allocate a context only once, and reuse it"). `ZSTD_decompressStream` output is bounded by `output.size`; stopping early is done by not calling again. | Phase 1.2's `decompress_prefix` already stops at the last needed byte. Reusable worker-local contexts are a Workstream D candidate. They were **not** evaluated this session (see PHASE1.3.md). |
+| R13-6 | zstd seekable format spec **[read]** | Independent frames plus a skippable seek-table frame (8-byte entries: compressed size and decompressed size, optional XXH64-32). A seek decompresses at most one frame. Frames < 1 KB hurt ratio. | NMM's segment footer already holds per-chunk `(off, clen, ulen)`: an equivalent seek table. Grouped frames (Phase 1) are the "fewer, larger frames" end of the same trade-off. No change. |
+| R13-7 | SlateDB RFC 0001 (manifest), 0004 (checkpoints), 0026 (GC boundary, *draft*) **[read; parts *summary*]** | CAS-numbered manifests; checkpoints are manifest-recorded references with expiry; writer epoch fencing; GC boundary files (`min_age` alone is insufficient). | Re-confirms Phase 1.2 L1 (our `gc/boundary` matches RFC 0026). No change. |
+| R13-8 | rustc book, *Profile-guided optimization* **[read]** | Workflow is `-Cprofile-generate`, run, `llvm-profdata merge`, then `-Cprofile-use`. Use `--target` so RUSTFLAGS skip build scripts. Requires `llvm-tools-preview`. Sampling PGO needs unstable `-Z` flags. | Not run: `llvm-tools-preview` is not in the pinned minimal toolchain, and no hotspot targeted by PGO was the bottleneck after Workstream B. Recorded as an open experiment. |
+
+Rejected or deferred approaches for Workstream B, with the evidence:
+- **Bigger cache** — explicitly out of bounds. It also costs 1.2–1.7 GB RSS on this store.
+- **Faster replay (custom hasher, pre-sized maps)** — replay is O(log) per open. Even 3× faster
+  would leave ~150 ms for the largest namespace. Rejected in favour of O(1)-ish opens.
+- **Heap-loading the checkpoint** (read into `Vec`) — keeps correctness but costs a full copy
+  (85 MB for the largest namespace) and a matching RSS increase per open. Kept only as the
+  fallback (`NMM_INDEX_NO_MMAP=1`, or when mapping fails).
+- **Checking the full-body checksum on every open** — O(size) per open (85 MB) would bring back
+  much of the cost being removed. Instead: structural validation, header checksum, log binding,
+  explicit `Index::verify_checkpoints`, and verified delivery downstream (INVARIANTS I-IX3).
+
+---
+
 ## 1. Lexical Retrieval, Block-Max WAND, Tantivy, Lucene, and SQLite FTS5
 
 ### Block-Max WAND & Lucene 8 (`From MAXSCORE to Block-Max Wand`, Grand, Muir, Ferenczi, Lin — ECIR 2020, PMCID: PMC7148045) **[read]**

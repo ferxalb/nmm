@@ -14,6 +14,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 memchr.workspace = true
 rayon.workspace = true
+# Same version Tantivy already links (MmapDirectory): no new crate in the binary.
+memmap2 = "0.9"
 
 [dev-dependencies]
 tempfile.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true

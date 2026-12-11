@@ -1,0 +1,12 @@
+sequential cache 2 p50 4.11 p95 9.37 p99 16.53 max 37.1 diff 0
+sequential cache 4 p50 3.75 p95 8.73 p99 14.97 max 23.4 diff 0
+sequential cache 2 p50 192.03 p95 373.25 p99 450.20 max 528.8 diff None
+uniform cache 2 p50 3.66 p95 9.72 p99 16.00 max 21.3 diff 0
+uniform cache 4 p50 2.68 p95 8.80 p99 14.07 max 21.9 diff 0
+uniform cache 2 p50 70.94 p95 362.62 p99 436.04 max 523.3 diff None
+zipf cache 2 p50 2.35 p95 7.31 p99 10.12 max 24.3 diff 0
+zipf cache 4 p50 1.47 p95 7.14 p99 10.45 max 24.5 diff 0
+zipf cache 2 p50 54.70 p95 358.28 p99 418.99 max 473.5 diff None
+bursty cache 2 p50 1.12 p95 5.85 p99 11.31 max 19.2 diff 0
+bursty cache 4 p50 1.00 p95 5.19 p99 10.51 max 19.2 diff 0
+bursty cache 2 p50 1.15 p95 15.87 p99 305.28 max 428.2 diff None
