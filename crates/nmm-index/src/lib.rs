@@ -24,6 +24,7 @@ pub mod budget;
 mod cache;
 pub mod fragment;
 pub mod iodir;
+mod rank;
 mod side;
 mod sync;
 pub use budget::{BudgetStats, Exhausted};
@@ -380,6 +381,66 @@ pub struct Query {
     pub until_ms: Option<u64>,
     /// Fetch fragment text from the store (false = references only).
     pub fetch: bool,
+    /// Candidate selection (Phase 1.6). Default: [`Collector::Canonical`].
+    pub collector: Collector,
+    /// Attach partition statistics to the response (diagnostics).
+    pub debug: bool,
+}
+
+/// How candidates are selected from a partition (Phase 1.6, Workstream D).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Collector {
+    /// Score descending, then fragment hash ascending; Block-Max WAND that never prunes a
+    /// document scoring equal to the boundary. Independent of segment layout (I-R1, 1.6).
+    #[default]
+    Canonical,
+    /// The same order without pruning: every matching document is scored. The specification
+    /// [`Collector::Canonical`] is tested against; slow.
+    Reference,
+    /// Phase 1.5 behaviour: Tantivy `TopDocs` (ties by document address). Diagnostics only.
+    Legacy,
+}
+
+/// Partition statistics behind one search (diagnostics, `Query::debug`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PartitionDebug {
+    pub ns: String,
+    pub segments: usize,
+    pub num_docs: u64,
+    pub total_tokens: u64,
+    pub fragments: u64,
+    pub doc_freq: Vec<(String, u64)>,
+}
+
+/// Statistics of one partition's searcher for `query` (diagnostics).
+fn partition_debug(
+    ns: &str,
+    searcher: &tantivy::Searcher,
+    f_body: Field,
+    query: &dyn tantivy::query::Query,
+    frags: u64,
+) -> PartitionDebug {
+    use tantivy::query::Bm25StatisticsProvider;
+    let mut terms = Vec::new();
+    query.query_terms(&mut |t, _| terms.push(t.clone()));
+    terms.sort();
+    terms.dedup();
+    PartitionDebug {
+        ns: ns.to_string(),
+        segments: searcher.segment_readers().len(),
+        num_docs: searcher.total_num_docs().unwrap_or(0),
+        total_tokens: searcher.total_num_tokens(f_body).unwrap_or(0),
+        fragments: frags,
+        doc_freq: terms
+            .iter()
+            .map(|t| {
+                (
+                    t.value().as_str().unwrap_or("").to_string(),
+                    searcher.doc_freq(t).unwrap_or(0),
+                )
+            })
+            .collect(),
+    }
 }
 
 impl Query {
@@ -395,6 +456,8 @@ impl Query {
             since_ms: None,
             until_ms: None,
             fetch: true,
+            collector: Collector::Canonical,
+            debug: false,
         }
     }
 }
@@ -442,6 +505,8 @@ pub struct SearchResponse {
     pub truncated_by_budget: bool,
     pub candidates_examined: u64,
     pub timings: Timings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debug: Vec<PartitionDebug>,
 }
 
 /// Explicit configuration for [`Index::open_with`]. `None` falls back to the environment variable
@@ -1070,6 +1135,7 @@ impl Index {
                     total_us: t0.elapsed().as_micros() as u64,
                     ..Default::default()
                 },
+                debug: Vec::new(),
             });
         };
 
@@ -1103,26 +1169,65 @@ impl Index {
             0
         };
 
+        let debug = if q.debug {
+            vec![partition_debug(
+                &q.ns,
+                &searcher,
+                part.f_body,
+                query.as_ref(),
+                side.n_frags() as u64,
+            )]
+        } else {
+            Vec::new()
+        };
+        // Phase 1.6 (Workstream D): canonical candidate order unless the legacy collector is asked for.
+        let weight = if q.collector == Collector::Legacy {
+            None
+        } else {
+            Some(
+                query.weight(tantivy::query::EnableScoring::enabled_from_searcher(
+                    &searcher,
+                ))?,
+            )
+        };
         'outer: loop {
             let ti = Instant::now();
-            let top = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
+            let top: Vec<(f32, u32)> = match &weight {
+                Some(w) => {
+                    let c = if q.collector == Collector::Reference {
+                        rank::reference(&searcher, w.as_ref(), &side, limit)?
+                    } else {
+                        rank::top(&searcher, w.as_ref(), &side, limit)?
+                    };
+                    c.into_iter().map(|c| (c.score, c.fno)).collect()
+                }
+                None => {
+                    let mut v = Vec::new();
+                    for (score, addr) in
+                        searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?
+                    {
+                        let col = match cols.get(&addr.segment_ord) {
+                            Some(c) => c,
+                            None => {
+                                let c = searcher
+                                    .segment_reader(addr.segment_ord)
+                                    .fast_fields()
+                                    .u64("fno")?;
+                                cols.entry(addr.segment_ord).or_insert(c)
+                            }
+                        };
+                        let fno = col
+                            .first(addr.doc_id)
+                            .ok_or_else(|| Error::Corrupt("doc without fno".into()))?
+                            as u32;
+                        v.push((score, fno));
+                    }
+                    v
+                }
+            };
             timings.index_us += ti.elapsed().as_micros() as u64;
             let exhausted = top.len() < limit;
-            for (score, addr) in top {
-                let col = match cols.get(&addr.segment_ord) {
-                    Some(c) => c,
-                    None => {
-                        let c = searcher
-                            .segment_reader(addr.segment_ord)
-                            .fast_fields()
-                            .u64("fno")?;
-                        cols.entry(addr.segment_ord).or_insert(c)
-                    }
-                };
-                let fno = col
-                    .first(addr.doc_id)
-                    .ok_or_else(|| Error::Corrupt("doc without fno".into()))?
-                    as u32;
+            for (score, fno) in top {
                 if !seen_fno.insert(fno) {
                     continue;
                 }
@@ -1214,6 +1319,7 @@ impl Index {
             truncated_by_budget: truncated,
             candidates_examined: examined,
             timings,
+            debug,
         })
     }
 }
@@ -1464,6 +1570,38 @@ impl Index {
         let mut seen: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
         let mut limit = (q.k * 4).max(16);
         let mut budget_skips = 0usize;
+        // Phase 1.6: one weight per partition, scored with the summed statistics.
+        let weights: Option<Vec<Box<dyn tantivy::query::Weight>>> =
+            if q.collector == Collector::Legacy {
+                None
+            } else {
+                Some(
+                    searchers
+                        .iter()
+                        .zip(&queries)
+                        .map(|(sr, qq)| {
+                            qq.weight(
+                                tantivy::query::EnableScoring::enabled_from_statistics_provider(
+                                    &stats, sr,
+                                ),
+                            )
+                        })
+                        .collect::<tantivy::Result<_>>()?,
+                )
+            };
+        let debug: Vec<PartitionDebug> = if q.debug {
+            parts
+                .iter()
+                .zip(&searchers)
+                .zip(&queries)
+                .zip(&sides)
+                .map(|((((ns, p), sr), qq), side)| {
+                    partition_debug(ns, sr, p.f_body, qq.as_ref(), side.n_frags() as u64)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         'outer: loop {
             let ti = Instant::now();
             // Partitions are searched in parallel (Phase 1.2 H-C1); results are concatenated in
@@ -1473,6 +1611,21 @@ impl Index {
                 .zip(queries.par_iter())
                 .enumerate()
                 .map(|(pi, (searcher, query))| {
+                    // Phase 1.6: canonical order within each partition (score, fragment hash).
+                    if let Some(ws) = &weights {
+                        let side: &NsSide = &sides[pi];
+                        let c = if q.collector == Collector::Reference {
+                            rank::reference(searcher, ws[pi].as_ref(), side, limit)?
+                        } else {
+                            rank::top(searcher, ws[pi].as_ref(), side, limit)?
+                        };
+                        let full = if c.len() == limit {
+                            Some(c.last().map(|t| t.score).unwrap_or(f32::NEG_INFINITY))
+                        } else {
+                            None
+                        };
+                        return Ok((c.into_iter().map(|c| (c.score, pi, c.fno)).collect(), full));
+                    }
                     let top = searcher.search_with_statistics_provider(
                         query.as_ref(),
                         &TopDocs::with_limit(limit).order_by_score(),
@@ -1618,6 +1771,7 @@ impl Index {
             truncated_by_budget: truncated,
             candidates_examined: examined,
             timings,
+            debug,
         })
     }
 }

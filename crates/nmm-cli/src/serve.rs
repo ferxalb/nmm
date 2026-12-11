@@ -542,6 +542,14 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             q.exact = param(&ps, "exact").is_some_and(|v| v == "1" || v == "true");
             q.prefix = param(&ps, "prefix").map(String::from);
             q.fetch = param(&ps, "refs_only").is_none();
+            // Phase 1.6 diagnostics: `debug=1` attaches partition statistics; `collector=reference|legacy`
+            // selects the unpruned reference or the Phase 1.5 collector (default canonical).
+            q.debug = param(&ps, "debug").is_some_and(|v| v == "1");
+            q.collector = match param(&ps, "collector") {
+                Some("reference") => nmm_index::Collector::Reference,
+                Some("legacy") => nmm_index::Collector::Legacy,
+                _ => nmm_index::Collector::Canonical,
+            };
             if let Some(v) = param(&ps, "as_of_seq").and_then(|v| v.parse().ok()) {
                 q.sel = Selector::AsOfSeq(v);
             }
