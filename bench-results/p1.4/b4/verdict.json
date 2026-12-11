@@ -1,0 +1,21 @@
+{
+ "duration_s": 1500.03,
+ "rss_samples": 301,
+ "queries": 340692,
+ "early_window_max_mib": 223.9,
+ "early_window_mean_mib": 213.2,
+ "late_window_max_mib": 229.9,
+ "late_window_mean_mib": 215.7,
+ "growth_max_mib": 6.1,
+ "vm_hwm_mib": 252.0,
+ "cgroup_peak_mib": 192.4,
+ "budget_over_limit_samples": 0,
+ "budget_samples": 301,
+ "p50_ms": 7.202946000688826,
+ "p95_ms": 20.40961500006233,
+ "p99_ms": 31.923094000376295,
+ "status": {
+  "200": 340692
+ },
+ "verdict": "PASS"
+}

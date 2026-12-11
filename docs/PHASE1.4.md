@@ -40,33 +40,13 @@ open.
 | B1 budgets enforced | PASS | `budget.rs` and `cache.rs` tests, Loom models, `lifecycle.rs` admission test. |
 | **B2 churn p95 ≤ 10 ms, RSS ≤ 256 MiB, 0 hit diffs** | **FAIL** | p95 by rep: 10.57 / 9.57 / 9.92 / 9.64 / 9.85 ms. RSS 221–234 MiB (pass). 0 hit diffs (pass). The baseline on this host measures 9.86–11.57 ms. §B2. |
 | B3 budget sweep | PASS | 60 cells (4 budgets × 3 working sets × 5 patterns). **0 of 1,226 samples over budget.** Cells without replicas: 0 rejections. §B3. |
-| B4 sustained churn RSS | ⟨B4⟩ | §B4 |
+| B4 sustained churn RSS | PASS | 1,500 s, 340,692 queries: RSS max +6.1 MiB from the 10–20 % window to the last 10 % (limit +16 MiB), 0 budget samples over the limit. §B4 |
 | B5 cgroup peak reported | PASS | Reported next to VmHWM for every B2/B3/B4 run. |
-| C1 ≥ 10,000 model seeds | ⟨C1⟩ | §C1 |
+| C1 ≥ 10,000 model seeds | PASS | Store model: seeds 0–9,999 pass, with fault injection at 7 commit boundaries. Index model: seeds 0–323 pass, checked against a fresh rebuild. §C1 |
 | C2 Loom | PASS | 5 models at preemption bound 3 on the production cache code. 3 mutations each caught. Rerun after the admission-wait change: 5/5. |
 | C3 Miri | ⟨C3⟩ | §C3 |
-| C4 fuzz ≥ 30 min per target | PASS | §C4 |
-| C5 ASan / TSan | **TSan** (`-Zsanitizer=thread`, nightly `-Zbuild-std`, C code built with `-fsanitize=thread`,
-`--no-fail-fast`, 4 test threads, `NMM_MODEL_SEEDS=8`, `NMM_INDEX_MODEL_SEEDS=4`). Scope:
-`nmm-core` lib, `store` and `model`; `nmm-index` lib, `index`, `lifecycle`, `model_index` and
-`regressions_p14`.
-- Every binary passes, 59 tests in all: core lib 16, model 1, store 16; index lib 11, index 6,
-  lifecycle 5, model_index 1, regressions_p14 3.
-- 8 data-race reports. All 8 are in the `oneshot` 0.1.13 crate (`lib.rs:668/1327/1472`),
-  reached from Tantivy's `FutureResult::wait` in its indexing workers. `oneshot` synchronizes
-  with atomic fences, which TSan does not model (RESEARCH R14-8), so they are classified as
-  false positives. No report has an NMM frame as the racing access.
-- One defect surfaced, in the test oracle: the concurrent lifecycle test compared hit lists in
-  tie order, and Tantivy's tie order depends on segment layout. The test now uses a tie-aware
-  canonical comparison (REGRESSIONS.md).
-- Logs: `correctness/tsan-full.log.gz` (gate run) and `correctness/tsan.log.gz` (first run,
-  which stopped at the first failing binary).
-
-**ASan:** covered by the 7 fuzz targets (§C4), which run with AddressSanitizer: 0 errors. The
-regular test suite was not run under ASan.
-
-**PASS**, with the caveat that the `oneshot` reports are classified by analysis. They were not
-proven benign by a TSan run with them suppressed. | §C5 |
+| C4 fuzz ≥ 30 min per target | PASS | 7 targets × 1,801 s with ASan, about 286M executions, 0 crashes and 0 oracle failures. `range` and `codec` plateau early. §C4 |
+| C5 ASan / TSan | PASS | TSan: 59/59 tests in `nmm-core` and `nmm-index`; 8 reports, all in third-party `oneshot` (fence synchronization, classified as false positives). ASan: 7 fuzz targets, 0 errors. §C5 |
 | C6 SIGKILL at commit boundaries | PASS | 37/42 kills landed (5 late checkpoint hits not reached in 60 s, covered by the supplement). 95,115 acknowledged PUTs, **0 lost**, 0 verify errors before and after GC. §C6. |
 | P1-A decomposition | PASS (partial scope) | `cache.rs`, `budget.rs`, `sync.rs` and `fault.rs` extracted. Lock order defined. `store.rs` not split (justified in ENGINEERING.md §5). |
 | P1-B device characterization | ⟨P1B⟩ | §P1-B |
@@ -234,7 +214,23 @@ retains. It is not a process memory limit.
 
 ### B4 — sustained churn
 
-⟨B4⟩
+`bench/p14/churn.py`: binary `nmm-f7fb801`, the B2 workload (8 namespaces, cache 2, 2 clients)
+run for 1,500 s on `scale-cand`. RSS and budget sampled every 5 s (301 samples), and
+`bench/p14/b4_verdict.py` applies the statistic fixed in plan amendment M5.
+
+| measure | value |
+|---|---|
+| queries served | 340,692 (all HTTP 200) |
+| RSS, 10–20 % window | max 223.9 MiB, mean 213.2 MiB |
+| RSS, last 10 % | max 229.9 MiB, mean 215.7 MiB |
+| growth (max vs max) | **+6.1 MiB** (limit +16 MiB) |
+| VmHWM / cgroup peak | 252.0 MiB / 192.4 MiB |
+| budget samples over limit | 0 of 301 |
+| latency p50 / p95 / p99 | 7.20 / 20.41 / 31.92 ms |
+
+**PASS.** Latency is reported for context only: two nice-19 jobs (Miri and the index model)
+shared the 4 vCPUs during this run, so p95 is not comparable to B2. The RSS statistic does not
+depend on CPU contention. Raw data: `b4/sustained.json.gz`, `b4/verdict.json`.
 
 ### B5 — cgroup peak
 
@@ -265,7 +261,11 @@ to that process's group. B2 warm runs therefore show 168–186 MiB in the cgroup
   - compaction, GC and `verify_checkpoints`.
 
   The oracle is a fresh rebuild, compared on sorted hit sets with k = 1,000.
-  ⟨C1IDX⟩
+  - **Seeds 0–323 pass**: the default 24 (151 s) plus 300 more (`NMM_INDEX_MODEL_FIRST_SEED=24`,
+    976 s, nice 19).
+  - The index model has no preregistered seed count. The 10,000-seed gate applies to the
+    store model. Each index seed is far more expensive (a Tantivy rebuild per check), and 324
+    seeds is what fitted the session.
 
 ### C2 — Loom
 
@@ -323,7 +323,27 @@ about 286M executions in total.
 
 ### C5 — sanitizers
 
-⟨C5⟩
+**TSan** (`-Zsanitizer=thread`, nightly `-Zbuild-std`, C code built with `-fsanitize=thread`,
+`--no-fail-fast`, 4 test threads, `NMM_MODEL_SEEDS=8`, `NMM_INDEX_MODEL_SEEDS=4`). Scope:
+`nmm-core` lib, `store` and `model`; `nmm-index` lib, `index`, `lifecycle`, `model_index` and
+`regressions_p14`.
+- Every binary passes, 59 tests in all: core lib 16, model 1, store 16; index lib 11, index 6,
+  lifecycle 5, model_index 1, regressions_p14 3.
+- 8 data-race reports. All 8 are in the `oneshot` 0.1.13 crate (`lib.rs:668/1327/1472`),
+  reached from Tantivy's `FutureResult::wait` in its indexing workers. `oneshot` synchronizes
+  with atomic fences, which TSan does not model (RESEARCH R14-8), so they are classified as
+  false positives. No report has an NMM frame as the racing access.
+- One defect surfaced, in the test oracle: the concurrent lifecycle test compared hit lists in
+  tie order, and Tantivy's tie order depends on segment layout. The test now uses a tie-aware
+  canonical comparison (REGRESSIONS.md).
+- Logs: `correctness/tsan-full.log.gz` (gate run) and `correctness/tsan.log.gz` (first run,
+  which stopped at the first failing binary).
+
+**ASan:** covered by the 7 fuzz targets (§C4), which run with AddressSanitizer: 0 errors. The
+regular test suite was not run under ASan.
+
+**PASS**, with the caveat that the `oneshot` reports are classified by analysis. They were not
+proven benign by a TSan run with them suppressed.
 
 ### C6 — SIGKILL at instrumented commit boundaries
 
