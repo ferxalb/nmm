@@ -1,0 +1,1 @@
+{"file": "bench-results/p1.6/accept/gwp99.jsonl", "path": "lat_p99_ms", "stat": "median", "reps": 5, "base": [5.843, 5.507, 5.41, 7.034, 4.623], "cand": [3.902, 4.095, 3.942, 4.52, 4.701], "ratio": 0.7436, "ci95": [0.6426, 1.0169], "resamples": 10000, "seed": 15, "margin_upper": 1.1, "verdict": "PASS"}
