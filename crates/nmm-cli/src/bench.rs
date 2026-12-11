@@ -791,7 +791,11 @@ fn search(
         let n = r.random_range(2..=3);
         queries.push((ws[i..i + n].join(" "), o.key.clone(), off));
     }
+    // Per-stage breakdown (engine-measured): index (Tantivy top-k), resolve (fragment -> visible
+    // occurrence), fetch (CAS read + decode + verify). Summed over the measured pass.
+    let stage = std::cell::RefCell::new([0u64; 4]);
     let run = |fetch: bool, budget: usize| -> Result<(Vec<f64>, u64, u64, u64, (Vec<u64>, Vec<u64>))> {
+        *stage.borrow_mut() = [0; 4];
         let mut lat = Vec::new();
         let mut success = 0;
         let mut delivered = 0;
@@ -807,6 +811,13 @@ fn search(
             let t = Instant::now();
             let resp = ix.search(&s, &q)?;
             lat.push(t.elapsed().as_secs_f64() * 1e3);
+            {
+                let mut st = stage.borrow_mut();
+                st[0] += resp.timings.index_us;
+                st[1] += resp.timings.resolve_us;
+                st[2] += resp.timings.fetch_us;
+                st[3] += resp.timings.total_us;
+            }
             let io_after = s.backend().io_stats().read_bytes;
             io_bytes += io_after - io_before;
             io_before = io_after;
@@ -854,11 +865,16 @@ fn search(
         out["cold"] = json!({"index_open_ms": open_ms, "first_query_ms": lat.first(), "first100": lat_summary(&lat)});
     }
     let _ = run(true, 0)?; // warm-up pass
+    let stage_json = |st: [u64; 4], n: usize| json!({"index_us_mean": st[0] as f64 / n as f64, "resolve_us_mean": st[1] as f64 / n as f64,
+        "fetch_us_mean": st[2] as f64 / n as f64, "engine_total_us_mean": st[3] as f64 / n as f64});
     let (lat_refs, succ_refs, _, _, _) = run(false, 0)?;
+    let stage_refs = stage_json(*stage.borrow(), lat_refs.len());
     let (lat_text, succ_text, deliv, io, (full, full_c)) = run(true, budget)?;
+    let stage_text = stage_json(*stage.borrow(), lat_text.len());
     let full_sum: u64 = full.iter().sum();
     let full_c_sum: u64 = full_c.iter().sum();
-    out["warm_refs_only"] = json!({"latency": lat_summary(&lat_refs), "known_item_success_at_k": succ_refs as f64 / queries.len() as f64});
+    out["warm_refs_only"] = json!({"latency": lat_summary(&lat_refs), "known_item_success_at_k": succ_refs as f64 / queries.len() as f64, "stages": stage_refs});
+    out["warm_text_stages"] = stage_text;
     out["warm_with_text"] = json!({"latency": lat_summary(&lat_text), "budget_bytes": budget, "known_item_success_at_k": succ_text as f64 / queries.len() as f64,
         "delivered_bytes_total": deliv, "store_bytes_read_total": io, "full_hit_objects_bytes_total": full_sum,
         "full_hit_objects_compressed_bytes_total": full_c_sum,

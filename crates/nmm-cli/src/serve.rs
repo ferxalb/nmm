@@ -105,6 +105,29 @@ fn err_code(e: &nmm_core::Error) -> u16 {
     }
 }
 
+/// Bind the HTTP listener with `TCP_NODELAY` (Phase 1.2). tiny_http writes response headers and a
+/// body larger than its 1 KiB buffer as two separate writes; with Nagle enabled the second write
+/// waits for the client's delayed ACK, adding ~40 ms to every keep-alive response over 1 KiB (all
+/// search responses). Accepted sockets inherit TCP_NODELAY from the listening socket on Linux and
+/// the BSDs/macOS; elsewhere this degrades to the previous behaviour.
+fn bind_nodelay(listen: &str) -> Result<Server> {
+    let l = std::net::TcpListener::bind(listen).map_err(|e| msg(format!("bind {listen}: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let one: libc::c_int = 1;
+        // SAFETY: valid fd owned by `l`; option value is a c_int of the declared size.
+        let rc = unsafe {
+            libc::setsockopt(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, &one as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t)
+        };
+        if rc != 0 {
+            eprintln!("nmm serve: warning: TCP_NODELAY not set: {}", std::io::Error::last_os_error());
+        }
+    }
+    Server::from_listener(l, None).map_err(|e| msg(format!("bind {listen}: {e}")))
+}
+
 fn writer_loop(store: Arc<Store>, rx: Receiver<WriteReq>, m: Arc<AtomicU64>, commit_us: Arc<AtomicU64>) {
     // Blocks for the first request, then drains whatever else is queued: group commit.
     while let Ok(first) = rx.recv() {
@@ -290,7 +313,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
 pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64) -> Result<()> {
     let store = Arc::new(Store::open_local_writer(store_dir)?);
     let index = Arc::new(Index::open_or_create(&crate::index_dir(store_dir))?);
-    let server = Arc::new(Server::http(listen).map_err(|e| msg(format!("bind {listen}: {e}")))?);
+    let server = Arc::new(bind_nodelay(listen)?);
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, stop.clone())?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, stop.clone())?;
