@@ -1,0 +1,226 @@
+{
+  "datasets": {
+    "history": {
+      "files": 33649,
+      "logical_bytes": 2063365202,
+      "systems": {
+        "nmm_default": {
+          "logical_bytes_input": 2063365202,
+          "logical_bytes_store": 76140544,
+          "physical_bytes": 14613467,
+          "stored_chunk_bytes": 0,
+          "metadata_bytes": 14613467,
+          "dedup_ratio": 1.04,
+          "compression_ratio": 5.14,
+          "input_over_physical": 141.2,
+          "total_ratio": 5.21,
+          "ingest_s": 21.437,
+          "ingest_MBps": 96.3,
+          "peak_rss_mib": 61.2,
+          "verify_errors": 0,
+          "byte_mismatches": 0,
+          "reconstruct_warm_MBps": 934.5
+        },
+        "nmm_grouped_4m_l9": {
+          "logical_bytes_input": 2063365202,
+          "logical_bytes_store": 76140544,
+          "physical_bytes": 12390526,
+          "stored_chunk_bytes": 0,
+          "metadata_bytes": 12390526,
+          "dedup_ratio": 1.04,
+          "compression_ratio": 6.1,
+          "input_over_physical": 166.53,
+          "total_ratio": 6.15,
+          "ingest_s": 21.541,
+          "ingest_MBps": 95.8,
+          "peak_rss_mib": 72.3,
+          "verify_errors": 0,
+          "byte_mismatches": 0,
+          "reconstruct_warm_MBps": 516.7
+        },
+        "git_packed": {
+          "logical_bytes": 2063365202,
+          "snapshots": 65,
+          "pre_gc_bytes": 16998706,
+          "pre_gc_ratio": 121.38,
+          "commit_s": 20.66,
+          "commit_MBps": 99.8,
+          "post_gc_bytes": 5975671,
+          "post_gc_ratio": 345.29,
+          "gc_s": 2.4,
+          "post_gc_aggressive_bytes": 5946517,
+          "post_gc_aggressive_ratio": 346.99,
+          "gc_aggressive_s": 6.08,
+          "notes": "Git zlib + OFS_DELTA chains (depth 50); includes working-tree copy overhead during commit loop"
+        },
+        "restic_auto": {
+          "logical_bytes": 2063365202,
+          "physical_bytes": 19329688,
+          "total_ratio": 106.75,
+          "ingest_s": 76.5,
+          "ingest_MBps": 27.0,
+          "compression": "auto",
+          "notes": "Restic v2: mandatory AES-256-CTR + Poly1305 encryption, Rabin CDC (avg 1 MiB, min 512 KiB)"
+        },
+        "borg_zstd3": {
+          "logical_bytes": 2063365202,
+          "physical_bytes": 16753645,
+          "total_ratio": 123.16,
+          "ingest_s": 63.6,
+          "ingest_MBps": 32.4,
+          "compression": "zstd,3",
+          "notes": "Borg 1.2.8: -e none (unencrypted for apples-to-apples), Buzhash CDC (avg 2 MiB, min 512 KiB)"
+        },
+        "tar_zstd3_long27": {
+          "logical_bytes": 2063365202,
+          "physical_bytes": 31593503,
+          "total_ratio": 65.31,
+          "ingest_s": 4.92,
+          "ingest_MBps": 419.4,
+          "notes": "tar | zstd -3 --long=27: NO random access, NO dedup/versioning/metadata index"
+        }
+      }
+    },
+    "trajectories": {
+      "files": 13340,
+      "logical_bytes": 871666461,
+      "systems": {
+        "nmm_default": {
+          "logical_bytes_input": 871666461,
+          "logical_bytes_store": 871666461,
+          "physical_bytes": 141632480,
+          "stored_chunk_bytes": 0,
+          "metadata_bytes": 141632480,
+          "dedup_ratio": 1.0,
+          "compression_ratio": 6.22,
+          "input_over_physical": 6.15,
+          "total_ratio": 6.15,
+          "ingest_s": 11.95,
+          "ingest_MBps": 72.9,
+          "peak_rss_mib": 158.4,
+          "verify_errors": 0,
+          "byte_mismatches": 0,
+          "reconstruct_warm_MBps": 1277.6
+        },
+        "nmm_grouped_4m_l9": {
+          "logical_bytes_input": 871666461,
+          "logical_bytes_store": 871666461,
+          "physical_bytes": 35069311,
+          "stored_chunk_bytes": 0,
+          "metadata_bytes": 35069311,
+          "dedup_ratio": 1.0,
+          "compression_ratio": 26.2,
+          "input_over_physical": 24.86,
+          "total_ratio": 24.86,
+          "ingest_s": 13.811,
+          "ingest_MBps": 63.1,
+          "peak_rss_mib": 178.1,
+          "verify_errors": 0,
+          "byte_mismatches": 0,
+          "reconstruct_warm_MBps": 169.8
+        },
+        "restic_auto": {
+          "logical_bytes": 871666461,
+          "physical_bytes": 136339220,
+          "total_ratio": 6.39,
+          "ingest_s": 15.29,
+          "ingest_MBps": 57.0,
+          "compression": "auto",
+          "notes": "Restic v2: mandatory AES-256-CTR + Poly1305 encryption, Rabin CDC (avg 1 MiB, min 512 KiB)"
+        },
+        "borg_zstd3": {
+          "logical_bytes": 871666461,
+          "physical_bytes": 135991004,
+          "total_ratio": 6.41,
+          "ingest_s": 12.04,
+          "ingest_MBps": 72.4,
+          "compression": "zstd,3",
+          "notes": "Borg 1.2.8: -e none (unencrypted for apples-to-apples), Buzhash CDC (avg 2 MiB, min 512 KiB)"
+        },
+        "borg_zstd9": {
+          "logical_bytes": 871666461,
+          "physical_bytes": 124923964,
+          "total_ratio": 6.98,
+          "ingest_s": 38.52,
+          "ingest_MBps": 22.6,
+          "compression": "zstd,9",
+          "notes": "Borg 1.2.8: -e none (unencrypted for apples-to-apples), Buzhash CDC (avg 2 MiB, min 512 KiB)"
+        },
+        "tar_zstd3_long27": {
+          "logical_bytes": 871666461,
+          "physical_bytes": 35323123,
+          "total_ratio": 24.68,
+          "ingest_s": 19.89,
+          "ingest_MBps": 43.8,
+          "notes": "tar | zstd -3 --long=27: NO random access, NO dedup/versioning/metadata index"
+        }
+      }
+    },
+    "source": {
+      "files": 17579,
+      "logical_bytes": 448581263,
+      "systems": {
+        "nmm_default": {
+          "logical_bytes_input": 448581263,
+          "logical_bytes_store": 448581263,
+          "physical_bytes": 69458311,
+          "stored_chunk_bytes": 0,
+          "metadata_bytes": 69458311,
+          "dedup_ratio": 1.06,
+          "compression_ratio": 6.28,
+          "input_over_physical": 6.46,
+          "total_ratio": 6.46,
+          "ingest_s": 9.813,
+          "ingest_MBps": 45.7,
+          "peak_rss_mib": 161.7,
+          "verify_errors": 0,
+          "byte_mismatches": 0,
+          "reconstruct_warm_MBps": 940.4
+        },
+        "nmm_grouped_4m_l9": {
+          "logical_bytes_input": 448581263,
+          "logical_bytes_store": 448581263,
+          "physical_bytes": 51179071,
+          "stored_chunk_bytes": 0,
+          "metadata_bytes": 51179071,
+          "dedup_ratio": 1.06,
+          "compression_ratio": 8.63,
+          "input_over_physical": 8.76,
+          "total_ratio": 8.76,
+          "ingest_s": 13.345,
+          "ingest_MBps": 33.6,
+          "peak_rss_mib": 189.6,
+          "verify_errors": 0,
+          "byte_mismatches": 0,
+          "reconstruct_warm_MBps": 94.6
+        },
+        "restic_auto": {
+          "logical_bytes": 448581263,
+          "physical_bytes": 72518499,
+          "total_ratio": 6.19,
+          "ingest_s": 9.4,
+          "ingest_MBps": 47.7,
+          "compression": "auto",
+          "notes": "Restic v2: mandatory AES-256-CTR + Poly1305 encryption, Rabin CDC (avg 1 MiB, min 512 KiB)"
+        },
+        "borg_zstd3": {
+          "logical_bytes": 448581263,
+          "physical_bytes": 70598955,
+          "total_ratio": 6.35,
+          "ingest_s": 9.95,
+          "ingest_MBps": 45.1,
+          "compression": "zstd,3",
+          "notes": "Borg 1.2.8: -e none (unencrypted for apples-to-apples), Buzhash CDC (avg 2 MiB, min 512 KiB)"
+        },
+        "tar_zstd3_long27": {
+          "logical_bytes": 448581263,
+          "physical_bytes": 46524823,
+          "total_ratio": 9.64,
+          "ingest_s": 13.27,
+          "ingest_MBps": 33.8,
+          "notes": "tar | zstd -3 --long=27: NO random access, NO dedup/versioning/metadata index"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,176 @@
+{
+  "citation_check": {
+    "checked_hits": 2914,
+    "exact_byte_matches": 2914,
+    "exact_rate": 1.0,
+    "mismatches": 0
+  },
+  "context_budget": {
+    "baseline_fragments": {
+      "1024_tokens": {
+        "evidence_coverage": 0.5559332195003609,
+        "mean_tokens_delivered": 806.4132978723404
+      },
+      "2048_tokens": {
+        "evidence_coverage": 0.7220284794846105,
+        "mean_tokens_delivered": 1847.2101063829787
+      },
+      "4096_tokens": {
+        "evidence_coverage": 0.8238823545872102,
+        "mean_tokens_delivered": 3884.8324468085107
+      },
+      "8192_tokens": {
+        "evidence_coverage": 0.8804838942807455,
+        "mean_tokens_delivered": 7981.110638297872
+      }
+    },
+    "baseline_sessions_truncated": {
+      "1024_tokens": {
+        "evidence_coverage": 0.41144529851408074,
+        "mean_tokens_delivered": 1024.0
+      },
+      "2048_tokens": {
+        "evidence_coverage": 0.5046481569834568,
+        "mean_tokens_delivered": 2048.0
+      },
+      "4096_tokens": {
+        "evidence_coverage": 0.7023466009560424,
+        "mean_tokens_delivered": 4096.0
+      },
+      "8192_tokens": {
+        "evidence_coverage": 0.8530018360288877,
+        "mean_tokens_delivered": 8186.05
+      }
+    },
+    "nmm_fragments": {
+      "1024_tokens": {
+        "evidence_coverage": 0.5705769471511996,
+        "mean_tokens_delivered": 997.9260638297873
+      },
+      "2048_tokens": {
+        "evidence_coverage": 0.7186955626433337,
+        "mean_tokens_delivered": 2021.7898936170213
+      },
+      "4096_tokens": {
+        "evidence_coverage": 0.814673074443545,
+        "mean_tokens_delivered": 4069.76914893617
+      },
+      "8192_tokens": {
+        "evidence_coverage": 0.8741332351330305,
+        "mean_tokens_delivered": 8165.150531914894
+      }
+    },
+    "questions_with_turn_evidence": 470
+  },
+  "data": "bench-data/longmemeval_s_cleaned.json",
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "kernel": "6.18.65",
+    "mem": "MemTotal:        8149968 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 2,
+    "zstd_lib": "1.6.0"
+  },
+  "evaluated_non_abstention": 470,
+  "experiment": "longmemeval",
+  "fragments": 206395,
+  "index_disk_bytes": 156908461,
+  "index_s": 71.186103454,
+  "index_update": {
+    "bytes_scanned": 248011062,
+    "elapsed_ms": 71185,
+    "fragment_bytes_new": 247638823,
+    "fragments_new": 206395,
+    "fragments_total": 206838,
+    "from_seq": 0,
+    "namespaces_updated": 500,
+    "skipped_binary": 0,
+    "skipped_large": 0,
+    "to_seq": 1,
+    "versions_indexed": 23867,
+    "versions_seen": 23867
+  },
+  "ingest_s": 4.176824948,
+  "logical_bytes": 248011062,
+  "mean_haystack_tokens": 124008.62074468085,
+  "occurrences": 206838,
+  "parse_s": 1.524762703,
+  "questions": 500,
+  "session_recall": {
+    "baseline_fragment_bm25": {
+      "latency": {
+        "max_ms": 4.011748,
+        "mean_ms": 0.765130187234043,
+        "n": 470,
+        "p50_ms": 0.577473,
+        "p95_ms": 2.060855,
+        "p99_ms": 2.79657
+      },
+      "recall_all": {
+        "@1": 0.3,
+        "@10": 0.8957446808510638,
+        "@3": 0.7680851063829788,
+        "@5": 0.825531914893617
+      },
+      "recall_any": {
+        "@1": 0.8617021276595744,
+        "@10": 0.9765957446808511,
+        "@3": 0.9404255319148936,
+        "@5": 0.9617021276595744
+      }
+    },
+    "baseline_session_bm25": {
+      "latency": {
+        "max_ms": 5.009644,
+        "mean_ms": 0.9782706063829784,
+        "n": 470,
+        "p50_ms": 0.660045,
+        "p95_ms": 3.213369,
+        "p99_ms": 3.9286909999999997
+      },
+      "recall_all": {
+        "@1": 0.30425531914893617,
+        "@10": 0.9063829787234042,
+        "@3": 0.774468085106383,
+        "@5": 0.8361702127659575
+      },
+      "recall_any": {
+        "@1": 0.874468085106383,
+        "@10": 0.9765957446808511,
+        "@3": 0.9425531914893617,
+        "@5": 0.9617021276595744
+      }
+    },
+    "nmm_fragments_bm25": {
+      "latency": {
+        "max_ms": 4.01208,
+        "mean_ms": 1.7705485234042564,
+        "n": 470,
+        "p50_ms": 1.735728,
+        "p95_ms": 2.0499229999999997,
+        "p99_ms": 2.360005
+      },
+      "recall_all": {
+        "@1": 0.28936170212765955,
+        "@10": 0.8787234042553191,
+        "@3": 0.7361702127659574,
+        "@5": 0.8170212765957446
+      },
+      "recall_any": {
+        "@1": 0.8425531914893617,
+        "@10": 0.9723404255319149,
+        "@3": 0.9297872340425531,
+        "@5": 0.9531914893617022
+      }
+    }
+  },
+  "store": {
+    "compression_ratio": 2.708977544703666,
+    "dedup_ratio": 1.0210708624714095,
+    "physical_bytes": 93104474,
+    "total_ratio": 2.6637931706697575
+  }
+}

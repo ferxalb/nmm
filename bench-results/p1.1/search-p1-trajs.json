@@ -1,0 +1,81 @@
+{
+  "cold": {
+    "first100": {
+      "max_ms": 172.837323,
+      "mean_ms": 12.791845230000003,
+      "n": 100,
+      "p50_ms": 10.604878,
+      "p95_ms": 17.711206999999998,
+      "p99_ms": 34.176639
+    },
+    "first_query_ms": 172.837323,
+    "index_open_ms": 683.880887
+  },
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "kernel": "6.18.65",
+    "mem": "MemTotal:        8149968 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 2,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "search",
+  "fragments": 1129792,
+  "index_amplification_vs_logical": 0.1721553185771117,
+  "index_disk_bytes": 522540049,
+  "index_update": {
+    "bytes_scanned": 0,
+    "elapsed_ms": 0,
+    "fragment_bytes_new": 0,
+    "fragments_new": 0,
+    "fragments_total": 0,
+    "from_seq": 4,
+    "skipped_binary": 0,
+    "skipped_large": 0,
+    "to_seq": 4,
+    "versions_indexed": 0,
+    "versions_seen": 0
+  },
+  "index_update_s": 1.413e-6,
+  "k": 10,
+  "logical_bytes_all_versions": 3035282635,
+  "ns": "trajs",
+  "occurrences": 1833589,
+  "physical_bytes": 494856141,
+  "queries": 500,
+  "store": "/tmp/nmm-scale-p11",
+  "unique_chunk_bytes": 3001281701,
+  "warm_refs_only": {
+    "known_item_success_at_k": 0.164,
+    "latency": {
+      "max_ms": 19.431739,
+      "mean_ms": 5.010789390000002,
+      "n": 500,
+      "p50_ms": 4.364481,
+      "p95_ms": 11.347803,
+      "p99_ms": 12.579333
+    }
+  },
+  "warm_with_text": {
+    "budget_bytes": 8192,
+    "delivered_bytes_total": 3826934,
+    "delivered_reduction_vs_full_objects": 0.9763962185880338,
+    "full_hit_objects_bytes_total": 162132242,
+    "full_hit_objects_compressed_bytes_total": 25296258,
+    "known_item_success_at_k": 0.106,
+    "latency": {
+      "max_ms": 15.225925,
+      "mean_ms": 5.635086576000003,
+      "n": 500,
+      "p50_ms": 4.932337,
+      "p95_ms": 11.991686,
+      "p99_ms": 13.252801999999999
+    },
+    "store_bytes_read_total": 26007194,
+    "transfer_reduction_vs_full_objects_compressed": -0.028104393938423566,
+    "transfer_reduction_vs_full_objects_uncompressed": 0.8395927072913727
+  }
+}

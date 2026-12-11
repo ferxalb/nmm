@@ -1,0 +1,38 @@
+{
+  "longmemeval_s_cleaned.json": {
+    "bytes": 277383467,
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "swe_agent_parquet_0": {
+    "bytes": 89182938,
+    "sha256": "5a395e8c7bb8ddc4b8f4d268506b3a0e2cf9b5ec3922600117322fe788067a13"
+  },
+  "swe_agent_parquet_1": {
+    "bytes": 94796688,
+    "sha256": "fca106cce0f09891c2fadc032fb304da9ae5a7c31d2a39eb7ec70a7bdd4a9882"
+  },
+  "swesmith_parquet_0": {
+    "bytes": 248851790,
+    "sha256": "ac76e9efe75978f83d4daec98a55604587dd58b0f1509364893b8778cbf5b487"
+  },
+  "trajectories": {
+    "files": 13340,
+    "bytes": 871666461,
+    "manifest_sha256": "6aee562a78e75fd50dc4fcb6ac3bb6b57398abc6560197cd8a5cde3c9122481f"
+  },
+  "swesmith_trajs": {
+    "files": 3013,
+    "bytes": 369834847,
+    "manifest_sha256": "6c6fe02c4091223f3933c19141d572ec3316f11fbd8aa7ca6d357cc93e9431f8"
+  },
+  "history": {
+    "files": 33649,
+    "bytes": 2063365202,
+    "manifest_sha256": "2b4509499a7f95a200699c5afcd6c307e160db2a1773c3ed0625c8389779caec"
+  },
+  "source": {
+    "files": 17579,
+    "bytes": 448581263,
+    "manifest_sha256": "8d44e7864520b48eccf03d676dfe91f1287260ab8493a63879383ca6d3c79004"
+  }
+}

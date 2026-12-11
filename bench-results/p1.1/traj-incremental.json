@@ -1,0 +1,36 @@
+{
+  "trajectories": 80,
+  "steps_per_trajectory": 16,
+  "total_snapshots": 1253,
+  "logical_bytes_all_snapshots": 40418372,
+  "final_state_bytes": 4363050,
+  "per_snapshot_zstd3": {
+    "physical_bytes": 7590843,
+    "ratio": 5.32,
+    "elapsed_s": 0.166
+  },
+  "nmm": {
+    "cdc_64k_zstd3": {
+      "physical_bytes": 7222430,
+      "input_over_physical": 5.67,
+      "store_total_ratio": 5.6,
+      "dedup_ratio": 1.06,
+      "compression_ratio": 5.39,
+      "ingest_MBps": 42.6,
+      "random_read_p95_ms": 0.689,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+    },
+    "cdc_grouped_4m_zstd9": {
+      "physical_bytes": 1135034,
+      "input_over_physical": 36.06,
+      "store_total_ratio": 35.61,
+      "dedup_ratio": 1.06,
+      "compression_ratio": 38.77,
+      "ingest_MBps": 36.4,
+      "random_read_p95_ms": 1.426,
+      "verify_errors": 0,
+      "byte_mismatches": 0
+    }
+  }
+}

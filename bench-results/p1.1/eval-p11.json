@@ -1,0 +1,337 @@
+{
+  "label": "phase1.1",
+  "commit": "4844e597d714a33af4834e538e023bf173917d7f",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "binary_sha256": "3a894f493b10956cf8eb5e8de5288bed12213b46ec7c13ece5dd3248ee7ffe68",
+  "binary_bytes": 86983088,
+  "startup_ms": {
+    "runs": [
+      6.346,
+      4.718,
+      4.145,
+      4.091,
+      4.074,
+      3.909,
+      3.674,
+      3.679,
+      3.766,
+      5.094
+    ],
+    "n": 10,
+    "mean": 4.35,
+    "median": 4.083,
+    "sd": 0.837,
+    "min": 3.674,
+    "max": 6.346
+  },
+  "benchmarks": {
+    "traj_default": {
+      "logical_MBps": {
+        "runs": [
+          97.371,
+          68.375,
+          70.218,
+          68.508,
+          70.35
+        ],
+        "n": 5,
+        "mean": 74.965,
+        "median": 70.218,
+        "sd": 12.56,
+        "min": 68.375,
+        "max": 97.371
+      },
+      "peak_rss_mib": {
+        "runs": [
+          159.719,
+          154.953,
+          156.375,
+          154.84,
+          161.902
+        ],
+        "n": 5,
+        "mean": 157.558,
+        "median": 156.375,
+        "sd": 3.127,
+        "min": 154.84,
+        "max": 161.902
+      },
+      "physical_bytes": 141632302,
+      "logical_bytes_input": 871666461,
+      "logical_bytes_store": 871666461,
+      "input_over_physical": 6.15,
+      "total_ratio": 6.15,
+      "dedup_ratio": 1.0,
+      "compression_ratio": 6.22,
+      "verify_errors": 0,
+      "byte_mismatches": 0,
+      "random_object_read": {
+        "backend_read_bytes": 21263656,
+        "backend_read_ops": 2010,
+        "latency": {
+          "max_ms": 3.5229329999999996,
+          "mean_ms": 0.6686063730000007,
+          "n": 2000,
+          "p50_ms": 0.6568970000000001,
+          "p95_ms": 0.9889129999999999,
+          "p99_ms": 1.4271310000000001
+        },
+        "n": 2000,
+        "read_amplification_compressed": 0.16395813429711598,
+        "returned_bytes": 129689546
+      },
+      "reconstruct": {
+        "bytes": 871666461,
+        "runs": {
+          "cold_verify": {
+            "MBps": 984.6871595062083,
+            "elapsed_s": 0.88522172
+          },
+          "largest_object_stream": {
+            "MBps": 139.38071599058435,
+            "bytes": 610005,
+            "elapsed_s": 0.004376538
+          },
+          "warm_noverify": {
+            "MBps": 1919.8975056417744,
+            "elapsed_s": 0.454017185
+          },
+          "warm_verify": {
+            "MBps": 1339.0547798417065,
+            "elapsed_s": 0.650956536
+          }
+        }
+      }
+    },
+    "traj_g4m_l9": {
+      "logical_MBps": {
+        "runs": [
+          59.698,
+          60.675,
+          60.825,
+          57.205,
+          59.554
+        ],
+        "n": 5,
+        "mean": 59.591,
+        "median": 59.698,
+        "sd": 1.449,
+        "min": 57.205,
+        "max": 60.825
+      },
+      "peak_rss_mib": {
+        "runs": [
+          177.664,
+          180.594,
+          178.035,
+          175.172,
+          178.676
+        ],
+        "n": 5,
+        "mean": 178.028,
+        "median": 178.035,
+        "sd": 1.955,
+        "min": 175.172,
+        "max": 180.594
+      },
+      "physical_bytes": 35069066,
+      "logical_bytes_input": 871666461,
+      "logical_bytes_store": 871666461,
+      "input_over_physical": 24.86,
+      "total_ratio": 24.86,
+      "dedup_ratio": 1.0,
+      "compression_ratio": 26.2,
+      "verify_errors": 0,
+      "byte_mismatches": 0,
+      "random_object_read": {
+        "backend_read_bytes": 136298401,
+        "backend_read_ops": 2001,
+        "latency": {
+          "max_ms": 41.039276,
+          "mean_ms": 1.0881124650000007,
+          "n": 2000,
+          "p50_ms": 1.0005330000000001,
+          "p95_ms": 2.1233799999999996,
+          "p99_ms": 2.932873
+        },
+        "n": 2000,
+        "read_amplification_compressed": 1.0509590418336416,
+        "returned_bytes": 129689546
+      },
+      "reconstruct": {
+        "bytes": 871666461,
+        "runs": {
+          "cold_verify": {
+            "MBps": 161.40075080033833,
+            "elapsed_s": 5.400634487
+          },
+          "largest_object_stream": {
+            "MBps": 354.24915474521566,
+            "bytes": 610005,
+            "elapsed_s": 0.001721966
+          },
+          "warm_noverify": {
+            "MBps": 172.56608116887986,
+            "elapsed_s": 5.051203893
+          },
+          "warm_verify": {
+            "MBps": 165.30672192249526,
+            "elapsed_s": 5.273024901
+          }
+        }
+      }
+    },
+    "history": {
+      "logical_MBps": {
+        "runs": [
+          89.494,
+          89.09,
+          91.965,
+          95.721,
+          99.362
+        ],
+        "n": 5,
+        "mean": 93.127,
+        "median": 91.965,
+        "sd": 4.372,
+        "min": 89.09,
+        "max": 99.362
+      },
+      "peak_rss_mib": {
+        "runs": [
+          61.523,
+          60.145,
+          60.191,
+          61.754,
+          60.879
+        ],
+        "n": 5,
+        "mean": 60.898,
+        "median": 60.879,
+        "sd": 0.74,
+        "min": 60.145,
+        "max": 61.754
+      },
+      "physical_bytes": 14613559,
+      "logical_bytes_input": 2063365202,
+      "logical_bytes_store": 76140544,
+      "input_over_physical": 141.2,
+      "total_ratio": 5.21,
+      "dedup_ratio": 1.04,
+      "compression_ratio": 5.14,
+      "verify_errors": 0,
+      "byte_mismatches": 0,
+      "random_object_read": {
+        "backend_read_bytes": 11002402,
+        "backend_read_ops": 2077,
+        "latency": {
+          "max_ms": 5.781358,
+          "mean_ms": 0.34424957400000095,
+          "n": 2000,
+          "p50_ms": 0.07568599999999999,
+          "p95_ms": 0.9726589999999999,
+          "p99_ms": 1.2346810000000001
+        },
+        "n": 2000,
+        "read_amplification_compressed": 0.2485112737711536,
+        "returned_bytes": 44273251
+      },
+      "reconstruct": {
+        "bytes": 76140544,
+        "runs": {
+          "cold_verify": {
+            "MBps": 474.1244093436862,
+            "elapsed_s": 0.160591909
+          },
+          "largest_object_stream": {
+            "MBps": 635.6428478523181,
+            "bytes": 22406992,
+            "elapsed_s": 0.035250915
+          },
+          "warm_noverify": {
+            "MBps": 1362.5417682548468,
+            "elapsed_s": 0.055881255
+          },
+          "warm_verify": {
+            "MBps": 862.7249933939238,
+            "elapsed_s": 0.088255869
+          }
+        }
+      }
+    },
+    "swesmith_g4m_l9": {
+      "logical_MBps": {
+        "runs": [
+          62.016,
+          60.546,
+          60.265
+        ],
+        "n": 3,
+        "mean": 60.943,
+        "median": 60.546,
+        "sd": 0.94,
+        "min": 60.265,
+        "max": 62.016
+      },
+      "peak_rss_mib": {
+        "runs": [
+          144.27,
+          153.234,
+          143.465
+        ],
+        "n": 3,
+        "mean": 146.99,
+        "median": 144.27,
+        "sd": 5.423,
+        "min": 143.465,
+        "max": 153.234
+      },
+      "physical_bytes": 31088174,
+      "logical_bytes_input": 369834847,
+      "logical_bytes_store": 369834847,
+      "input_over_physical": 11.9,
+      "total_ratio": 11.9,
+      "dedup_ratio": 1.0,
+      "compression_ratio": 12.12,
+      "verify_errors": 0,
+      "byte_mismatches": 0,
+      "random_object_read": {
+        "backend_read_bytes": 483854489,
+        "backend_read_ops": 2011,
+        "latency": {
+          "max_ms": 8.007354,
+          "mean_ms": 2.4339683860000028,
+          "n": 2000,
+          "p50_ms": 2.456982,
+          "p95_ms": 3.980992,
+          "p99_ms": 5.168804
+        },
+        "n": 2000,
+        "read_amplification_compressed": 1.9686741382415909,
+        "returned_bytes": 245776830
+      },
+      "reconstruct": {
+        "bytes": 369834847,
+        "runs": {
+          "cold_verify": {
+            "MBps": 97.81390690100149,
+            "elapsed_s": 3.781004754
+          },
+          "largest_object_stream": {
+            "MBps": 117.37650234701422,
+            "bytes": 655344,
+            "elapsed_s": 0.005583264
+          },
+          "warm_noverify": {
+            "MBps": 104.21539903080048,
+            "elapsed_s": 3.548754315
+          },
+          "warm_verify": {
+            "MBps": 99.74231947373151,
+            "elapsed_s": 3.707903014
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,168 @@
+{
+  "cache_stats": {
+    "evictions": 0,
+    "hits": 0,
+    "max_open": 64,
+    "misses": 0,
+    "open_partitions": 0
+  },
+  "cold": {
+    "first100": {
+      "max_ms": 212.04472199999998,
+      "mean_ms": 9.76209093,
+      "n": 100,
+      "p50_ms": 7.3849659999999995,
+      "p95_ms": 13.596271,
+      "p99_ms": 39.228674999999996
+    },
+    "first_query_ms": 212.04472199999998,
+    "index_open_ms": 0.910018
+  },
+  "concurrency": {
+    "c1": {
+      "elapsed_s": 0.395286374,
+      "latency": {
+        "max_ms": 11.739863,
+        "mean_ms": 1.9731744700000002,
+        "n": 200,
+        "p50_ms": 1.507389,
+        "p95_ms": 5.9894680000000005,
+        "p99_ms": 7.802398
+      },
+      "peak_rss_kib": 146984,
+      "qps": 505.96229254287425,
+      "threads": 1,
+      "total_queries": 200
+    },
+    "c128": {
+      "elapsed_s": 0.541937752,
+      "latency": {
+        "max_ms": 303.73590499999995,
+        "mean_ms": 31.802440318359427,
+        "n": 512,
+        "p50_ms": 1.8805040000000002,
+        "p95_ms": 121.616498,
+        "p99_ms": 184.415091
+      },
+      "peak_rss_kib": 162360,
+      "qps": 944.7579507249385,
+      "threads": 128,
+      "total_queries": 512
+    },
+    "c32": {
+      "elapsed_s": 0.50491657,
+      "latency": {
+        "max_ms": 208.949444,
+        "mean_ms": 28.097901724999986,
+        "n": 480,
+        "p50_ms": 2.015529,
+        "p95_ms": 85.945164,
+        "p99_ms": 139.524538
+      },
+      "peak_rss_kib": 155092,
+      "qps": 950.6521047625749,
+      "threads": 32,
+      "total_queries": 480
+    },
+    "c64": {
+      "elapsed_s": 0.464920777,
+      "latency": {
+        "max_ms": 261.529812,
+        "mean_ms": 43.78679423437501,
+        "n": 448,
+        "p50_ms": 1.83521,
+        "p95_ms": 145.98734299999998,
+        "p99_ms": 230.146364
+      },
+      "peak_rss_kib": 160184,
+      "qps": 963.6050315729383,
+      "threads": 64,
+      "total_queries": 448
+    },
+    "c8": {
+      "elapsed_s": 0.486029659,
+      "latency": {
+        "max_ms": 60.20603800000001,
+        "mean_ms": 7.559962586693539,
+        "n": 496,
+        "p50_ms": 2.0435079999999997,
+        "p95_ms": 18.054442,
+        "p99_ms": 32.192415000000004
+      },
+      "peak_rss_kib": 149516,
+      "qps": 1020.5138530445114,
+      "threads": 8,
+      "total_queries": 496
+    }
+  },
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "kernel": "6.18.65",
+    "mem": "MemTotal:        8149968 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 2,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "search",
+  "fragments": 1129792,
+  "index_amplification_vs_logical": 0.1712142987962635,
+  "index_disk_bytes": 519683788,
+  "index_update": {
+    "bytes_scanned": 0,
+    "elapsed_ms": 0,
+    "fragment_bytes_new": 0,
+    "fragments_new": 0,
+    "fragments_total": 0,
+    "from_seq": 4,
+    "namespaces_updated": 0,
+    "skipped_binary": 0,
+    "skipped_large": 0,
+    "to_seq": 4,
+    "versions_indexed": 0,
+    "versions_seen": 0
+  },
+  "index_update_s": 1.942e-6,
+  "k": 10,
+  "logical_bytes_all_versions": 3035282635,
+  "ns": "trajs",
+  "ns_fragments": 266989,
+  "occurrences": 1833589,
+  "peak_rss_kib": 57720,
+  "physical_bytes": 494856141,
+  "queries": 500,
+  "store": "/tmp/nmm-scale-p11",
+  "unique_chunk_bytes": 3001281701,
+  "warm_refs_only": {
+    "known_item_success_at_k": 0.158,
+    "latency": {
+      "max_ms": 11.286235,
+      "mean_ms": 1.335446988000001,
+      "n": 500,
+      "p50_ms": 0.814141,
+      "p95_ms": 4.048031,
+      "p99_ms": 6.846152
+    }
+  },
+  "warm_with_text": {
+    "budget_bytes": 8192,
+    "delivered_bytes_total": 3845930,
+    "delivered_reduction_vs_full_objects": 0.9757048828129973,
+    "full_hit_objects_bytes_total": 158300533,
+    "full_hit_objects_compressed_bytes_total": 24885758,
+    "known_item_success_at_k": 0.106,
+    "latency": {
+      "max_ms": 11.733328,
+      "mean_ms": 1.9568970540000004,
+      "n": 500,
+      "p50_ms": 1.448258,
+      "p95_ms": 5.079397999999999,
+      "p99_ms": 7.657212
+    },
+    "store_bytes_read_total": 25504692,
+    "transfer_reduction_vs_full_objects_compressed": -0.024871012568715045,
+    "transfer_reduction_vs_full_objects_uncompressed": 0.8388843580204496
+  }
+}

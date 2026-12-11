@@ -1,0 +1,219 @@
+{
+  "cache_stats": {
+    "evictions": 0,
+    "hits": 0,
+    "max_open": 64,
+    "misses": 0,
+    "open_partitions": 0
+  },
+  "cold": {
+    "first100": {
+      "max_ms": 315.203737,
+      "mean_ms": 9.6793587,
+      "n": 100,
+      "p50_ms": 5.821988,
+      "p95_ms": 10.846335,
+      "p99_ms": 81.109586
+    },
+    "first_query_ms": 315.203737,
+    "index_open_ms": 13.550574
+  },
+  "concurrency": {
+    "c1": {
+      "elapsed_s": 0.265554616,
+      "latency": {
+        "max_ms": 4.469857,
+        "mean_ms": 1.3243518850000018,
+        "n": 200,
+        "p50_ms": 1.248092,
+        "p95_ms": 2.484559,
+        "p99_ms": 2.6745940000000004
+      },
+      "peak_rss_kib": 140488,
+      "qps": 753.1407399824674,
+      "threads": 1,
+      "total_queries": 200
+    },
+    "c128": {
+      "elapsed_s": 0.379944743,
+      "latency": {
+        "max_ms": 294.372648,
+        "mean_ms": 37.04230239843746,
+        "n": 512,
+        "p50_ms": 1.528442,
+        "p95_ms": 193.082335,
+        "p99_ms": 246.751315
+      },
+      "peak_rss_kib": 161484,
+      "qps": 1347.564374643815,
+      "threads": 128,
+      "total_queries": 512
+    },
+    "c32": {
+      "elapsed_s": 0.370392719,
+      "latency": {
+        "max_ms": 203.45944,
+        "mean_ms": 19.328454714583348,
+        "n": 480,
+        "p50_ms": 1.762312,
+        "p95_ms": 74.267484,
+        "p99_ms": 120.267307
+      },
+      "peak_rss_kib": 150200,
+      "qps": 1295.9218023937453,
+      "threads": 32,
+      "total_queries": 480
+    },
+    "c64": {
+      "elapsed_s": 0.359863741,
+      "latency": {
+        "max_ms": 220.018181,
+        "mean_ms": 31.022245683035703,
+        "n": 448,
+        "p50_ms": 1.672224,
+        "p95_ms": 146.485245,
+        "p99_ms": 170.287638
+      },
+      "peak_rss_kib": 155036,
+      "qps": 1244.9156415566747,
+      "threads": 64,
+      "total_queries": 448
+    },
+    "c8": {
+      "elapsed_s": 0.370086864,
+      "latency": {
+        "max_ms": 48.584115999999995,
+        "mean_ms": 4.9813087600806485,
+        "n": 496,
+        "p50_ms": 1.470024,
+        "p95_ms": 14.918134,
+        "p99_ms": 29.891351
+      },
+      "peak_rss_kib": 143992,
+      "qps": 1340.2258989662491,
+      "threads": 8,
+      "total_queries": 496
+    }
+  },
+  "env": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "kernel": "6.18.65",
+    "mem": "MemTotal:        8149968 kB",
+    "nmm_version": "0.1.0",
+    "os": "linux",
+    "profile": "release",
+    "threads": 2,
+    "zstd_lib": "1.6.0"
+  },
+  "experiment": "search",
+  "fragments": 1129792,
+  "fts5_baseline": {
+    "default_fts5": {
+      "build_s": 24.146463374,
+      "db_bytes": 496545792,
+      "warm_with_text": {
+        "known_item_success_at_k": 0.372,
+        "latency": {
+          "max_ms": 251.01237700000001,
+          "mean_ms": 33.344352691999994,
+          "n": 500,
+          "p50_ms": 19.768948,
+          "p95_ms": 104.649828,
+          "p99_ms": 184.74418
+        }
+      }
+    },
+    "external_content_fts5": {
+      "build_s": 25.456096558,
+      "db_bytes": 464531456,
+      "warm_with_text": {
+        "known_item_success_at_k": 0.372,
+        "latency": {
+          "max_ms": 401.26296,
+          "mean_ms": 72.83103619799995,
+          "n": 500,
+          "p50_ms": 48.025186999999995,
+          "p95_ms": 212.94834300000002,
+          "p99_ms": 344.180399
+        }
+      }
+    },
+    "note": "latest versions only; OR-of-terms bm25 like NMM's default; external-content joins raw table on rowid",
+    "rows": 397280
+  },
+  "index_amplification_vs_logical": 0.1712142987962635,
+  "index_disk_bytes": 519683788,
+  "index_update": {
+    "bytes_scanned": 0,
+    "elapsed_ms": 0,
+    "fragment_bytes_new": 0,
+    "fragments_new": 0,
+    "fragments_total": 0,
+    "from_seq": 4,
+    "namespaces_updated": 0,
+    "skipped_binary": 0,
+    "skipped_large": 0,
+    "to_seq": 4,
+    "versions_indexed": 0,
+    "versions_seen": 0
+  },
+  "index_update_s": 1.508e-6,
+  "k": 10,
+  "logical_bytes_all_versions": 3035282635,
+  "ns": "source",
+  "ns_fragments": 278966,
+  "occurrences": 1833589,
+  "peak_rss_kib": 57660,
+  "physical_bytes": 494856141,
+  "queries": 500,
+  "standalone_tantivy_baseline": {
+    "build_s": 11.703429086,
+    "disk_bytes": 188143401,
+    "docs": 397280,
+    "note": "standalone Tantivy: latest versions only, no fragment dedup, text stored in Tantivy doc store",
+    "warm_with_text": {
+      "known_item_success_at_k": 0.376,
+      "latency": {
+        "max_ms": 1.295857,
+        "mean_ms": 0.29569790799999984,
+        "n": 500,
+        "p50_ms": 0.265907,
+        "p95_ms": 0.63662,
+        "p99_ms": 0.854873
+      }
+    }
+  },
+  "store": "/tmp/nmm-scale-p11",
+  "unique_chunk_bytes": 3001281701,
+  "warm_refs_only": {
+    "known_item_success_at_k": 0.364,
+    "latency": {
+      "max_ms": 1.6670770000000001,
+      "mean_ms": 0.534002616,
+      "n": 500,
+      "p50_ms": 0.501351,
+      "p95_ms": 1.095871,
+      "p99_ms": 1.465163
+    }
+  },
+  "warm_with_text": {
+    "budget_bytes": 8192,
+    "delivered_bytes_total": 3319267,
+    "delivered_reduction_vs_full_objects": 0.9971242626801707,
+    "full_hit_objects_bytes_total": 1154231639,
+    "full_hit_objects_compressed_bytes_total": 300055721,
+    "known_item_success_at_k": 0.364,
+    "latency": {
+      "max_ms": 26.488614000000002,
+      "mean_ms": 1.3811689200000024,
+      "n": 500,
+      "p50_ms": 1.2392779999999999,
+      "p95_ms": 2.2403660000000003,
+      "p99_ms": 3.256353
+    },
+    "store_bytes_read_total": 33750965,
+    "transfer_reduction_vs_full_objects_compressed": 0.8875176754253588,
+    "transfer_reduction_vs_full_objects_uncompressed": 0.9707589327310062
+  }
+}

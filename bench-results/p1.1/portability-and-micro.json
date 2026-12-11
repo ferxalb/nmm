@@ -1,0 +1,155 @@
+{
+  "commit": "4844e597d714a33af4834e538e023bf173917d7f",
+  "binary_sha256": "3a894f493b10956cf8eb5e8de5288bed12213b46ec7c13ece5dd3248ee7ffe68",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "installed_targets": [
+    "x86_64-unknown-linux-gnu"
+  ],
+  "validated_os_arch": [
+    "x86_64-unknown-linux-gnu"
+  ],
+  "unvalidated_os_arch": [
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc"
+  ],
+  "binary_bytes_unstripped": 86983088,
+  "binary_bytes_stripped": 11132744,
+  "ldd": [
+    "linux-vdso.so.1 (0x00007faf933b2000)",
+    "libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007faf928cd000)",
+    "libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007faf927e4000)",
+    "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007faf925d1000)",
+    "/lib64/ld-linux-x86-64.so.2 (0x00007faf933b4000)"
+  ],
+  "direct_external_deps": [
+    "blake3",
+    "clap",
+    "fastcdc",
+    "hmac",
+    "libc",
+    "memchr",
+    "rand",
+    "rand_chacha",
+    "rayon",
+    "rusqlite",
+    "serde",
+    "serde_json",
+    "sha2",
+    "signal-hook",
+    "tantivy",
+    "tempfile",
+    "thiserror",
+    "tiny_http",
+    "ureq",
+    "zstd"
+  ],
+  "direct_external_dep_count": 20,
+  "transitive_external_crate_count": 247,
+  "startup_ms_20runs": {
+    "min": 3.736,
+    "p50": 3.889,
+    "p95": 4.325,
+    "max": 4.325
+  },
+  "serve_idle_rss_kib": 5352,
+  "micro": {
+    "bytes": 268435456,
+    "env": {
+      "arch": "x86_64",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+      "kernel": "6.18.65",
+      "mem": "MemTotal:        8149968 kB",
+      "nmm_version": "0.1.0",
+      "os": "linux",
+      "profile": "release",
+      "threads": 2,
+      "zstd_lib": "1.6.0"
+    },
+    "experiment": "micro",
+    "nominal_ghz": 2.3,
+    "results": {
+      "blake3_1thread_contiguous": {
+        "MBps": 2495.6278452001034,
+        "cycles_per_byte_est": 0.9216117717325687
+      },
+      "blake3_keyed_per_64KiB_chunk_1thread": {
+        "MBps": 2247.551716731483,
+        "cycles_per_byte_est": 1.0233357403427363
+      },
+      "blake3_keyed_per_chunk_parallel": {
+        "MBps": 4323.75109507003,
+        "cycles_per_byte_est": 0.531945514306426
+      },
+      "blake3_rayon_contiguous": {
+        "MBps": 4865.767085106034,
+        "cycles_per_byte_est": 0.47269011437892905
+      },
+      "fastcdc2020_avg16384_1thread": {
+        "MBps": 1630.1095240329964,
+        "chunks": 13412,
+        "cycles_per_byte_est": 1.4109481394290926,
+        "mean_chunk": 20014
+      },
+      "fastcdc2020_avg65536_1thread": {
+        "MBps": 1640.3490959552146,
+        "chunks": 3311,
+        "cycles_per_byte_est": 1.4021405600011347,
+        "mean_chunk": 81073
+      },
+      "fastcdc2020_avg65536_random_1thread": {
+        "MBps": 1631.4778398753488,
+        "cycles_per_byte_est": 1.409764781221747,
+        "mean_chunk": 81344
+      },
+      "fastcdc2020_avg8192_1thread": {
+        "MBps": 1600.757862311622,
+        "chunks": 26859,
+        "cycles_per_byte_est": 1.4368194304406643,
+        "mean_chunk": 9994
+      },
+      "zstd19_per_chunk_parallel_text": {
+        "MBps": 3.1780012716846002,
+        "cycles_per_byte_est": 723.7253239929676,
+        "ratio": 5.093395603697514,
+        "threads": 2
+      },
+      "zstd1_per_chunk_parallel_text": {
+        "MBps": 313.38556474022374,
+        "cycles_per_byte_est": 7.339202116429805,
+        "ratio": 3.9091113602411656,
+        "threads": 2
+      },
+      "zstd3_decompress_per_chunk_1thread_text": {
+        "MBps": 594.1624932928711,
+        "cycles_per_byte_est": 3.870994931459426
+      },
+      "zstd3_decompress_per_chunk_parallel_text": {
+        "MBps": 1134.3979364595566,
+        "cycles_per_byte_est": 2.0275072142481805
+      },
+      "zstd3_per_chunk_parallel_text": {
+        "MBps": 287.807303988554,
+        "cycles_per_byte_est": 7.9914580628275855,
+        "ratio": 4.078271814155519,
+        "threads": 2
+      },
+      "zstd3_random_parallel_probe_false": {
+        "MBps": 1061.7633664521777,
+        "cycles_per_byte_est": 2.166207718849182,
+        "stored_raw_chunks": 815
+      },
+      "zstd3_random_parallel_probe_true": {
+        "MBps": 1391.7959179102343,
+        "cycles_per_byte_est": 1.6525411307811735,
+        "stored_raw_chunks": 815
+      },
+      "zstd9_per_chunk_parallel_text": {
+        "MBps": 42.22438192766189,
+        "cycles_per_byte_est": 54.47089797407388,
+        "ratio": 4.258719528396735,
+        "threads": 2
+      }
+    }
+  }
+}

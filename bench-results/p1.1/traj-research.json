@@ -1,0 +1,244 @@
+{
+  "swe_agent": {
+    "corpus": "nebius/SWE-agent-trajectories",
+    "files": 13340,
+    "groups": 596,
+    "logical_bytes": 871666461,
+    "methods": {
+      "per_file_zstd3": {
+        "bytes": 133178184,
+        "ratio": 6.55,
+        "MBps": 177.6,
+        "elapsed_s": 4.91,
+        "random_access": "1 file"
+      },
+      "grouped_4m_zstd3": {
+        "bytes": 41003369,
+        "ratio": 21.26,
+        "MBps": 217.5,
+        "elapsed_s": 4.01,
+        "frames": 630,
+        "random_access": "<=4 MiB frame"
+      },
+      "grouped_4m_zstd9": {
+        "bytes": 33011401,
+        "ratio": 26.41,
+        "MBps": 69.8,
+        "elapsed_s": 12.48,
+        "frames": 630,
+        "random_access": "<=4 MiB frame"
+      },
+      "grouped_4m_zstd9_ldm": {
+        "bytes": 33597054,
+        "ratio": 25.94,
+        "MBps": 63.6,
+        "elapsed_s": 13.7,
+        "frames": 630,
+        "random_access": "<=4 MiB frame"
+      },
+      "grouped_16m_zstd9_ldm": {
+        "bytes": 32965997,
+        "ratio": 26.44,
+        "MBps": 52.5,
+        "elapsed_s": 16.6,
+        "frames": 596,
+        "random_access": "<=16 MiB frame"
+      },
+      "delta_depth1_sibling_zstd9": {
+        "bytes": 51241105,
+        "ratio": 17.01,
+        "MBps": 14.5,
+        "elapsed_s": 60.11,
+        "delta_files": 12744,
+        "random_access": "2 files (base+delta)"
+      },
+      "event_dedup_grouped_4m_zstd3": {
+        "bytes": 43213355,
+        "ratio": 20.17,
+        "MBps": 126.1,
+        "elapsed_s": 6.91,
+        "data_frame_bytes": 37461041,
+        "recipe_bytes": 1074774,
+        "index_table_bytes": 4677540,
+        "unique_lines": 389795,
+        "total_lines": 720239,
+        "line_dedup_ratio": 2.18,
+        "frames": 596
+      },
+      "event_dedup_grouped_4m_zstd9": {
+        "bytes": 36199531,
+        "ratio": 24.08,
+        "MBps": 66.7,
+        "elapsed_s": 13.07,
+        "data_frame_bytes": 30463767,
+        "recipe_bytes": 1058224,
+        "index_table_bytes": 4677540,
+        "unique_lines": 389795,
+        "total_lines": 720239,
+        "line_dedup_ratio": 2.18,
+        "frames": 596
+      },
+      "event_dedup_grouped_4m_zstd9_ldm": {
+        "bytes": 36897093,
+        "ratio": 23.62,
+        "MBps": 69.7,
+        "elapsed_s": 12.5,
+        "data_frame_bytes": 31161329,
+        "recipe_bytes": 1058224,
+        "index_table_bytes": 4677540,
+        "unique_lines": 389795,
+        "total_lines": 720239,
+        "line_dedup_ratio": 2.18,
+        "frames": 596
+      },
+      "event_dedup_grouped_16m_zstd9_ldm": {
+        "bytes": 36897093,
+        "ratio": 23.62,
+        "MBps": 99.2,
+        "elapsed_s": 8.79,
+        "data_frame_bytes": 31161329,
+        "recipe_bytes": 1058224,
+        "index_table_bytes": 4677540,
+        "unique_lines": 389795,
+        "total_lines": 720239,
+        "line_dedup_ratio": 2.18,
+        "frames": 596
+      },
+      "whole_stream_zstd3_ldm": {
+        "bytes": 34102839,
+        "ratio": 25.56,
+        "MBps": 366.8,
+        "elapsed_s": 2.38,
+        "random_access": "none"
+      },
+      "whole_stream_zstd9_ldm": {
+        "bytes": 28484771,
+        "ratio": 30.6,
+        "MBps": 182.4,
+        "elapsed_s": 4.78,
+        "random_access": "none"
+      }
+    }
+  },
+  "swe_smith": {
+    "corpus": "SWE-bench/SWE-smith-trajectories",
+    "files": 3013,
+    "groups": 125,
+    "logical_bytes": 369834847,
+    "methods": {
+      "per_file_zstd3": {
+        "bytes": 59179263,
+        "ratio": 6.25,
+        "MBps": 266.1,
+        "elapsed_s": 1.39,
+        "random_access": "1 file"
+      },
+      "grouped_4m_zstd3": {
+        "bytes": 38541162,
+        "ratio": 9.6,
+        "MBps": 312.1,
+        "elapsed_s": 1.19,
+        "frames": 157,
+        "random_access": "<=4 MiB frame"
+      },
+      "grouped_4m_zstd9": {
+        "bytes": 30448712,
+        "ratio": 12.15,
+        "MBps": 63.4,
+        "elapsed_s": 5.83,
+        "frames": 157,
+        "random_access": "<=4 MiB frame"
+      },
+      "grouped_4m_zstd9_ldm": {
+        "bytes": 31028115,
+        "ratio": 11.92,
+        "MBps": 60.5,
+        "elapsed_s": 6.11,
+        "frames": 157,
+        "random_access": "<=4 MiB frame"
+      },
+      "grouped_16m_zstd9_ldm": {
+        "bytes": 29087686,
+        "ratio": 12.71,
+        "MBps": 61.1,
+        "elapsed_s": 6.05,
+        "frames": 126,
+        "random_access": "<=16 MiB frame"
+      },
+      "delta_depth1_sibling_zstd9": {
+        "bytes": 41142585,
+        "ratio": 8.99,
+        "MBps": 21.8,
+        "elapsed_s": 16.99,
+        "delta_files": 2888,
+        "random_access": "2 files (base+delta)"
+      },
+      "event_dedup_grouped_4m_zstd3": {
+        "bytes": 40466249,
+        "ratio": 9.14,
+        "MBps": 175.3,
+        "elapsed_s": 2.11,
+        "data_frame_bytes": 38040977,
+        "recipe_bytes": 416748,
+        "index_table_bytes": 2008524,
+        "unique_lines": 167377,
+        "total_lines": 182865,
+        "line_dedup_ratio": 1.04,
+        "frames": 155
+      },
+      "event_dedup_grouped_4m_zstd9": {
+        "bytes": 32462074,
+        "ratio": 11.39,
+        "MBps": 55.7,
+        "elapsed_s": 6.64,
+        "data_frame_bytes": 30038454,
+        "recipe_bytes": 415096,
+        "index_table_bytes": 2008524,
+        "unique_lines": 167377,
+        "total_lines": 182865,
+        "line_dedup_ratio": 1.04,
+        "frames": 155
+      },
+      "event_dedup_grouped_4m_zstd9_ldm": {
+        "bytes": 33035885,
+        "ratio": 11.19,
+        "MBps": 53.2,
+        "elapsed_s": 6.95,
+        "data_frame_bytes": 30612265,
+        "recipe_bytes": 415096,
+        "index_table_bytes": 2008524,
+        "unique_lines": 167377,
+        "total_lines": 182865,
+        "line_dedup_ratio": 1.04,
+        "frames": 155
+      },
+      "event_dedup_grouped_16m_zstd9_ldm": {
+        "bytes": 31268322,
+        "ratio": 11.83,
+        "MBps": 54.4,
+        "elapsed_s": 6.8,
+        "data_frame_bytes": 28844702,
+        "recipe_bytes": 415096,
+        "index_table_bytes": 2008524,
+        "unique_lines": 167377,
+        "total_lines": 182865,
+        "line_dedup_ratio": 1.04,
+        "frames": 126
+      },
+      "whole_stream_zstd3_ldm": {
+        "bytes": 33931229,
+        "ratio": 10.9,
+        "MBps": 310.6,
+        "elapsed_s": 1.19,
+        "random_access": "none"
+      },
+      "whole_stream_zstd9_ldm": {
+        "bytes": 28299075,
+        "ratio": 13.07,
+        "MBps": 100.3,
+        "elapsed_s": 3.69,
+        "random_access": "none"
+      }
+    }
+  }
+}
