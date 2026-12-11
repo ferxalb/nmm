@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 B=$1; C=$2; W=$3; shift 3
 STEPS=${*:-"build gwp99 b2 v6 r11 ingest v5 lme model sigkill disk overload"}
 R=bench-results/p1.6/accept
-mkdir -p "$W" $R/b2 $R/r11 $R/v6 $R/crash
+mkdir -p "$W" $R/b2 $R/r11 $R/v6 $R/crash $R/disk
 sha256sum "$B" "$C" > $R/campaign-binaries.sha256
 step() { echo "== $(date -u +%FT%TZ) $*"; }
 for s in $STEPS; do
@@ -53,8 +53,8 @@ for s in $STEPS; do
         rm -rf $W/lme-$x
       done ;;
     model) step model-10000; NMM_MODEL_SEEDS=10000 cargo test -p nmm-core --release --test model -- --nocapture > $R/model-10000.txt 2>&1; tail -5 $R/model-10000.txt ;;
-    sigkill) step sigkill; python3 -I bench/p15/sigkill_points.py "$C" $W/crash > $R/crash/sigkill.json 2> $R/crash/sigkill.err; rm -rf $W/crash ;;
-    disk) step disk; python3 -I bench/p15/disk_pressure.py "$C" $W/disk > $R/disk_pressure.json 2> $R/disk_pressure.err; rm -rf $W/disk ;;
+    sigkill) step sigkill; python3 -I bench/p15/sigkill_points.py --bin "$C" --out $R/crash/sigkill.json > $R/crash/sigkill.out 2>&1 ;;
+    disk) step disk; bench/p16/disk_runs.sh "$C" $W/diskmnt $R/disk 2> $R/disk/stderr.txt ;;
     overload) step overload-tests; cargo test -p nmm-cli --release --test overload > $R/overload-tests.txt 2>&1; tail -3 $R/overload-tests.txt ;;
   esac
 done
