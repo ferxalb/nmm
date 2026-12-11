@@ -50,9 +50,9 @@ open.
 | C6 SIGKILL at commit boundaries | PASS | 37/42 kills landed (5 late checkpoint hits not reached in 60 s, covered by the supplement). 95,115 acknowledged PUTs, **0 lost**, 0 verify errors before and after GC. §C6. |
 | P1-A decomposition | PASS (partial scope) | `cache.rs`, `budget.rs`, `sync.rs` and `fault.rs` extracted. Lock order defined. `store.rs` not split (justified in ENGINEERING.md §5). |
 | P1-B device characterization | ⟨P1B⟩ | §P1-B |
-| P1-C open-loop overload | ⟨P1C⟩ | §P1-C |
+| P1-C open-loop overload | DONE (characterization); 1 defect found and fixed (H1) | Below capacity p99 ≤ 32 ms. At 120–200 % goodput holds at 1,228–1,318 req/s, and recovery is immediate. No 503 at any load (queue never full, O5). §P1-C |
 | P1-D 10M fragments, competitors, LongMemEval | NOT-RUN | §P1-D |
-| P1-E remote and portability | BLOCKED (R2) / ⟨P1E⟩ | §P1-E |
+| P1-E remote and portability | BLOCKED (real R2/S3: no authorized credentials); portability PARTIAL | aarch64 Linux under qemu: 77 pass, 0 fail (2 `s3_real` early returns not counted as runs). Windows: compiled, not executed. macOS: not compiled. §P1-E |
 
 ## 2. What changed
 
@@ -379,7 +379,54 @@ format change.
 
 ### P1-C — open-loop load
 
-⟨P1C⟩
+`bench/p14/openloop_runs.sh`: searches over `source,trajs,swezero` (refs only, k = 10) plus a
+2 % PUT mix, on `scale-ol` (its own index copy), with `serve --threads 8` and the default
+limits (`--queue-depth 256`, `--deadline-ms 5000`). Capacity is closed-loop at concurrency 32.
+Each cell then runs 30 s open-loop at a fixed rate, with latency measured from each request's
+*scheduled* time, so client-side queueing counts. One rep per cell: this is a
+characterization, not a comparative claim.
+
+**Run 1 (`1c6a8203`) found a defect.** Single searches took 29.8–30.0 s (38–40 s at 120 %) in
+4 cells at 50–100 % load, while p99.9 stayed ≤ 55 ms. The cause was tiny_http's connection
+pool (AUDIT **H1**), now fixed with a regression test. Run 1 is archived as `p1c-r1.tar.gz`.
+A first attempt at run 2 filled the disk with superseded manifests (AUDIT O4) and was
+discarded.
+
+**Run 2 (`74aac07b`, the H1 fix): capacity 1,250 req/s.** Search latency in ms; "served" is
+successful requests per second.
+
+| load | conc. | served/s | p50 | p95 | p99 | p99.9 | max |
+|---|---|---|---|---|---|---|---|
+| 25 % | 8 / 32 / 64 / 128 | 312 | 1.5–1.7 | 6.4–6.7 | 13.1–14.4 | 22.7–26.3 | 35.6–41.5 |
+| 50 % | 8 / 32 / 64 / 128 | 625 | 2.1–2.2 | 10.0–10.6 | 18.0–19.5 | 28.3–35.7 | 37.6–90.0 |
+| 75 % | 8 / 32 / 64 / 128 | 937 | 3.1–3.9 | 14.1–19.6 | 22.5–32.2 | 35.7–47.3 | 52.4–67.4 |
+| 100 % | 8 | 1,226 | 187 | 549 | 588 | 598 | 613 |
+| 100 % | 32 / 64 / 128 | 1,247 | 20–126 | 130–262 | 148–279 | 160–295 | 174–308 |
+| 120 % | 8 / 32 / 64 / 128 | 1,228–1,300 | 2,223–3,745 | 4,371–6,412 | 4,505–6,571 | 4,599–6,629 | 4,615–6,640 |
+| 200 % | 128 | 1,318 | 13,888 | 25,471 | 26,612 | 26,873 | 26,913 |
+| 50 % after 200 % | 32 | 625 | 1.8 | 8.6 | 16.4 | 28.2 | 46.2 |
+| 25 % | 1 | 312 | 1.8 | 10.5 | 20.9 | 32.2 | 35.9 |
+| ≥ 50 % | 1 | 502–523 | — | — | — | — | — |
+
+Findings [measured]:
+- **Below capacity (25–75 %), concurrency 8–128:** p99 ≤ 32 ms, and the largest single
+  latency is ≤ 90 ms. Every request was answered with 200, with no errors.
+- **At and above capacity, goodput holds.** At 120 % and 200 % the server still serves
+  1,228–1,318 req/s, so there is no congestion collapse. Latency grows with the backlog, as an
+  open-loop schedule must.
+- **Recovery is immediate.** The 50 % cell right after the 200 % burst is as fast as the
+  25–50 % cells (p99 16.4 ms).
+- **No 503 at any load (AUDIT O5).** The intake queue peaked at 122 of 256, because at most
+  128 connections were open. The backlog therefore built up client-side, as scheduled-time
+  latency. The bounded queue limits server memory, but shedding only starts once more
+  requests are in flight than `--queue-depth` (risk R-11).
+- **Concurrency 1** serves at most about 510 req/s (one request at a time, about 2 ms each),
+  so the 50 %+ cells at c = 1 are client-bound. They are listed for completeness.
+- In every slow request logged in run 2, server time was ≤ 140 ms. The rest was queueing
+  behind the schedule.
+
+Raw data: `bench-results/p1.4/p1c-r2.tar.gz` (per-cell JSON with slow-request records, server
+metrics, the run log).
 
 ### P1-D — scale and competitors
 **NOT-RUN.**
@@ -400,7 +447,8 @@ format change.
   - x86_64 Linux: native, the full suite.
   - **aarch64 Linux** (cross-compiled, run under qemu-user): **77 passed, 0 failed.** This
     includes `lifecycle` and `regressions_p14`. The 2 `s3_real` tests count as passed but
-    return early without credentials, so they did not really run.
+    return early without credentials, so they did not really run. This run was on `f7fb801`,
+    so the later `http_conn_burst` test is not included.
   - **x86_64 Windows (mingw):** all 13 test executables build. **Not executed**: Wine 9.0
     crashes on a hello-world.
   - macOS: not compiled (no SDK).
