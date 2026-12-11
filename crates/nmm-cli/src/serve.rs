@@ -758,7 +758,12 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                 if let Err(e) = maintain_once(&ctx, &maint, &mut last_ckpt) {
                     eprintln!("nmm: maintenance: {e}");
                 }
-                next = Instant::now() + maint.interval;
+                // Each GC run deletes at most `max_deletes` files, but a busy writer can obsolete
+                // more than that per interval (a manifest per commit). While GC reports deferred
+                // work, run again after a short pause: every run stays bounded and reclamation
+                // still keeps up with any sustained commit rate it can delete faster than.
+                let catch_up = ctx.mm.gc_deferred.load(Ordering::Relaxed) > 0;
+                next = Instant::now() + if catch_up { maint.interval.min(Duration::from_millis(200)) } else { maint.interval };
             }
         })?)
     };

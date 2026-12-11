@@ -100,3 +100,25 @@ and the end of a session is not the end of the phase.
 
 Product features, new query capabilities, distributed services, format changes without a
 tested migration, rewrites for aesthetics, native kernels without a profile.
+
+## Amendments
+
+**M1 (2026-12-11, about 15:35 UTC, before any R9-3 mix run).** R9-3 names the P1-C write mix,
+which ran for 18 minutes per run in Phase 1.4. Ten such runs (5 ABBA reps × 2 binaries) do not
+fit the session alongside the other campaigns, so R9-3 is measured as follows:
+
+- *Primary.* `bench/p15/r9_mix.sh`: each run serves a fresh copy of the same scale store
+  (`scale-base`) with the binary's default flags. It drives the server open-loop at a fixed
+  600 req/s (about half the P1.4 capacity, so neither binary saturates and both acknowledge the
+  same PUT set), with the P1-C mix (refs-only searches, 2 % PUTs, `bench/p14/openloop.py`,
+  concurrency 32, seed 500 + rep) for **300 s**. Statistic: server `write_bytes` per acknowledged
+  PUT. PUT bodies are deterministic per request index, so the per-PUT ratio equals the
+  per-logical-byte ratio. Pass: the candidate/baseline ratio of means is ≤ 0.2, with the upper
+  95 % bootstrap bound reported.
+- *Secondary, worst case.* `bench/p15/r9_reps.sh` / `r9_sustained.py`: 6,000 sequential 4 KiB
+  PUTs on one keep-alive connection into an empty store, so each PUT is its own group commit.
+  Reported with the same statistic; not a gate.
+
+A 300 s run offers about 3,600 PUTs (2 % of 180,000 requests), against about 16,700 group commits in the 18-minute P1-C run. Baseline
+amplification grows with the number of commits, so the shorter run understates the baseline's
+amplification, which biases the comparison against the candidate.

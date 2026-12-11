@@ -1453,7 +1453,7 @@ impl Store {
             }
             let bytes = self.backend.size(&k).unwrap_or(0);
             if !o.dry_run {
-                if let Err(e) = self.backend.delete(&k) {
+                if let Err(e) = crate::fault::hit("store.gc.delete_segment").map_err(Error::from).and_then(|_| self.backend.delete(&k)) {
                     rep.errors.push(format!("{k}: {e}"));
                     continue;
                 }
@@ -1491,6 +1491,7 @@ impl Store {
         }
         for sq in doomed {
             if !o.dry_run {
+                crate::fault::hit("store.gc.delete_manifest")?;
                 self.backend.delete(&manifest::manifest_key(sq))?;
             }
             rep.manifests_deleted += 1;

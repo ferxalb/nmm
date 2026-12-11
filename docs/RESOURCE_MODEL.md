@@ -109,3 +109,36 @@ The measured estimate error is in `PHASE1.4.md` §B.
 - **R-B5 (connections).** Each open keep-alive connection holds one HTTP pool thread, and
   nothing caps the number of connections (tiny_http accepts without bound). The intake queue
   bounds queued *requests*, not connections (AUDIT F7, O5).
+
+## 6. Phase 1.5: bounds of `nmm serve` (R-11, R-9)
+
+Every resource a client or the write rate can grow has a bound. Work beyond it is refused with
+an explicit answer, or counted where no answer is possible (P-3).
+
+| Resource | Bound | Beyond the bound | Counter (`/metrics`) |
+|---|---|---|---|
+| Served connections (one thread + one descriptor each) | `--max-connections` (1,024) | canned 503 + `Retry-After: 1`, `Connection: close`, written by one rejection thread | `nmm_http_connections_{active,peak,accepted_total,rejected_total}` |
+| Connections waiting for a rejection | 64 (queue) + 1 (in progress, ≤ 250 ms) | closed without an answer | `nmm_http_connections_shed_total` |
+| Accept failures (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`) | back-off 5 ms doubling to 1 s | the listener keeps running | `nmm_http_accept_errors_total` |
+| Time one socket read or write may block | `--io-timeout-ms` (30 s) | connection closed (idle keep-alive, slow body, client not reading) | — |
+| Requests waiting for a worker | `--queue-depth` (256) | 503 at once | `nmm_http_rejected_overload_total` |
+| Time waiting for a worker | `--deadline-ms` (5 s) | 503 without executing | `nmm_http_rejected_deadline_total` |
+| Request body | `--max-body` (1 GiB) | 413 | — |
+| PUT wait for its group commit | `--write-timeout-ms` (60 s) | 500 `indeterminate` (the commit may still land) | `nmm_http_write_timeouts_total` |
+| Group-commit batch | 4,096 requests | next batch | — |
+| Filesystem free space | `--min-free-bytes` (256 MiB) + the batch | 507 `rejected` | `nmm_http_rejected_storage_total`, `nmm_disk_free_bytes` |
+| Store footprint | `--max-store-bytes` (0 = off), measured each maintenance run plus bytes committed since | 507 `rejected` | `nmm_store_total_bytes` |
+| Merge work per maintenance run or per commit-count merge (writer pause) | `--merge-max-input-bytes` (64 MiB) | next run | `nmm_merge_*` |
+| Commits between merges | `--merge-every-commits` (32): the writer thread merges after that many group commits, as well as on every timed run | — | `nmm_merge_total` |
+| Merge output space | needs `max_input_bytes` free | merge skipped, retried next run | `nmm_maintenance_errors_total` |
+| GC deletions per run | `--gc-max-deletes` (1,000) | deferred; while anything is deferred the next run starts after 200 ms instead of the full interval, so reclamation keeps up with any commit rate it can delete faster than | `nmm_gc_deferred` |
+| Writer lease (time from a transaction's first upload to its publication) | 600 s, or `--gc-grace-secs` / 3 when that is smaller; a grace below 3 s is refused | the transaction aborts (503 `aborted`) instead of publishing a reference GC may already have deleted | — |
+| Obsolete bytes | GC reclaims superseded manifests beyond `--keep-manifests` (16), except merge and compaction predecessors superseded less than `--gc-grace-secs` (1,800 s) ago (readers may still be reading their segments), and segments unreferenced for longer than the grace period. So everything obsolete became obsolete within the last grace period plus about one maintenance interval, and obsolete bytes ≤ (grace + 2 × interval) × (bytes written per second, merge rewrites included) + `keep_manifests` × manifest size. Measured: R9-2 (`bench/p15/r9_bounded.py`) | — | `nmm_store_obsolete_bytes` |
+| Live segment count (manifest size) | bounded by the tiered merge plan (S-M2) and `--merge-every-commits` | merged after the next `merge_every_commits` commits | `nmm_store_segments`, `nmm_store_manifest_bytes` |
+
+Threads: 1 accept, 1 rejection, ≤ `--max-connections` connection threads, 1 intake,
+`--threads` workers, 1 writer, 1 indexer, 1 maintenance, plus rayon's pool (number of CPUs).
+
+Descriptors: ≈ `--max-connections` + 65 + store and index files. At startup `nmm serve` warns
+when the soft `RLIMIT_NOFILE` is below `max_connections + 321` (Linux, `/proc/self/limits`); it
+does not change the limit. Below that, `EMFILE` is absorbed by the accept back-off.

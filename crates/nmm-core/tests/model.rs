@@ -171,6 +171,8 @@ fn check(s: &Store, m: &Model, ctx: &str) {
 
 static MERGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MERGED_SEGMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// GC runs that an injected fault stopped part-way.
+static GC_FAULTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn run(seed: u64) {
     let d = tempfile::tempdir().unwrap();
@@ -441,14 +443,27 @@ fn run(seed: u64) {
                 // asserts contract observables plus "whatever the store kept is exact".
             }
             70..=77 => {
-                s.gc(&GcOptions {
+                let o = GcOptions {
                     grace: Duration::ZERO,
                     keep_manifests: 2,
                     // Phase 1.5: bounded reclamation must never delete a reachable object
                     max_deletes: [0, 1, 3][r.random_range(0..3)],
                     ..Default::default()
-                })
-                .unwrap();
+                };
+                // Phase 1.5 (R9-4): a GC that fails part-way (ENOSPC or EIO at a delete, or while
+                // writing the GC boundary) must leave every reachable object in place; `check`
+                // below and the next GC run see the store it left.
+                const GPOINTS: [&str; 3] = ["store.gc.delete_segment", "store.gc.delete_manifest", "backend.create_if_absent.before_link"];
+                if r.random_range(0..4) == 0 {
+                    let point = GPOINTS[r.random_range(0..GPOINTS.len())];
+                    let action = if r.random_bool(0.5) { Action::Eio } else { Action::NoSpace };
+                    let nth = r.random_range(1..4);
+                    if fault::scoped(vec![Rule { point: point.into(), nth, action }], || s.gc(&o)).is_err() {
+                        GC_FAULTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    s.gc(&o).unwrap();
+                }
             }
             78..=83 => {
                 if r.random_bool(0.5) {
@@ -493,6 +508,7 @@ fn random_operation_sequences_match_reference_model() {
         run(seed);
     }
     let (merges, merged) = (MERGES.load(std::sync::atomic::Ordering::Relaxed), MERGED_SEGMENTS.load(std::sync::atomic::Ordering::Relaxed));
-    eprintln!("model: seeds {first}..{}: {merges} published merges removed {merged} segments", first + n);
+    let gc_faulted = GC_FAULTED.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("model: seeds {first}..{}: {merges} published merges removed {merged} segments; {gc_faulted} GC runs stopped by a fault", first + n);
     assert!(n < 16 || merges > 0, "the model must exercise merges");
 }
