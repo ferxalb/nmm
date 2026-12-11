@@ -745,7 +745,7 @@ impl Index {
         let mut seen_fno = std::collections::HashSet::new();
         // Phase 1.1 rule kept deliberately: starting nearer k (k + max(k/2,4)) cut refs-only p95 by
         // 18-24% but changed which equal-score documents survive the top-k boundary (Block-Max WAND
-        // prunes on score <= threshold), altering 4/4000 tuning-set hit lists. Rejected (REGRESSIONS.md).
+        // prunes on score <= threshold), altering 4/4000 tuning-set hit lists. Rejected (docs/REGRESSIONS.md).
         let mut limit = (q.k * 4).max(16);
         let mut budget_skips = 0usize;
         let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();

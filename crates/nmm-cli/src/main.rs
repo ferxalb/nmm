@@ -169,7 +169,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Benchmarks and dataset generation (see EXPERIMENTS.md).
+    /// Benchmarks and dataset generation (see docs/EXPERIMENTS.md).
     Bench {
         #[command(subcommand)]
         cmd: bench::BenchCmd,

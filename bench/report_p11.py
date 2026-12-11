@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-Auto-generates BENCHMARKS.md and REGRESSIONS.md directly from raw JSON artifacts
-in bench-results/p1.1/ (zero hand-copied numbers).
+Regenerates the Phase 1.1 sections of docs/BENCHMARKS.md and docs/REGRESSIONS.md
+from raw JSON artifacts in bench-results/p1.1/.
 """
 import json, os
+from pathlib import Path
 
 RES = "bench-results/p1.1"
+DOCS = Path(__file__).resolve().parents[1] / "docs"
 
 
 def load(name):
@@ -15,6 +17,17 @@ def load(name):
 
 def fmt_mb(b):
     return f"{b / 1e6:.2f} MB"
+
+
+def write_report(name, lines):
+    path = DOCS / name
+    prefix = ""
+    if path.exists():
+        prefix, heading, _ = path.read_text(encoding="utf-8").partition(lines[0] + "\n")
+        if not heading:
+            raise ValueError(f"Missing Phase 1.1 heading in {path}")
+    path.write_text(prefix + "\n".join(lines) + "\n", encoding="utf-8")
+    print(f"Wrote docs/{name}")
 
 
 def gen_benchmarks():
@@ -211,9 +224,7 @@ def gen_benchmarks():
         lines.append(f"| `{k}` | " + " | ".join(cols) + " |")
     lines.append("")
 
-    with open("BENCHMARKS.md", "w") as f:
-        f.write("\n".join(lines) + "\n")
-    print("Wrote BENCHMARKS.md")
+    write_report("BENCHMARKS.md", lines)
 
 
 def gen_regressions():
@@ -273,9 +284,7 @@ def gen_regressions():
     lines.append("| Real Cloudflare R2 Integration | Skipped (no creds) | **UNVERIFIED** (no dedicated bucket/creds in VM) | UNVERIFIED |")
     lines.append("")
 
-    with open("REGRESSIONS.md", "w") as f:
-        f.write("\n".join(lines) + "\n")
-    print("Wrote REGRESSIONS.md")
+    write_report("REGRESSIONS.md", lines)
 
 
 if __name__ == "__main__":

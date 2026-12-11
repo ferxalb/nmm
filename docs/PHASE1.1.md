@@ -113,6 +113,6 @@ python3 bench/traj_incremental_p11.py --nmm ./target/release/nmm --data bench-da
 # Workstream E: 15-round SIGKILL crash test
 python3 bench/crash_test.py --rounds 15 --seed 11 --bin ./target/release/nmm > bench-results/p1.1/crash-p11.json
 
-# Auto-generate BENCHMARKS.md and REGRESSIONS.md from raw JSON
+# Regenerate the Phase 1.1 sections in docs/BENCHMARKS.md and docs/REGRESSIONS.md
 python3 bench/report_p11.py
 ```

@@ -1,12 +1,12 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/nmm-core", "crates/nmm-index", "crates/nmm-cli"]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "AGPL-3.0-only"
-rust-version = "1.85"
+rust-version = "1.99"
 
 [workspace.dependencies]
 blake3 = { version = "1.8", features = ["rayon"] }

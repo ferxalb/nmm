@@ -195,6 +195,8 @@ pub fn decompress_prefix(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn prefix_decode_matches_full_decode() {
         let text: Vec<u8> = (0..200_000u32).flat_map(|i| format!("line {i} {}\n", i % 97).into_bytes()).collect();
@@ -221,8 +223,6 @@ mod tests {
         let mut r = vec![0u8; 5];
         assert!(decompress_prefix(Codec::Raw, b"abc", &mut r).is_err());
     }
-    use super::*;
-    use super::*;
     #[test]
     fn roundtrip_and_skip() {
         let text = b"the quick brown fox jumps over the lazy dog ".repeat(200);

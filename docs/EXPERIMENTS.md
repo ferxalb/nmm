@@ -7,7 +7,7 @@ was produced with durability on.
 ## Hypotheses
 
 | id | hypothesis | pass criterion |
-|---|---|---|
+| --- | --- | --- |
 | H1 | Redundant workloads: 2 GiB → ~120 MiB on disk, all overhead included | `physical_bytes` ≤ 120 MiB for a ≈2 GiB repository-history corpus (ratio ≥ 17.1x) |
 | H2 | Local ingestion > 500 MB/s | `bench ingest` MB/s (logical) > 500 with fsync durability |
 | H3 | Sequential reconstruction > 1 GB/s | `bench ingest` reconstruct MB/s > 1000 (warm, verification on); cold reported separately |
@@ -19,7 +19,7 @@ was produced with durability on.
 ## Experiments
 
 | id | name | command | measures |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | E0 | primitives | `nmm bench micro --mib 256` | MB/s and estimated cycles/byte of BLAKE3, FastCDC, zstd 1/3/9/19 (per-chunk, parallel), decode, entropy probe |
 | E1/E2 | chunking × dedup × compression ablation | `nmm bench chunking <dir>` | ratio and throughput: zstd per file (1/3/9), zstd whole-corpus `--long=27`, fixed 64 KiB, FastCDC 8–128 KiB, zstd 1/3/9, trained dictionaries; BG4 for tensors |
 | E3 | end-to-end ingest/reconstruct | `nmm bench ingest <dir> --store <new> [--versions] --raw-baseline` | ingest MB/s (fsync), commit latency, peak RSS, physical bytes, overhead, deep-verify MB/s, reconstruct MB/s (cold/warm, verify on/off), byte-for-byte check of every version |
@@ -31,7 +31,7 @@ was produced with durability on.
 ## Datasets (pinned; `bench/fetch-datasets.sh`, `nmm bench gen`)
 
 | dataset | source | revision | notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | repo history | github.com/quickwit-oss/tantivy, 129 evenly spaced first-parent snapshots between tags 0.22.0 (`17d5869a`) and 0.27.0 (`a22c1b18`) | pinned commits | `history-2g` = first 68 snapshots = 2,128,691,599 B (H1 corpus) |
 | source code | every crate in this workspace's `Cargo.lock` | lockfile | real Rust/C source, docs, tests |
 | model checkpoints | HuggingFaceTB/SmolLM2-135M (`93efa2f0`) and -Instruct (`12fd25f7`) `model.safetensors` | pinned HF revisions | bf16 tensors; a base/fine-tune pair |
@@ -61,7 +61,6 @@ was produced with durability on.
 - **LongMemEval stronger baseline & citation check (`nmm bench longmemeval`):** Adds standalone fragment-level BM25 baseline and automated byte-exact citation verification across all fetched hits.
 - **Simulated power-loss testing (`crates/nmm-core/tests/power_loss.rs`):** CrashMonkey/ACE-inspired `PowerLossBackend` replaying every sync barrier, torn write, and reordered manifest.
 
-
 ## Phase 1.2 Additions (see `PHASE1.2.md` and `bench-results/p1.2/`)
 
 Acceptance criteria were written before each measurement; thresholds were tuned on tuning data
@@ -69,7 +68,7 @@ only (query seed 1; compression on `trajectories`) and judged on held-out data (
 `trajs_extra`, `swesmith_trajs`).
 
 | id | hypothesis | frozen acceptance | result |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | retrieval gate | fetch/resolve/read-path optimizations keep results | 0 differing hit lists (keys, versions, offsets, scores, text hash, refs) on tuning and held-out sets | 0 of 130,000 held-out lists differ — accepted |
 | k + slack | smaller initial top-k is faster without changing results | identical hit lists | 4/4000 differ — rejected |
 | H-B1 | trained dictionaries approach grouped frames | dict ratio ≥ 0.8 × grouped-4 MiB on both held-out corpora | 0.45 / 0.90 — rejected |
@@ -78,6 +77,7 @@ only (query seed 1; compression on `trajectories`) and judged on held-out data (
 | H-C1 | parallel partition search cuts cross-namespace latency | identical hits, p95 gain beyond variance | 24.6 → 10.7 ms — accepted |
 
 Method additions:
+
 - Baseline = `0632def` + A6 arena fix, built on the same host; ≥ 5 repetitions with alternating
   A/B order for principal claims; a gain is claimed only when min–max ranges do not overlap.
 - HTTP end-to-end harness (`bench/p12/http_search.py`, `reps.sh`, `summarize_reps.py`,

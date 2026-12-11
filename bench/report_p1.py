@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print every Phase-1 table from raw JSON in bench-results/p1 (nothing is hand-copied into PHASE1.md)."""
+"""Print every Phase-1 table from raw JSON in bench-results/p1 (nothing is hand-copied into docs/PHASE1.md)."""
 import json, glob, statistics as S
 J = lambda f: json.load(open(f))
 print("### T1. Trajectory compression frontier (real SWE-agent trajectories, 871,666,461 B, 13,340 files, 596 task groups)\n")

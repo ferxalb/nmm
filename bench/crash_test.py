@@ -10,7 +10,7 @@ A. `nmm serve` under concurrent PUT load is killed with SIGKILL at a random mome
 B. `nmm put <dir>` (one atomic commit of many files) is killed with SIGKILL mid-ingest.
    Invariant: either all files of that put are visible or none are; verify reports no errors.
 
-Not covered (documented in ARCHITECTURE.md): power loss / lost unsynced writes below the
+Not covered (documented in docs/ARCHITECTURE.md): power loss / lost unsynced writes below the
 filesystem, which requires a VFS/FS-level fault simulator.
 
 Usage: bench/crash_test.py [--rounds N] [--seed S] [--bin target/release/nmm]

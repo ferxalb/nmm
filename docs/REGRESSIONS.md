@@ -5,7 +5,7 @@ plus the A6 arena fix (without it the baseline cannot index on this host). Forma
 comparisons are in `BENCHMARKS.md` §Phase 1.2.
 
 | Item | Result | Decision |
-|---|---|---|
+| --- | --- | --- |
 | Baseline test suite on 4 vCPU | 2 index tests fail (Tantivy arena < 15 MB/thread) | Defect A6, fixed |
 | Smaller initial Tantivy top-k (k + slack instead of `max(4k,16)`) | First version: trajs text p95 regressed (budget skips forced re-search). Filtered version: 4/4000 tuning hit lists differ at equal-score top-k boundaries | **Rejected**, reverted; Phase 1.1 rule kept |
 | Trained zstd dictionaries per 64 KiB chunk (H-B1) | Held-out: 0.45× (trajs_extra) and 0.90× (swesmith) of grouped 4 MiB frames' ratio | **Rejected** |
@@ -27,7 +27,7 @@ comparisons are in `BENCHMARKS.md` §Phase 1.2.
 ## 1. Core Storage & Ingestion Regression Matrix
 
 | Workload | Metric | Phase 1 Baseline (2 vCPU) | Phase 1.1 (2 vCPU) | Delta | Status |
-|---|---|---:|---:|---:|---|
+| --- | --- | ---: | ---: | ---: | --- |
 | `traj_default` | Median Ingest (MB/s) | 72.6 | 70.2 | -3.2% | PASS (within noise) |
 | `traj_default` | Input/Physical Ratio | 6.15× | 6.15× | +0.00× | PASS (exact) |
 | `traj_default` | Peak RSS Median (MiB) | 155.7 | 156.4 | +0.7 MiB | PASS |
@@ -48,7 +48,7 @@ comparisons are in `BENCHMARKS.md` §Phase 1.2.
 ## 2. Multi-Namespace Retrieval Regression & Improvement Matrix (1.83M Real Occurrences)
 
 | Namespace | Metric | Phase 1 Monolithic | Phase 1.1 Partitioned | Improvement | Status |
-|---|---|---:|---:|---:|---|
+| --- | --- | ---: | ---: | ---: | --- |
 | `source` | Warm Text p95 (ms) | 4.15 | **2.24** | **1.85× faster** | IMPROVED |
 | `source` | Warm Refs p95 (ms) | 3.12 | **1.10** | **2.85× faster** | IMPROVED |
 | `swesmith` | Warm Text p95 (ms) | 6.33 | **3.45** | **1.84× faster** | IMPROVED |
@@ -61,11 +61,10 @@ comparisons are in `BENCHMARKS.md` §Phase 1.2.
 ## 3. Correctness, Durability & Integrity Suite
 
 | Check | Phase 1 (`61e7abe`) | Phase 1.1 (`4844e59`) | Status |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Workspace `cargo test --release` | 40 passed, 0 failed | **45 passed, 0 failed** (incl. compaction, pins, power_loss, per-ns LRU) | IMPROVED |
 | SIGKILL HTTP Durability (15 rounds) | 0 lost | **445/445 acked writes durable, 0 lost, 0 verify errors** | PASS |
 | SIGKILL Bulk PUT Atomicity (15 rounds) | 100% atomic | **15/15 atomic, 0 verify errors** | PASS |
 | Simulated Power-Loss (`PowerLossBackend`) | Not tested | **100% pass across every barrier, torn writes, reordered manifest** | NEW |
 | LongMemEval Citation Byte-Exactness | Not automated | **2,914 / 2,914 (100.00%)** | NEW |
 | Real Cloudflare R2 Integration | Skipped (no creds) | **UNVERIFIED** (no dedicated bucket/creds in VM) | UNVERIFIED |
-

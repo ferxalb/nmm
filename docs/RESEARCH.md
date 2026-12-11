@@ -1,6 +1,7 @@
 # NMM — Primary-Source Research (Phase 0 + Phase 1.1)
 
 Status legend:
+
 - **[read]** = primary source fetched and read directly during Phase 0 or Phase 1.1 (2026-12-10).
 - **[measured]** = independently measured by NMM's own reproducible benchmarks (see `BENCHMARKS.md` and `PHASE1.1.md`).
 - Vendor claims are explicitly labelled *vendor claim* and never treated as verified.
@@ -10,6 +11,7 @@ Status legend:
 ## 1. Lexical Retrieval, Block-Max WAND, Tantivy, Lucene, and SQLite FTS5
 
 ### Block-Max WAND & Lucene 8 (`From MAXSCORE to Block-Max Wand`, Grand, Muir, Ferenczi, Lin — ECIR 2020, PMCID: PMC7148045) **[read]**
+
 - **URL:** `https://pmc.ncbi.nlm.nih.gov/articles/PMC7148045/`
 - **Core findings:**
   - Ding & Suel (SIGIR 2011) introduced Block-Max WAND (BMW), storing per-block upper-bound impact scores so top-$k$ disjunctive queries can skip entire posting blocks that cannot beat the current $k$-th heap threshold.
@@ -23,6 +25,7 @@ Status legend:
   - **Architectural decision (Phase 1.1):** Partition Tantivy indexes **per namespace** (`index/ns/<ns>/`) with a bounded LRU cache of open namespace readers (`IndexReader` + side table) and lazy loading. Every namespace query runs pure BMW over only that namespace's postings — eliminating the `ns` filter clause completely while also bounding memory when many namespaces exist.
 
 ### SQLite FTS5 (`https://sqlite.org/fts5.html`) **[read]**
+
 - **Core findings:**
   - FTS5 supports **contentless** (`content=''`) and **external content** (`content='table'`, `content_rowid='id'`) virtual tables so the FTS5 index stores only inverted postings and avoids duplicating document text inside the FTS5 shadow tables (`%_content`).
   - `detail=none` or `detail=column` omits token position lists to shrink index size (sacrificing phrase/NEAR queries); default `detail=full` stores positions.
@@ -36,6 +39,7 @@ Status legend:
 ## 2. Storage Engines, Compaction, Checkpoints, and GC Fencing
 
 ### RocksDB Tuning Guide (`https://github.com/facebook/rocksdb/wiki/RocksDB-Tuning-Guide/1ccfa82febba5ec0d6f21fda3eb5ac9e918e4b37`) **[read]**
+
 - **Core findings:**
   - Storage engines trade off **Write Amplification (WA)**, **Read Amplification (RA)**, and **Space Amplification (SA)**.
   - Leveled compaction bounds SA (~1.14×) at the cost of high WA (~10×–33× across 4 levels); universal compaction lowers WA at the cost of temporary 2× SA during full compaction.
@@ -46,6 +50,7 @@ Status legend:
   - Compaction in NMM is only needed when **retention policies expire deleted/superseded versions** or many tiny segments accumulate. A Borg-style **conditional forward compaction** (rewriting only sparse segments above a dead-byte threshold, copying live chunks verbatim without re-decompressing/re-compressing unless re-grouping) keeps WA minimal and avoids rewriting dense segments.
 
 ### SlateDB Garbage Collection (`https://slatedb.io/docs/design/gc/`) & RFC 0004 Checkpoints (`https://slatedb.io/rfcs/0004-checkpoints/`) **[read]**
+
 - **Core findings:**
   - **GC Boundary Files (RFC 0026, summarized in GC docs):** Before deleting old sequenced metadata (manifests), GC advances a durable boundary file. Metadata writers check this boundary *after* `create_if_absent`. Without it, a stalled writer suspended longer than `min_age` can wake up and re-create a manifest sequence number that GC already deleted, receiving a false `200 OK` from `If-None-Match: *`.
   - **Checkpoints (RFC 0004):** Long-lived readers and clones pin a manifest ID via a durable checkpoint entry in the manifest with an optional TTL (`checkpoint_expire_time_s`). GC computes the union of SSTs referenced by the latest manifest **and** all unexpired checkpoints before deleting any SST.
@@ -62,6 +67,7 @@ Status legend:
 ## 3. Content-Addressed Backup & Versioned Pack Formats
 
 ### Restic Repository Format v2 (`https://restic.readthedocs.io/en/stable/100_references.html`) **[read]**
+
 - **Core findings:**
   - Content-addressed SHA-256 blobs packed into immutable pack files (`EncryptedBlob1 || ... || EncryptedBlobN || EncryptedHeader || Header_Length`).
   - Rabin-fingerprint CDC with a random per-repo polynomial (min 512 KiB, avg 1 MiB, max 8 MiB — files < 512 KiB are not split).
@@ -73,6 +79,7 @@ Status legend:
   - Restic encrypts everything with AES-256-CTR + Poly1305-AES (mandatory crypto overhead); NMM focuses on tenant-keyed BLAKE3 integrity + isolation (no encryption-at-rest yet — must be explicitly noted in competitive comparisons).
 
 ### BorgBackup 1.4 Internals (`https://borgbackup.readthedocs.io/en/stable/internals/data-structures.html`) **[read]**
+
 - **Core findings:**
   - Append-only numbered segments (~500 MB) with `PUT`/`DELETE`/`COMMIT` log entries; CRC32 per entry.
   - Buzhash CDC (default min 512 KiB, avg 2 MiB, max 8 MiB; seed per repo).
@@ -83,6 +90,7 @@ Status legend:
   - Borg relies on local/SSH POSIX filesystem locks (`lock.exclusive` directory rename) and is not object-storage-native.
 
 ### Git Packfiles (`https://git-scm.com/docs/gitformat-pack`) **[read]**
+
 - **Core findings:**
   - Packfiles (`PACK` v2) store objects with zlib compression plus **delta chains** (`OBJ_OFS_DELTA` / `OBJ_REF_DELTA`), using COPY (from base) and ADD (literal) instructions.
   - Objects are sorted by type, path/name heuristic, and size so similar versions land within a sliding delta window (`pack.window`, default 10, depth default 50).
@@ -93,6 +101,7 @@ Status legend:
   - NMM's grouped frames achieve a similar cross-object compression win on-the-fly during ingest (zero repack latency, O(1) frame decode instead of depth-50 delta chains), while preserving chunk-level dedup.
 
 ### Xet Protocol v1.1.0 (read in Phase 0) **[read]**
+
 - Gearhash CDC (min 8 KiB, target 64 KiB, max 128 KiB), keyed BLAKE3, 64 MiB Xorbs with LZ4 / BG4+LZ4, shard metadata for reconstruction.
 - Optimizes for ML model/tensor throughput (LZ4) rather than text-heavy trajectory compression or lexical retrieval.
 
@@ -101,6 +110,7 @@ Status legend:
 ## 4. Compression, Seekable Frames, Dictionaries, and VCDIFF
 
 ### Zstandard Seekable Format (`https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md`) **[read]**
+
 - **Core findings:**
   - Splits data into independent zstd frames followed by a skippable frame (`0x184D2A5E`) containing a seek table (`Compressed_Size`, `Decompressed_Size`, optional XXH64 checksum) and 9-byte footer (`0x8F92EAB1`).
   - Allows random access to any frame with O(1) seek table lookup, trading compression ratio (smaller frame = less cross-frame context) against random-read amplification (larger frame = more bytes decoded per read).
@@ -109,6 +119,7 @@ Status legend:
   - **Key Phase 1.1 hypothesis for trajectory compression:** In Phase 1, `put_batch` grouped chunks strictly in **directory/input order** and capped `group_bytes` at 4 MiB with zstd-9 (24.9× on SWE-agent trajectories). Can **content-aware grouping** (e.g., sorting/clustering trajectories by similarity or task prefix, or applying reversible structural preprocessing / event-level deduplication before grouping, or larger window / LDM / shared dictionary for small frames) push real trajectory compression substantially higher (toward 50×) while preserving byte-exact reconstruction and fast random access? We will test this empirically on both SWE-agent trajectories and an independent held-out real dataset!
 
 ### VCDIFF — RFC 3284 (`https://www.hjp.at/doc/rfc/rfc3284.html`) **[read]**
+
 - **Core findings:**
   - Standardizes portable delta encoding (`ADD`, `COPY`, `RUN` instructions) over a `(source_window || target_window)` superstring with `near` (circular) and `same` (hash) address caches and a 256-entry instruction code table.
   - Separating unmatched data, instructions, and copy addresses into three streams allows optional secondary entropy coding.
@@ -122,6 +133,7 @@ Status legend:
 ## 5. Crash Consistency & Deterministic Power-Loss Testing
 
 ### CrashMonkey & ACE (`Finding Crash-Consistency Bugs with Bounded Black-Box Crash Testing`, Mohan et al., OSDI 2018, arXiv:1810.02904) **[read]**
+
 - **Core findings:**
   - Study of 5 years of Linux filesystem crash-consistency bugs showed: (a) most bugs reproduce with tiny workloads (≤3 filesystem ops), and (b) **all** reported bugs occurred on crashes after `fsync()`-related calls (e.g. missing directory `fsync`, broken rename atomicity, lost persisted files).
   - Bounded Black-Box Crash Testing (B3) systematically intercepts block/FS operations between `fsync` barriers and replays every subset/reordering of unsynced operations (power-loss images), checking recovery invariants on each crash state.
@@ -138,6 +150,7 @@ Status legend:
 ## 6. Remote Object Storage Conditional-Write Semantics
 
 ### Cloudflare R2 Conditional Operations (`https://developers.cloudflare.com/r2/api/s3/conditional-operations/`) **[read]**
+
 - **Core findings:**
   - Supports `If-None-Match: *` and `If-Match` on `PutObject`, `CreateMultipartUpload`, and `CompleteMultipartUpload`.
   - Evaluated atomically against committed bucket state; competing `If-None-Match: *` writes serialize so at most one succeeds while the object exists; others receive `412 PreconditionFailed`.
@@ -153,6 +166,7 @@ Status legend:
   4. `put_file` did a full `std::fs::read(staged)` into RAM even for multipart uploads (unbounded memory for large segments if `segment_target` is raised) and did not check `404 NoSuchUpload` reconciliation on ambiguous `CompleteMultipartUpload`.
 
 ### AWS S3 Conditional Writes (`https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html`) **[read]**
+
 - **Core findings:**
   - AWS S3 supports `If-None-Match: *` (and `If-Match` with ETag) on `PutObject` and `CompleteMultipartUpload` across general-purpose and directory buckets.
   - Concurrent conditional writes to the same key can return `412 PreconditionFailed` or `409 ConditionalRequestConflict` (if two conditional writes race simultaneously).
@@ -162,6 +176,7 @@ Status legend:
 ## 7. Information Retrieval Evaluation & LongMemEval
 
 ### LongMemEval (`Benchmarking Chat Assistants on Long-Term Interactive Memory`, Wu et al., ICLR 2025, arXiv:2410.10813) **[read]**
+
 - **Core findings:**
   - 500 questions across 5 long-term memory abilities: information extraction, multi-session reasoning, temporal reasoning, knowledge updates, and abstention (30 abstention questions excluded from retrieval recall).
   - Decomposes long-term memory into indexing, retrieval, and reading; demonstrates that **session decomposition** (finer value granularity than whole sessions) and key/query expansion significantly improve recall and downstream QA accuracy.
@@ -178,7 +193,7 @@ rejected it. "Read" means the primary source was fetched and read in Phase 1.2; 
 last column are NMM's own measurements (raw files under `bench-results/p1.2/`).
 
 | # | Technique / question | Primary source (read) | What the source says | NMM measurement & decision |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | L1 | GC fencing of stale writers | SlateDB RFC 0026 `rfcs/0026-garbage-collector-boundary.md` (draft) | Inclusive, monotonic boundary; GC durably raises it to ≥ i before deleting id i; a writer reports success for id i only after observing boundary < i; "increase `min_age`" alone rejected as a fix; boundary reads must bypass caches. | NMM's `gc/boundary` (Phase 1.1) matches the two invariants. Phase 1.2 found a *different* gap the RFC does not cover: segment age was measured from segment mtime, not from manifest supersession (A4, `AUDIT.md`). Fixed; regression test `gc_grace_counts_from_supersession_not_segment_age`. |
 | L2 | Random access in compressed data | zstd `contrib/seekable_format` spec v0.1.0 | Independent frames + skippable seek table (8–12 B/entry, 9 B footer); a range read decodes whole frames; no frame-size guidance. | NMM already stores independent frames with an offset table in the segment. Phase 1.2 adds *prefix* decoding (stop at the last needed byte, `codec::decompress_prefix`) which the seekable format does not do: fetch stage 295 → 246 µs (source), grouped trajs text p95 6.49 → 4.47 ms (single runs; formal reps in `BENCHMARKS.md`). Verification kept: delivered bytes are checked against the fragment BLAKE3, fallback to whole-chunk content-ID verification. |
 | L3 | Global BM25 across partitions | Tantivy 0.27 `Bm25StatisticsProvider`, `Searcher::search_with_statistics_provider` | Provider supplies `total_num_tokens(field)`, `total_num_docs()`, `doc_freq(term)`; used to "adjust the statistics used in computing BM25 scores". | Used to define cross-namespace ranking: BM25 with statistics summed over the selected partitions = BM25 over the union. Exact top-k by watermark merge. Tested against a reference namespace holding the union (`cross_namespace_search_is_global_bm25_over_the_union`). |

@@ -1,4 +1,4 @@
-//! `nmm bench` — reproducible experiments (see EXPERIMENTS.md for hypotheses and method).
+//! `nmm bench` — reproducible experiments (see docs/EXPERIMENTS.md for hypotheses and method).
 //!
 //! Every subcommand prints one JSON document to stdout containing the environment, the exact
 //! parameters and the raw measurements. Nothing here simulates the engine: `ingest`, `search`
@@ -148,11 +148,11 @@ fn lat_summary(v: &[f64]) -> Value {
 }
 
 /// Evict a file's clean pages from the page cache (cold-cache measurements without root).
-fn drop_cache(p: &Path) {
+fn drop_cache(_path: &Path) {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::io::AsRawFd;
-        if let Ok(f) = std::fs::File::open(p) {
+        use std::os::fd::AsRawFd;
+        if let Ok(f) = std::fs::File::open(_path) {
             let _ = f.sync_all();
             unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         }
@@ -187,7 +187,12 @@ fn walk(root: &Path) -> Vec<PathBuf> {
 
 pub fn run(cmd: BenchCmd) -> Result<()> {
     let out = match cmd {
-        BenchCmd::Gen { out, seed, mib, only } => gen(&out, seed, mib, only.as_deref())?,
+        BenchCmd::Gen {
+            out,
+            seed,
+            mib,
+            only,
+        } => generate(&out, seed, mib, only.as_deref())?,
         BenchCmd::Micro { mib } => micro(mib)?,
         BenchCmd::Chunking { input, bg4, quick } => chunking(&input, bg4, quick)?,
         BenchCmd::Ingest { input, store, versions, chunk_avg, zstd_level, raw_baseline, serial, group_bytes, window_mib } => ingest(&input, &store, versions, chunk_avg, zstd_level, raw_baseline, IngestOpts { serial, group_bytes, window: window_mib << 20 })?,
@@ -215,7 +220,7 @@ fn zipf_word(r: &mut ChaCha8Rng, vocab: &[String]) -> usize {
     (((n + 1.0).powf(u) - 1.0) as usize).min(vocab.len() - 1)
 }
 
-fn gen(out: &Path, seed: u64, mib: usize, only: Option<&str>) -> Result<Value> {
+fn generate(out: &Path, seed: u64, mib: usize, only: Option<&str>) -> Result<Value> {
     std::fs::create_dir_all(out)?;
     let want = |n: &str| only.map(|o| o.split(',').any(|x| x == n)).unwrap_or(true);
     let target = mib << 20;

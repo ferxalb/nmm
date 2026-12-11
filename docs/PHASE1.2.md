@@ -13,7 +13,7 @@ every Phase 1.2 comparison runs both binaries here.
 ## 1. Outcome
 
 | Workstream | Verdict | Summary |
-|---|---|---|
+| --- | --- | --- |
 | Audit / correctness | **GO** | 8 storage-engine/backend defects (A1–A6, S3, B-C1) and 1 server defect (N1) found in the Phase 1.1 baseline and fixed, each with a test that fails on `0632def` (AUDIT.md). Includes data resurrection after compaction, reused version numbers, a commit that could make the store unopenable, GC deleting segments under live readers, and indexing failing on > 2 cores. |
 | A. Ingest / reconstruction | **PARTIAL** | No regression from the fixes (5 reps, all within variance). ≥ 1 GB/s favorable met (2.46 GB/s deduplicated re-ingest). ≥ 500 MB/s small-file met with warm input (~680 MB/s), not met cold (470 MB/s). The one optimization tried (window prefetch) was rejected. |
 | B. Compression / format | **PARTIAL** | All Phase 1.1 ratios reproduced exactly except swesmith (layout-dependent; Phase 1.1 layout unrecorded). Compaction now keeps the namespace's compression level (B-C1, 15 % smaller after compaction on real data). Trained dictionaries and cross-directory grouping rejected against frozen criteria. No format change. |
@@ -24,7 +24,7 @@ every Phase 1.2 comparison runs both binaries here.
 ## 2. Reproduction of Phase 1.1 claims
 
 | Claim | Reproduced? | Phase 1.2 measurement |
-|---|---|---|
+| --- | --- | --- |
 | 24.86× SWE-agent grouped | yes, exact | 24.86× |
 | 36.06× incremental checkpoints | yes, exact | 36.06× (80 trajectories, 1,253 snapshots, 40.4 MB) |
 | 166.5× grouped repository history | yes, exact | 166.53× |
@@ -45,6 +45,7 @@ every Phase 1.2 comparison runs both binaries here.
 Correctness (commit `3bf4bd2`, `f7e3397`, B-C1): see AUDIT.md for A1–A6, S3, N1, B-C1.
 
 Performance (accepted only with hit-for-hit equivalence on tuning and held-out sets):
+
 1. `TCP_NODELAY` on the server listener — keep-alive HTTP p95 44 ms → 1.3–3.4 ms.
 2. Prefix-decoded, verified fragment fetch (`Store::read_fragment`) — decode stops at the last
    needed byte; delivered bytes checked against the fragment BLAKE3, fallback to whole-chunk
@@ -73,7 +74,7 @@ Single-namespace held-out evaluation on the 5.5M-fragment store (seed 2, 500 que
 namespace, 5 alternating reps, `heldout-scale/`): **0 of 80,000 hit lists differ**.
 
 | ns | baseline engine text p95 | Phase 1.2 engine text p95 | Phase 1.2 HTTP text p95 | Phase 1.2 HTTP text p99 | beyond variance (engine p95) |
-|---|---:|---:|---:|---:|---|
+| --- | ---: | ---: | ---: | ---: | --- |
 | source | 1.27 | 0.88 | 1.16 | 1.39 | yes |
 | trajs | 4.83 | 2.00 | 2.30 | 3.31 | yes |
 | swesmith | 2.21 | 1.87 | 2.17 | 2.77 | yes |
@@ -87,7 +88,7 @@ Cross-namespace query over all 8 namespaces (5,529,677 fragments, global BM25), 
 queries (100 per corpus), 3 alternating reps (`union-hc1/`):
 
 | | p50 | p95 | p99 |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | sequential partitions (before H-C1), HTTP text | 7.24 ms | 24.62 ms | 36.92 ms |
 | parallel partitions (H-C1), HTTP text | 3.32 ms | **10.69 ms** | 16.32 ms |
 
