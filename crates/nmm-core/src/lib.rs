@@ -20,6 +20,7 @@ pub mod enc;
 pub mod error;
 pub mod fault;
 pub mod hash;
+pub mod iostat;
 pub mod keys;
 pub mod maintenance;
 pub mod manifest;

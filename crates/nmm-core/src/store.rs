@@ -564,7 +564,10 @@ impl Store {
 
     /// One refresh attempt; `None` if the in-memory state moved under it and it must be retried.
     fn refresh_once(&self) -> Result<Option<bool>> {
+        use crate::iostat::{timed, Phase};
+        let t_man = std::time::Instant::now();
         let (m, skipped) = manifest::load_latest(&*self.backend)?;
+        timed(Phase::RefreshManifest, t_man.elapsed().as_micros() as u64);
         let (cur, have, prefix_matches) = {
             let st = self.state.read().unwrap();
             let have = st.segs.len();
@@ -584,15 +587,20 @@ impl Store {
         let mut ckpt_note = None;
         let mut pre: Vec<(segment::Footer, u64)> = Vec::new();
         if full_reload && !m.segments.is_empty() {
+            let t_ck = std::time::Instant::now();
             match self.load_checkpoint(&m) {
                 Ok(v) => pre = v,
                 Err(e) => ckpt_note = Some(format!("checkpoint ignored, scanning segment footers: {e}")),
             }
+            timed(Phase::RefreshCkpt, t_ck.elapsed().as_micros() as u64);
         }
         let start = if full_reload { pre.len() } else { have };
         let new: Vec<&SegRef> = m.segments[start..].iter().collect();
         let mut footers: Vec<Result<(segment::Footer, u64)>> = pre.into_iter().map(Ok).collect();
+        let t_ft = std::time::Instant::now();
         footers.extend(new.par_iter().map(|r| self.read_footer(&segment::segment_key(&r.id), &r.id).map(|f| (f, r.seq))).collect::<Vec<_>>());
+        timed(Phase::RefreshFooters, t_ft.elapsed().as_micros() as u64);
+        let t_build = std::time::Instant::now();
         let warnings: Vec<String> = skipped.into_iter().map(|s| format!("ignored invalid manifest {s}")).chain(ckpt_note).collect();
         if full_reload {
             let mut next = State::default();
@@ -607,6 +615,8 @@ impl Store {
                 return Ok(Some(false));
             }
             *st = next;
+            drop(st);
+            timed(Phase::RefreshBuild, t_build.elapsed().as_micros() as u64);
         } else {
             let mut st = self.state.write().unwrap();
             if st.manifest.seq != cur || st.segs.len() != have {
@@ -644,6 +654,7 @@ impl Store {
         let bytes = manifest::encode(m);
         let mut p = Pending { seq: m.seq, op: m.op.clone(), bytes, first_upload, published: false };
         let before = self.recon.ambiguous.load(Ordering::Relaxed);
+        crate::iostat::wrote(crate::iostat::Cat::Manifest, p.bytes.len() as u64, true);
         let out = match self.backend.create_if_absent(&key, &p.bytes) {
             Ok(true) => {
                 p.published = true;
@@ -829,6 +840,7 @@ impl Store {
         let expires_ms = ttl.map(|d| now_ms().saturating_add(d.as_millis() as u64)).unwrap_or(0);
         let pin = PinInfo { id: id.clone(), seq, expires_ms, label: label.to_string() };
         let bytes = serde_json::to_vec(&pin).unwrap();
+        crate::iostat::wrote(crate::iostat::Cat::PinBoundary, bytes.len() as u64, true);
         self.backend.create_if_absent(&pin_key(&id), &bytes)?;
         Ok(pin)
     }
@@ -857,6 +869,10 @@ impl Store {
     /// that opening costs one read instead of two per segment. Derived state: safe to delete, and
     /// ignored (with a warning) if it does not match the manifest.
     pub fn checkpoint(&self) -> Result<u64> {
+        crate::iostat::time(crate::iostat::Phase::CatalogCkpt, || self.checkpoint_inner())
+    }
+
+    fn checkpoint_inner(&self) -> Result<u64> {
         let m = self.state.read().unwrap().manifest.clone();
         let footers: Vec<Result<Vec<u8>>> = m.segments.par_iter().map(|r| self.read_footer_raw(&segment::segment_key(&r.id))).collect();
         let mut body = Vec::new();
@@ -874,6 +890,7 @@ impl Store {
         let sum = blake3::hash(&body);
         body.extend_from_slice(sum.as_bytes());
         // create_if_absent: a checkpoint for a given seq is immutable; an existing one is equally valid.
+        crate::iostat::wrote(crate::iostat::Cat::CatalogCkpt, body.len() as u64, true);
         self.backend.create_if_absent(&ckpt_key(m.seq), &body)?;
         Ok(m.seq)
     }
@@ -1118,6 +1135,7 @@ impl Store {
                 let _ = std::fs::remove_file(&path);
                 return Err(e);
             }
+            crate::iostat::wrote(crate::iostat::Cat::SegCompact, len, true);
             first_up.get_or_insert_with(std::time::Instant::now);
             out_segs.push(SegRef { id, bytes: len, chunks: n, seq: new_seq });
             Ok(())
@@ -1234,6 +1252,16 @@ impl Store {
         Ok(rep)
     }
 
+    /// Maintenance debt (Phase 1.6): `(groups, input bytes)` an unbounded plan would merge on
+    /// the in-memory manifest now. Pure: no I/O, no reconciliation.
+    pub fn merge_debt(&self, o: &crate::maintenance::MergeOptions) -> (u64, u64) {
+        let sizes: Vec<u64> = self.state.read().unwrap().manifest.segments.iter().map(|r| r.bytes).collect();
+        let mut u = o.clone();
+        u.max_input_bytes = u64::MAX;
+        let g = crate::maintenance::plan(&sizes, &u, self.cfg.segment_target);
+        (g.len() as u64, g.iter().map(|r| sizes[r.clone()].iter().sum::<u64>()).sum())
+    }
+
     /// Merge adjacent runs of small segments in place (Phase 1.5, R-9). See [`crate::maintenance`].
     ///
     /// Frames are copied verbatim (no recompression). Each output segment holds its members'
@@ -1244,9 +1272,12 @@ impl Store {
     pub fn merge_segments(&self, o: &crate::maintenance::MergeOptions) -> Result<MergeReport> {
         self.reconcile()?;
         self.refresh()?;
+        use crate::iostat::{timed, Phase};
+        let t_plan = std::time::Instant::now();
         let base = self.state.read().unwrap().manifest.clone();
         let sizes: Vec<u64> = base.segments.iter().map(|r| r.bytes).collect();
         let groups = crate::maintenance::plan(&sizes, o, self.cfg.segment_target);
+        timed(Phase::MergePlan, t_plan.elapsed().as_micros() as u64);
         let mut rep = MergeReport {
             manifest_seq: base.seq,
             segments_before: base.segments.len() as u64,
@@ -1263,6 +1294,7 @@ impl Store {
         let mut first_upload: Option<std::time::Instant> = None;
         let mut outputs: Vec<SegRef> = Vec::with_capacity(groups.len());
         for g in &groups {
+            let t_prep = std::time::Instant::now();
             let members = &base.segments[g.clone()];
             let tmp = self.backend.staging_dir().join(format!("mrg-{}-{}.nseg.tmp", self.writer_id, rand::random::<u64>()));
             let mut w = SegmentWriter::create(&tmp)?;
@@ -1305,8 +1337,12 @@ impl Store {
                 }
                 let n = w.len() as u64;
                 let (path, id, len) = w.finish(&record::encode(&recs))?;
+                timed(Phase::MergePrepare, t_prep.elapsed().as_micros() as u64);
                 crate::fault::hit("store.merge.before_upload")?;
+                let t_up = std::time::Instant::now();
                 self.backend.put_file(&segment::segment_key(&id), &path)?;
+                timed(Phase::MergeUpload, t_up.elapsed().as_micros() as u64);
+                crate::iostat::wrote(crate::iostat::Cat::SegMerge, len, true);
                 Ok((id, len, n))
             })();
             let (id, len, n) = match res {
@@ -1334,9 +1370,9 @@ impl Store {
         segs.extend_from_slice(&base.segments[next..]);
         let mut m = Manifest { format: manifest::FORMAT, seq: new_seq, ts_ms: now_ms(), writer: self.writer_id.clone(), segments: segs, op: String::new() };
         crate::fault::hit("store.merge.before_manifest")?;
-        self.publish(&mut m, first_upload)?;
+        crate::iostat::time(Phase::MergePublish, || self.publish(&mut m, first_upload))?;
         rep.manifest_seq = new_seq;
-        self.refresh()?;
+        crate::iostat::time(Phase::MergeInstall, || self.refresh())?;
         Ok(rep)
     }
 
@@ -1487,6 +1523,7 @@ impl Store {
         }
         if let (Some(&hi), false) = (doomed.last(), o.dry_run) {
             // Fence first: stale writers that later re-create a deleted sequence number are rejected.
+            crate::iostat::wrote(crate::iostat::Cat::PinBoundary, 8, true);
             self.backend.create_if_absent(&format!("gc/boundary-{hi:020}"), b"boundary")?;
         }
         for sq in doomed {
@@ -2069,6 +2106,7 @@ impl<'a> Txn<'a> {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
+        crate::iostat::wrote(crate::iostat::Cat::SegCommit, len, true);
         self.first_upload.get_or_insert_with(std::time::Instant::now);
         self.sealed.push((id, len, n));
         self.seg_index += 1;
@@ -2422,7 +2460,7 @@ impl<'a> Txn<'a> {
         // Publication, reconciliation of an ambiguous create, and the GC boundary fence
         // (SlateDB RFC 0026) all happen in `publish`. From here on the only possible results are
         // committed (`Ok`), `Aborted` and `Indeterminate` (Phase 1.5, R-5).
-        self.store.publish(&mut m, self.first_upload)?;
+        crate::iostat::time(crate::iostat::Phase::CommitPublish, || self.store.publish(&mut m, self.first_upload))?;
         // Acknowledged. Apply to in-memory state (no further I/O can fail the commit).
         let first_seg;
         {

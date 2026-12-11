@@ -75,6 +75,8 @@ struct WriteReq {
     op: WriteOp,
     bytes: u64,
     reply: Sender<Reply>,
+    /// When the request was handed to the writer (Phase 1.6: queue-wait attribution).
+    enq: Instant,
 }
 
 enum Job {
@@ -168,6 +170,17 @@ struct MaintMetrics {
     manifests: AtomicU64,
     manifest_bytes: AtomicU64,
     segment_files: AtomicU64,
+    /// Phase 1.6 (Workstream A): time writes waited for the writer, and the writer's pauses for
+    /// maintenance work (reconcile + merge on the writer thread).
+    write_wait_us: AtomicU64,
+    write_wait_max_us: AtomicU64,
+    write_waits: AtomicU64,
+    writer_maint_us: AtomicU64,
+    writer_maint_max_us: AtomicU64,
+    writer_maint_runs: AtomicU64,
+    /// Planner debt: groups and input bytes an unbounded plan would merge now.
+    merge_debt_groups: AtomicU64,
+    merge_debt_bytes: AtomicU64,
 }
 
 #[derive(Default)]
@@ -320,6 +333,26 @@ struct WriterCtx {
 
 /// Reconcile, then merge (bounded by `merge.max_input_bytes`) if there is room for the output.
 fn reconcile_and_merge(store: &Store, w: &WriterCtx) -> nmm_core::Result<nmm_core::MergeReport> {
+    let t0 = Instant::now();
+    let r = reconcile_and_merge_inner(store, w);
+    let us = t0.elapsed().as_micros() as u64;
+    w.mm.writer_maint_us.fetch_add(us, Ordering::Relaxed);
+    w.mm.writer_maint_max_us.fetch_max(us, Ordering::Relaxed);
+    w.mm.writer_maint_runs.fetch_add(1, Ordering::Relaxed);
+    if trace_maint() {
+        let (g, b) = r.as_ref().map(|r| (r.groups, r.input_bytes)).unwrap_or((0, 0));
+        elog!("{{\"ev\":\"writer_maint\",\"t_ms\":{},\"us\":{us},\"groups\":{g},\"input_bytes\":{b},\"ok\":{}}}", nmm_core::store::now_ms(), r.is_ok());
+    }
+    r
+}
+
+/// `NMM_TRACE_MAINT=1`: one JSON line per writer-thread maintenance step on stderr (Phase 1.6).
+fn trace_maint() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("NMM_TRACE_MAINT").is_some_and(|v| v == "1"))
+}
+
+fn reconcile_and_merge_inner(store: &Store, w: &WriterCtx) -> nmm_core::Result<nmm_core::MergeReport> {
     store.reconcile()?;
     // Merging needs room for its output before the inputs can be reclaimed.
     let need = w.merge.max_input_bytes;
@@ -355,6 +388,13 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
             }
         }
         if !batch.is_empty() {
+            let now = Instant::now();
+            for r in &batch {
+                let us = now.duration_since(r.enq).as_micros() as u64;
+                w.mm.write_wait_us.fetch_add(us, Ordering::Relaxed);
+                w.mm.write_wait_max_us.fetch_max(us, Ordering::Relaxed);
+            }
+            w.mm.write_waits.fetch_add(batch.len() as u64, Ordering::Relaxed);
             commit_batch(&store, batch, &w.commits, &w.commit_us, &w.budget, &w.rejected_storage);
             since_merge += 1;
         }
@@ -432,6 +472,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
     let resp = match (&method, segs.as_slice()) {
         (Method::Get, ["healthz"]) => Response::from_string("ok").boxed(),
         (Method::Get, ["readyz"]) => Response::from_string(format!("ready seq={}", ctx.store.seq())).boxed(),
+        (Method::Get, ["metrics", "lite"]) => Response::from_string(lite_metrics(ctx)).boxed(),
         (Method::Get, ["metrics"]) => {
             let st = ctx.store.stats().ok();
             let m = &ctx.m;
@@ -481,6 +522,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             if let Some(st) = st {
                 s += &format!("nmm_logical_bytes {}\nnmm_physical_bytes {}\nnmm_objects {}\n", st.logical_bytes_all_versions, st.physical_bytes, st.objects);
             }
+            s += &lite_metrics(ctx);
             Response::from_string(s).boxed()
         }
         (Method::Get, ["v1", "stats"]) => match ctx.store.stats() {
@@ -578,7 +620,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                         WriteOp::Delete { .. } => 0,
                     };
                     let (tx, rx) = mpsc::channel();
-                    if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx })).is_err() {
+                    if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx, enq: Instant::now() })).is_err() {
                         return req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "shutting down".into() }));
                     }
                     match rx.recv_timeout(ctx.write_timeout) {
@@ -628,6 +670,37 @@ fn check_nofile(max_connections: usize) {
     }
 }
 
+/// Cheap metrics for frequent polling (Phase 1.6): sequence numbers, maintenance debt, write
+/// attribution and phase timers. No store or index scan.
+fn lite_metrics(ctx: &Ctx) -> String {
+    let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let mm = &ctx.mm;
+    let mut s = String::new();
+    s += &format!("nmm_lite_store_seq {}\nnmm_lite_index_seq {}\nnmm_lite_commits_total {}\nnmm_lite_put_total {}\n", ctx.store.seq(), ctx.index.indexed_seq(), g(&ctx.commits), g(&ctx.m.puts));
+    s += &format!(
+        "nmm_write_wait_seconds_sum {}\nnmm_write_wait_max_seconds {}\nnmm_write_waits_total {}\nnmm_writer_maint_seconds_sum {}\nnmm_writer_maint_max_seconds {}\nnmm_writer_maint_runs_total {}\n",
+        g(&mm.write_wait_us) as f64 / 1e6, g(&mm.write_wait_max_us) as f64 / 1e6, g(&mm.write_waits),
+        g(&mm.writer_maint_us) as f64 / 1e6, g(&mm.writer_maint_max_us) as f64 / 1e6, g(&mm.writer_maint_runs)
+    );
+    s += &format!(
+        "nmm_merge_debt_groups {}\nnmm_merge_debt_bytes {}\nnmm_lite_merge_total {}\nnmm_lite_gc_deferred {}\nnmm_lite_maintenance_errors_total {}\n",
+        g(&mm.merge_debt_groups), g(&mm.merge_debt_bytes), g(&mm.merges), g(&mm.gc_deferred), g(&mm.errors)
+    );
+    for (c, b, f) in nmm_core::iostat::snapshot() {
+        s += &format!("nmm_io_write_bytes_total{{cat=\"{}\"}} {b}\nnmm_io_write_files_total{{cat=\"{}\"}} {f}\n", c.name(), c.name());
+    }
+    for (o, k, b) in nmm_index::iodir::kind_stats() {
+        s += &format!("nmm_io_tantivy_bytes_total{{origin=\"{o}\",kind=\"{k}\"}} {b}\n");
+    }
+    for (p, sum, n, max) in nmm_core::iostat::timers() {
+        s += &format!(
+            "nmm_phase_seconds_sum{{phase=\"{}\"}} {}\nnmm_phase_count{{phase=\"{}\"}} {n}\nnmm_phase_max_seconds{{phase=\"{}\"}} {}\n",
+            p.name(), sum as f64 / 1e6, p.name(), p.name(), max as f64 / 1e6
+        );
+    }
+    s
+}
+
 fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::result::Result<(), String> {
     let t0 = Instant::now();
     let mm = &ctx.mm;
@@ -641,6 +714,10 @@ fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::re
             Err(_) => errs.push("writer unavailable".into()),
         }
     }
+    // Planner debt (Phase 1.6): what an unbounded plan would merge now. Pure; reads the state.
+    let (dg, db) = ctx.store.merge_debt(&maint.merge);
+    mm.merge_debt_groups.store(dg, Ordering::Relaxed);
+    mm.merge_debt_bytes.store(db, Ordering::Relaxed);
     // 2. Catalog checkpoint (reads only; any thread).
     let seq = ctx.store.seq();
     if maint.checkpoint_every > 0 && seq >= last_ckpt.saturating_add(maint.checkpoint_every) {

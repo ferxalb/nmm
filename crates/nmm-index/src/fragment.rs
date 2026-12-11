@@ -23,7 +23,11 @@ pub struct FragParams {
 }
 impl Default for FragParams {
     fn default() -> Self {
-        FragParams { min: 384, max: 2048, divisor: 8 }
+        FragParams {
+            min: 384,
+            max: 2048,
+            divisor: 8,
+        }
     }
 }
 
@@ -47,9 +51,17 @@ pub fn fragment(data: &[u8], p: FragParams) -> Vec<Frag> {
     let mut out = Vec::with_capacity(data.len() / 1024 + 1);
     let (mut start, mut pos) = (0usize, 0usize);
     let (mut line_no, mut frag_line) = (1u32, 1u32);
-    let emit = |out: &mut Vec<Frag>, s: usize, e: usize, line: u32| out.push(Frag { off: s as u64, len: (e - s) as u32, line });
+    let emit = |out: &mut Vec<Frag>, s: usize, e: usize, line: u32| {
+        out.push(Frag {
+            off: s as u64,
+            len: (e - s) as u32,
+            line,
+        })
+    };
     while pos < data.len() {
-        let nl = memchr::memchr(b'\n', &data[pos..]).map(|i| pos + i + 1).unwrap_or(data.len());
+        let nl = memchr::memchr(b'\n', &data[pos..])
+            .map(|i| pos + i + 1)
+            .unwrap_or(data.len());
         if nl - pos > p.max {
             // Over-long line: flush accumulated lines, then split the line at whitespace.
             if start < pos {
@@ -109,8 +121,12 @@ mod tests {
         let mut s = Vec::new();
         let mut l = 0;
         while s.len() < n {
-            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-            s.extend_from_slice(format!("line {l} value {} lorem ipsum {}\n", x % 1000, x % 7).as_bytes());
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            s.extend_from_slice(
+                format!("line {l} value {} lorem ipsum {}\n", x % 1000, x % 7).as_bytes(),
+            );
             l += 1;
         }
         s
@@ -144,7 +160,10 @@ mod tests {
         let at = 50_000 + memchr::memchr(b'\n', &a[50_000..]).unwrap() + 1;
         b.splice(at..at, ins.iter().copied());
         let set = |d: &[u8]| -> std::collections::HashSet<Vec<u8>> {
-            fragment(d, FragParams::default()).iter().map(|f| d[f.off as usize..(f.off + f.len as u64) as usize].to_vec()).collect()
+            fragment(d, FragParams::default())
+                .iter()
+                .map(|f| d[f.off as usize..(f.off + f.len as u64) as usize].to_vec())
+                .collect()
         };
         let (sa, sb) = (set(&a), set(&b));
         let changed = sb.difference(&sa).count();

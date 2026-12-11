@@ -23,21 +23,22 @@
 pub mod budget;
 mod cache;
 pub mod fragment;
+pub mod iodir;
 mod side;
 mod sync;
-#[doc(hidden)]
-pub use side::fuzz_api;
 pub use budget::{BudgetStats, Exhausted};
 pub use side::CheckpointPolicy;
+#[doc(hidden)]
+pub use side::fuzz_api;
 
-use fragment::{fragment, looks_like_text, FragParams};
-use nmm_core::enc::Enc;
 use budget::{Budget, Charge};
 use cache::{OpenError, PartCache};
-use side::{NsSide, Occ, T_FRAG, T_OCC};
+use fragment::{FragParams, fragment, looks_like_text};
+use nmm_core::enc::Enc;
 use nmm_core::store::{ObjectInfo, Selector, Store};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use side::{NsSide, Occ, T_FRAG, T_OCC};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
@@ -46,7 +47,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
-use tantivy::schema::{Field, Schema, FAST, INDEXED, TEXT};
+use tantivy::schema::{FAST, Field, INDEXED, Schema, TEXT};
 use tantivy::{Index as TIndex, IndexReader, ReloadPolicy, TantivyDocument};
 
 #[derive(Debug, thiserror::Error)]
@@ -146,7 +147,12 @@ impl NsPartition {
     /// Open (or, for the writer, create) the partition in `dir`. A non-writer (`writable =
     /// false`) never modifies the directory. It does not truncate the log beyond the committed
     /// length, does not write checkpoints and does not remove files (finding F1).
-    fn open_or_create(dir: &Path, policy: CheckpointPolicy, writable: bool, charge: Charge) -> Result<Self> {
+    fn open_or_create(
+        dir: &Path,
+        policy: CheckpointPolicy,
+        writable: bool,
+        charge: Charge,
+    ) -> Result<Self> {
         let t_open = Instant::now();
         let tdir = dir.join("tantivy");
         if writable {
@@ -156,10 +162,15 @@ impl NsPartition {
         sb.add_u64_field("fno", FAST | INDEXED);
         sb.add_text_field("body", TEXT);
         let schema = sb.build();
+        // Phase 1.6: through a counting wrapper of `MmapDirectory` (write attribution only).
         let index = if tdir.join("meta.json").exists() {
-            TIndex::open_in_dir(&tdir)?
+            TIndex::open(iodir::CountingDir::open(&tdir)?)?
         } else {
-            TIndex::create_in_dir(&tdir, schema)?
+            TIndex::create(
+                iodir::CountingDir::open(&tdir)?,
+                schema,
+                tantivy::IndexSettings::default(),
+            )?
         };
         let f_fno = index.schema().get_field("fno")?;
         let f_body = index.schema().get_field("body")?;
@@ -172,17 +183,32 @@ impl NsPartition {
         let tantivy_open_us = t_open.elapsed().as_micros() as u64;
         let log_path = dir.join("frags.log");
         let mut log = if writable {
-            File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?
+            File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&log_path)?
         } else {
             match File::open(&log_path) {
                 Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && payload.log_len == 0 => File::options().read(true).write(true).create(true).truncate(false).open(&log_path)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && payload.log_len == 0 => {
+                    File::options()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .truncate(false)
+                        .open(&log_path)?
+                }
                 Err(e) => return Err(e.into()),
             }
         };
         let len = log.metadata()?.len();
         if len < payload.log_len {
-            return Err(Error::Corrupt(format!("side log shorter ({len}) than committed ({})", payload.log_len)));
+            return Err(Error::Corrupt(format!(
+                "side log shorter ({len}) than committed ({})",
+                payload.log_len
+            )));
         }
         if len > payload.log_len && writable {
             // An interrupted update of *this* writer's predecessor: discard the uncommitted tail.
@@ -198,6 +224,11 @@ impl NsPartition {
         let mut keep = load.generation.clone();
         if writable && policy.should_checkpoint(side.covered_log_len(), payload.log_len) {
             if let Ok(p) = side.write_checkpoint(dir, &mut log, payload.log_len) {
+                nmm_core::iostat::wrote(
+                    nmm_core::iostat::Cat::IdxSideCkpt,
+                    fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+                    true,
+                );
                 wrote_ckpt = side.rebase(&p).is_ok();
                 if wrote_ckpt {
                     keep = Some(p);
@@ -212,9 +243,18 @@ impl NsPartition {
         let side_us = t_side.elapsed().as_micros() as u64;
         log.seek(SeekFrom::End(0))?;
         let t_reader = Instant::now();
-        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()?;
         let reader_us = t_reader.elapsed().as_micros() as u64;
-        let profile = OpenProfile { tantivy_open_us, side_us, reader_us, load, wrote_checkpoint: wrote_ckpt };
+        let profile = OpenProfile {
+            tantivy_open_us,
+            side_us,
+            reader_us,
+            load,
+            wrote_checkpoint: wrote_ckpt,
+        };
         let mut charge = charge;
         // Correct the admission estimate to the measured cost. Growth beyond the estimate must
         // still fit the budget, or the open fails (C-3): the caller evicts and retries once.
@@ -431,36 +471,69 @@ impl Index {
         let meta_path = dir.join("meta.json");
         let meta: IndexMeta = if meta_path.exists() {
             let b = fs::read(&meta_path)?;
-            let m: IndexMeta = serde_json::from_slice(&b).map_err(|e| Error::Corrupt(format!("index meta: {e}")))?;
+            let m: IndexMeta = serde_json::from_slice(&b)
+                .map_err(|e| Error::Corrupt(format!("index meta: {e}")))?;
             if m.format != INDEX_FORMAT {
-                return Err(Error::Corrupt(format!("unsupported index format {}", m.format)));
+                return Err(Error::Corrupt(format!(
+                    "unsupported index format {}",
+                    m.format
+                )));
             }
             m
         } else {
-            IndexMeta { format: INDEX_FORMAT, seq: 0, ns_stats: HashMap::new() }
+            IndexMeta {
+                format: INDEX_FORMAT,
+                seq: 0,
+                ns_stats: HashMap::new(),
+            }
         };
-        let max_open = opts.max_open.unwrap_or_else(|| std::env::var("NMM_INDEX_CACHE_NS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_MAX_OPEN_NS));
+        let max_open = opts.max_open.unwrap_or_else(|| {
+            std::env::var("NMM_INDEX_CACHE_NS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_MAX_OPEN_NS)
+        });
         let env_u64 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8);
-        let cache_bytes = opts.cache_bytes.or_else(|| env_u64("NMM_INDEX_CACHE_BYTES")).unwrap_or(DEFAULT_CACHE_BYTES);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .min(8);
+        let cache_bytes = opts
+            .cache_bytes
+            .or_else(|| env_u64("NMM_INDEX_CACHE_BYTES"))
+            .unwrap_or(DEFAULT_CACHE_BYTES);
         // writer arena + one prepared batch (< 128 MiB + one object of at most MAX_INDEX_OBJECT)
         // + delta growth headroom; see RESOURCE_MODEL.md. Default never binds a normal update.
-        let writer_bytes = opts.writer_bytes.or_else(|| env_u64("NMM_INDEX_WRITER_BYTES")).unwrap_or((threads * WRITER_ARENA_PER_THREAD) as u64 + (128 << 20) + MAX_INDEX_OBJECT + (64 << 20));
+        let writer_bytes = opts
+            .writer_bytes
+            .or_else(|| env_u64("NMM_INDEX_WRITER_BYTES"))
+            .unwrap_or(
+                (threads * WRITER_ARENA_PER_THREAD) as u64
+                    + (128 << 20)
+                    + MAX_INDEX_OBJECT
+                    + (64 << 20),
+            );
         // F1: one writer per index directory. Any other instance (another process, or a second
         // `Index` in this process) is read-only and never mutates the directory.
-        let lockf = File::options().create(true).truncate(false).write(true).open(dir.join(WRITER_LOCK))?;
+        let lockf = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(WRITER_LOCK))?;
         let writer_lock = match lockf.try_lock() {
             Ok(()) => Some(lockf),
             Err(std::fs::TryLockError::WouldBlock) => None,
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         };
-        let read_only = opts.read_only || writer_lock.is_none() || std::env::var("NMM_INDEX_READ_ONLY").is_ok_and(|v| v == "1");
+        let read_only = opts.read_only
+            || writer_lock.is_none()
+            || std::env::var("NMM_INDEX_READ_ONLY").is_ok_and(|v| v == "1");
         let writer_lock = if read_only { None } else { writer_lock };
         let cache = PartCache::new(max_open, Budget::new("index-cache", cache_bytes));
-        let wait_ms = opts.admission_wait_ms.or_else(|| env_u64("NMM_INDEX_ADMISSION_WAIT_MS")).unwrap_or(DEFAULT_ADMISSION_WAIT_MS);
+        let wait_ms = opts
+            .admission_wait_ms
+            .or_else(|| env_u64("NMM_INDEX_ADMISSION_WAIT_MS"))
+            .unwrap_or(DEFAULT_ADMISSION_WAIT_MS);
         cache.set_admission_wait(std::time::Duration::from_millis(wait_ms));
         Ok(Index {
             dir: dir.to_owned(),
@@ -476,7 +549,10 @@ impl Index {
             threads,
             // NMM_INDEX_CKPT=0 disables writing side-table checkpoints (existing ones still load)
             ckpt_policy: if std::env::var("NMM_INDEX_CKPT").is_ok_and(|v| v == "0") {
-                CheckpointPolicy { min_tail: u64::MAX, max_tail: u64::MAX }
+                CheckpointPolicy {
+                    min_tail: u64::MAX,
+                    max_tail: u64::MAX,
+                }
             } else {
                 CheckpointPolicy::default()
             },
@@ -514,7 +590,9 @@ impl Index {
             cache_budget: self.cache.budget().stats(),
             writer_budget: self.writer_budget.stats(),
             read_only: self.read_only,
-            overflow_discards: self.overflow_discards.load(std::sync::atomic::Ordering::Relaxed),
+            overflow_discards: self
+                .overflow_discards
+                .load(std::sync::atomic::Ordering::Relaxed),
             ..Default::default()
         };
         drop(oc);
@@ -535,10 +613,15 @@ impl Index {
     /// (mapped) plus a conservative heap cost for replaying the rest of the log.
     fn open_estimate(&self, ns: &str) -> u64 {
         let d = self.ns_dir(ns);
-        let log = fs::metadata(d.join("frags.log")).map(|m| m.len()).unwrap_or(0);
+        let log = fs::metadata(d.join("frags.log"))
+            .map(|m| m.len())
+            .unwrap_or(0);
         let (ck_len, ck_size) = side::newest_generation(&d);
         let tail = log.saturating_sub(ck_len);
-        PARTITION_FIXED_BYTES + ck_size + tail.saturating_mul(HEAP_PER_LOG_BYTE) + (tail.min(side::REPLAY_CHUNK as u64))
+        PARTITION_FIXED_BYTES
+            + ck_size
+            + tail.saturating_mul(HEAP_PER_LOG_BYTE)
+            + (tail.min(side::REPLAY_CHUNK as u64))
     }
 
     /// Cached partition, or open it. Single-flight, revive-before-open and byte admission are
@@ -596,13 +679,16 @@ impl Index {
         use std::sync::atomic::{AtomicU64, Ordering};
         static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
         let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = self.dir.join(format!("meta-{}-{n}.json.tmp", std::process::id()));
+        let tmp = self
+            .dir
+            .join(format!("meta-{}-{n}.json.tmp", std::process::id()));
         let bytes = serde_json::to_vec_pretty(meta).unwrap();
         {
             let mut f = File::create(&tmp)?;
             f.write_all(&bytes)?;
             f.sync_all()?;
         }
+        nmm_core::iostat::wrote(nmm_core::iostat::Cat::IdxMeta, bytes.len() as u64, true);
         fs::rename(&tmp, self.dir.join("meta.json"))?;
         Ok(())
     }
@@ -612,15 +698,33 @@ impl Index {
     }
 
     pub fn fragments(&self) -> u64 {
-        self.meta.read().unwrap().ns_stats.values().map(|(f, _)| *f).sum()
+        self.meta
+            .read()
+            .unwrap()
+            .ns_stats
+            .values()
+            .map(|(f, _)| *f)
+            .sum()
     }
 
     pub fn occurrences(&self) -> u64 {
-        self.meta.read().unwrap().ns_stats.values().map(|(_, o)| *o).sum()
+        self.meta
+            .read()
+            .unwrap()
+            .ns_stats
+            .values()
+            .map(|(_, o)| *o)
+            .sum()
     }
 
     pub fn namespace_fragments(&self, ns: &str) -> u64 {
-        self.meta.read().unwrap().ns_stats.get(ns).map(|(f, _)| *f).unwrap_or(0)
+        self.meta
+            .read()
+            .unwrap()
+            .ns_stats
+            .get(ns)
+            .map(|(f, _)| *f)
+            .unwrap_or(0)
     }
 
     pub fn disk_bytes(&self) -> u64 {
@@ -644,12 +748,19 @@ impl Index {
     pub fn update(&self, store: &Store) -> Result<UpdateStats> {
         let t0 = Instant::now();
         if self.read_only {
-            return Err(Error::ReadOnly(format!("{} is locked by another index writer", self.dir.join(WRITER_LOCK).display())));
+            return Err(Error::ReadOnly(format!(
+                "{} is locked by another index writer",
+                self.dir.join(WRITER_LOCK).display()
+            )));
         }
         let _guard = self.update_lock.lock().unwrap();
         let from_seq = self.meta.read().unwrap().seq;
         let to = store.seq();
-        let mut stats = UpdateStats { from_seq, to_seq: to, ..Default::default() };
+        let mut stats = UpdateStats {
+            from_seq,
+            to_seq: to,
+            ..Default::default()
+        };
         if to <= from_seq {
             return Ok(stats);
         }
@@ -691,7 +802,8 @@ impl Index {
                 Ok((nf, no, fits)) => {
                     if !fits {
                         // grown beyond the cache budget: uncache it (released when we drop it)
-                        self.overflow_discards.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.overflow_discards
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         self.cache.discard(&ns, &part);
                     }
                     (nf, no)
@@ -722,12 +834,23 @@ impl Index {
 
     /// Index `todo` (versions of one namespace, ascending seq) into `part` and commit it at `to`.
     /// Returns `(fragments, occurrences, charge_fits)`.
-    fn update_partition(&self, store: &Store, ns: &str, part: &NsPartition, todo: &[Arc<ObjectInfo>], to: u64, stats: &mut UpdateStats) -> Result<(u64, u64, bool)> {
+    fn update_partition(
+        &self,
+        store: &Store,
+        ns: &str,
+        part: &NsPartition,
+        todo: &[Arc<ObjectInfo>],
+        to: u64,
+        stats: &mut UpdateStats,
+    ) -> Result<(u64, u64, bool)> {
         // P0-B: reserve the writer arena before Tantivy allocates it, plus headroom for the
         // delta growth of this update (bounded by the checkpoint policy, RESOURCE_MODEL.md).
-        let _arena = self.writer_budget.try_reserve((self.threads * WRITER_ARENA_PER_THREAD) as u64 + (16 << 20))?;
-        let mut writer: tantivy::IndexWriter<TantivyDocument> =
-            part.index.writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
+        let _arena = self
+            .writer_budget
+            .try_reserve((self.threads * WRITER_ARENA_PER_THREAD) as u64 + (16 << 20))?;
+        let mut writer: tantivy::IndexWriter<TantivyDocument> = part
+            .index
+            .writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
         let mut log = Enc::new();
 
         let mut i = 0;
@@ -756,7 +879,9 @@ impl Index {
                     let frags = fragment(&data, self.params)
                         .into_iter()
                         .map(|f| {
-                            let h = blake3::hash(&data[f.off as usize..(f.off + f.len as u64) as usize]);
+                            let h = blake3::hash(
+                                &data[f.off as usize..(f.off + f.len as u64) as usize],
+                            );
                             (f, h.as_bytes()[..16].try_into().unwrap())
                         })
                         .collect();
@@ -787,7 +912,9 @@ impl Index {
                             let fno = side.add_frag(h);
                             log.u8(T_FRAG);
                             log.buf.extend_from_slice(&h);
-                            let text = String::from_utf8_lossy(&data[f.off as usize..(f.off + f.len as u64) as usize]);
+                            let text = String::from_utf8_lossy(
+                                &data[f.off as usize..(f.off + f.len as u64) as usize],
+                            );
                             let mut doc = TantivyDocument::default();
                             doc.add_u64(part.f_fno, fno as u64);
                             doc.add_text(part.f_body, &text);
@@ -797,7 +924,16 @@ impl Index {
                             fno
                         }
                     };
-                    side.add_occ(fno, Occ { key: kid, version: o.version, off: f.off, len: f.len, line: f.line });
+                    side.add_occ(
+                        fno,
+                        Occ {
+                            key: kid,
+                            version: o.version,
+                            off: f.off,
+                            len: f.len,
+                            line: f.line,
+                        },
+                    );
                     log.u8(T_OCC);
                     log.varint(fno as u64);
                     log.varint(kid as u64);
@@ -814,12 +950,21 @@ impl Index {
         let new_len = {
             let mut lf = part.log.lock().unwrap();
             lf.write_all(&log.buf)?;
+            nmm_core::iostat::wrote(
+                nmm_core::iostat::Cat::IdxSideLog,
+                log.buf.len() as u64,
+                false,
+            );
             nmm_core::fault::hit("index.update.before_log_sync")?;
             lf.sync_all()?;
             nmm_core::fault::hit("index.update.after_log_sync")?;
             lf.stream_position()?
         };
-        let payload = Payload { format: INDEX_FORMAT, seq: to, log_len: new_len };
+        let payload = Payload {
+            format: INDEX_FORMAT,
+            seq: to,
+            log_len: new_len,
+        };
         let mut pc = writer.prepare_commit()?;
         pc.set_payload(&serde_json::to_string(&payload).unwrap());
         pc.commit()?;
@@ -838,9 +983,21 @@ impl Index {
         let ckpt_written = {
             let side = part.side.read().unwrap();
             let mut written = None;
-            if self.ckpt_policy.should_checkpoint(side.covered_log_len(), new_len) {
+            if self
+                .ckpt_policy
+                .should_checkpoint(side.covered_log_len(), new_len)
+            {
                 let mut lf = part.log.lock().unwrap();
-                written = side.write_checkpoint(&self.ns_dir(ns), &mut lf, new_len).ok();
+                written = side
+                    .write_checkpoint(&self.ns_dir(ns), &mut lf, new_len)
+                    .ok();
+                if let Some(p) = &written {
+                    nmm_core::iostat::wrote(
+                        nmm_core::iostat::Cat::IdxSideCkpt,
+                        fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                        true,
+                    );
+                }
                 lf.seek(SeekFrom::End(0))?;
             }
             written
@@ -859,7 +1016,9 @@ impl Index {
         // evicting unpinned partitions, the instance is dropped from the cache once this update
         // releases it (its next open loads the fresh checkpoint), so the budget is exceeded only
         // transiently by at most the update headroom reserved above.
-        let fits = part.charge.lock().unwrap().try_resize(actual).is_ok() || (self.cache.make_room(actual) && part.charge.lock().unwrap().try_resize(actual).is_ok());
+        let fits = part.charge.lock().unwrap().try_resize(actual).is_ok()
+            || (self.cache.make_room(actual)
+                && part.charge.lock().unwrap().try_resize(actual).is_ok());
         Ok((counts.0, counts.1, fits))
     }
 
@@ -907,7 +1066,10 @@ impl Index {
                 budget_bytes: q.budget_bytes as u64,
                 truncated_by_budget: false,
                 candidates_examined: 0,
-                timings: Timings { total_us: t0.elapsed().as_micros() as u64, ..Default::default() },
+                timings: Timings {
+                    total_us: t0.elapsed().as_micros() as u64,
+                    ..Default::default()
+                },
             });
         };
 
@@ -933,8 +1095,13 @@ impl Index {
         let mut budget_skips = 0usize;
         let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
         // Visibility fast path: Latest selector, no time filters (prefix is checked per key).
-        let fast = matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
-        let epoch = if fast { part.epoch_for(store_seq, &side) } else { 0 };
+        let fast =
+            matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
+        let epoch = if fast {
+            part.epoch_for(store_seq, &side)
+        } else {
+            0
+        };
 
         'outer: loop {
             let ti = Instant::now();
@@ -945,17 +1112,27 @@ impl Index {
                 let col = match cols.get(&addr.segment_ord) {
                     Some(c) => c,
                     None => {
-                        let c = searcher.segment_reader(addr.segment_ord).fast_fields().u64("fno")?;
+                        let c = searcher
+                            .segment_reader(addr.segment_ord)
+                            .fast_fields()
+                            .u64("fno")?;
                         cols.entry(addr.segment_ord).or_insert(c)
                     }
                 };
-                let fno = col.first(addr.doc_id).ok_or_else(|| Error::Corrupt("doc without fno".into()))? as u32;
+                let fno = col
+                    .first(addr.doc_id)
+                    .ok_or_else(|| Error::Corrupt("doc without fno".into()))?
+                    as u32;
                 if !seen_fno.insert(fno) {
                     continue;
                 }
                 examined += 1;
                 let tr = Instant::now();
-                let cached = if fast { resolve_latest_cached(store, &q.ns, &side, fno, epoch, q.prefix.as_deref()) } else { None };
+                let cached = if fast {
+                    resolve_latest_cached(store, &q.ns, &side, fno, epoch, q.prefix.as_deref())
+                } else {
+                    None
+                };
                 let (first, also) = match cached {
                     Some(r) => r,
                     None => resolve_slow(store, q, &side, fno),
@@ -974,7 +1151,13 @@ impl Index {
                 let text = if q.fetch || q.exact {
                     // Prefix decode + exact verification against the fragment's BLAKE3 (falls back
                     // to whole-chunk verification on any mismatch): see Store::read_fragment.
-                    let b = store.read_fragment(&info, o.off, o.len as u64, side.frag_hash(fno).ok_or_else(|| Error::Corrupt("fragment number out of range".into()))?)?;
+                    let b = store.read_fragment(
+                        &info,
+                        o.off,
+                        o.len as u64,
+                        side.frag_hash(fno)
+                            .ok_or_else(|| Error::Corrupt("fragment number out of range".into()))?,
+                    )?;
                     Some(String::from_utf8_lossy(&b).into_owned())
                 } else {
                     None
@@ -1002,7 +1185,10 @@ impl Index {
                     len: o.len,
                     line: o.line,
                     object_root: info.root.to_hex(),
-                    fragment: side.frag_hash(fno).map(|h| h.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default(),
+                    fragment: side
+                        .frag_hash(fno)
+                        .map(|h| h.iter().map(|b| format!("{b:02x}")).collect())
+                        .unwrap_or_default(),
                     also_in: also,
                     text: if q.fetch { text } else { None },
                 });
@@ -1034,7 +1220,13 @@ impl Index {
 
 /// Brute-force exact scan over visible objects (no index): the correctness and latency baseline
 /// for `exact` search.
-pub fn scan_exact(store: &Store, ns: &str, needle: &str, k: usize, sel: Selector) -> nmm_core::Result<Vec<(String, u64, u64)>> {
+pub fn scan_exact(
+    store: &Store,
+    ns: &str,
+    needle: &str,
+    k: usize,
+    sel: Selector,
+) -> nmm_core::Result<Vec<(String, u64, u64)>> {
     let finder = memchr::memmem::Finder::new(needle.as_bytes());
     let mut out = Vec::new();
     for o in store.list(ns, "", sel) {
@@ -1067,7 +1259,10 @@ mod p12_tests {
         let a1 = ix.get_or_open_ns("a", true).unwrap().unwrap();
         let _b = ix.get_or_open_ns("b", true).unwrap().unwrap(); // evicts "a" from the LRU
         let a2 = ix.get_or_open_ns("a", false).unwrap().unwrap();
-        assert!(Arc::ptr_eq(&a1, &a2), "a second NsPartition instance was opened for a live namespace");
+        assert!(
+            Arc::ptr_eq(&a1, &a2),
+            "a second NsPartition instance was opened for a live namespace"
+        );
     }
 }
 
@@ -1079,14 +1274,21 @@ fn resolve_slow(store: &Store, q: &Query, side: &NsSide, fno: u32) -> Resolved {
     let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
     let mut also = 0u32;
     for o in side.occs(fno) {
-        let Some(key) = side.key_name(o.key) else { continue };
+        let Some(key) = side.key_name(o.key) else {
+            continue;
+        };
         if let Some(p) = &q.prefix {
             if !key.starts_with(p.as_str()) {
                 continue;
             }
         }
-        let Ok(info) = store.head(&q.ns, key, q.sel) else { continue };
-        if info.version != o.version || q.since_ms.is_some_and(|s| info.ts_ms < s) || q.until_ms.is_some_and(|u| info.ts_ms > u) {
+        let Ok(info) = store.head(&q.ns, key, q.sel) else {
+            continue;
+        };
+        if info.version != o.version
+            || q.since_ms.is_some_and(|s| info.ts_ms < s)
+            || q.until_ms.is_some_and(|u| info.ts_ms > u)
+        {
             continue;
         }
         match &first {
@@ -1105,7 +1307,14 @@ fn resolve_slow(store: &Store, q: &Query, side: &NsSide, fno: u32) -> Resolved {
 /// Same result as [`resolve_slow`] for `Selector::Latest` without time filters, using the
 /// per-key visibility cache. Returns `None` to request the slow path (a commit raced with the
 /// query and the primary's cached version no longer matches the store).
-fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch: u32, prefix: Option<&str>) -> Option<Resolved> {
+fn resolve_latest_cached(
+    store: &Store,
+    ns: &str,
+    side: &NsSide,
+    fno: u32,
+    epoch: u32,
+    prefix: Option<&str>,
+) -> Option<Resolved> {
     use std::sync::atomic::Ordering::Relaxed;
     const ABSENT: u64 = 1 << 31;
     const VMASK: u64 = ABSENT - 1;
@@ -1113,9 +1322,16 @@ fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch
         let slot = &side.vis[kid as usize];
         let e = slot.load(Relaxed);
         if (e >> 32) as u32 == epoch {
-            return if e & ABSENT != 0 { None } else { Some(e & VMASK) };
+            return if e & ABSENT != 0 {
+                None
+            } else {
+                Some(e & VMASK)
+            };
         }
-        let v = store.head(ns, key, Selector::Latest).ok().map(|i| i.version);
+        let v = store
+            .head(ns, key, Selector::Latest)
+            .ok()
+            .map(|i| i.version);
         match v {
             Some(x) if x < VMASK => slot.store(((epoch as u64) << 32) | x, Relaxed),
             Some(_) => {} // too large to cache: always ask the store
@@ -1126,7 +1342,9 @@ fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch
     let mut first: Option<Occ> = None;
     let mut also = 0u32;
     for o in side.occs(fno) {
-        let Some(key) = side.key_name(o.key) else { continue };
+        let Some(key) = side.key_name(o.key) else {
+            continue;
+        };
         if prefix.is_some_and(|p| !key.starts_with(p)) {
             continue;
         }
@@ -1143,8 +1361,12 @@ fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch
             }
         }
     }
-    let Some(o) = first else { return Some((None, 0)) };
-    let info = store.head(ns, side.key_name(o.key)?, Selector::Latest).ok()?;
+    let Some(o) = first else {
+        return Some((None, 0));
+    };
+    let info = store
+        .head(ns, side.key_name(o.key)?, Selector::Latest)
+        .ok()?;
     if info.version != o.version {
         return None; // raced with a commit: let the slow path decide
     }
@@ -1157,13 +1379,22 @@ struct GlobalStats<'a>(&'a [tantivy::Searcher]);
 
 impl tantivy::query::Bm25StatisticsProvider for GlobalStats<'_> {
     fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
-        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::total_num_tokens(s, field)).sum()
+        self.0
+            .iter()
+            .map(|s| tantivy::query::Bm25StatisticsProvider::total_num_tokens(s, field))
+            .sum()
     }
     fn total_num_docs(&self) -> tantivy::Result<u64> {
-        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::total_num_docs(s)).sum()
+        self.0
+            .iter()
+            .map(|s| tantivy::query::Bm25StatisticsProvider::total_num_docs(s))
+            .sum()
     }
     fn doc_freq(&self, term: &tantivy::Term) -> tantivy::Result<u64> {
-        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::doc_freq(s, term)).sum()
+        self.0
+            .iter()
+            .map(|s| tantivy::query::Bm25StatisticsProvider::doc_freq(s, term))
+            .sum()
     }
 }
 
@@ -1180,7 +1411,14 @@ impl Index {
     /// still hold unseen documents (the watermark); otherwise all partitions are re-queried with a
     /// 4x larger limit (as the single-namespace path grows its limit). Visibility, dedup within a
     /// namespace, budget packing and verified fetch are exactly the single-namespace rules.
-    fn search_multi(&self, store: &Store, q: &Query, t0: Instant, store_seq: u64, index_seq: u64) -> Result<SearchResponse> {
+    fn search_multi(
+        &self,
+        store: &Store,
+        q: &Query,
+        t0: Instant,
+        store_seq: u64,
+        index_seq: u64,
+    ) -> Result<SearchResponse> {
         let mut names: Vec<&str> = q.ns.split(',').filter(|x| !x.is_empty()).collect();
         names.sort_unstable();
         names.dedup();
@@ -1191,7 +1429,8 @@ impl Index {
                 parts.push((n.to_string(), p));
             }
         }
-        let searchers: Vec<tantivy::Searcher> = parts.iter().map(|(_, p)| p.reader.searcher()).collect();
+        let searchers: Vec<tantivy::Searcher> =
+            parts.iter().map(|(_, p)| p.reader.searcher()).collect();
         let stats = GlobalStats(&searchers);
         let queries: Vec<Box<dyn tantivy::query::Query>> = parts
             .iter()
@@ -1204,8 +1443,19 @@ impl Index {
             })
             .collect();
         let sides: Vec<_> = parts.iter().map(|(_, p)| p.side.read().unwrap()).collect();
-        let fast = matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
-        let epochs: Vec<u32> = parts.iter().zip(&sides).map(|((_, p), side)| if fast { p.epoch_for(store_seq, side) } else { 0 }).collect();
+        let fast =
+            matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
+        let epochs: Vec<u32> = parts
+            .iter()
+            .zip(&sides)
+            .map(|((_, p), side)| {
+                if fast {
+                    p.epoch_for(store_seq, side)
+                } else {
+                    0
+                }
+            })
+            .collect();
         let mut hits: Vec<Hit> = Vec::new();
         let mut delivered = 0u64;
         let mut truncated = false;
@@ -1223,20 +1473,34 @@ impl Index {
                 .zip(queries.par_iter())
                 .enumerate()
                 .map(|(pi, (searcher, query))| {
-                    let top = searcher.search_with_statistics_provider(query.as_ref(), &TopDocs::with_limit(limit).order_by_score(), &stats)?;
+                    let top = searcher.search_with_statistics_provider(
+                        query.as_ref(),
+                        &TopDocs::with_limit(limit).order_by_score(),
+                        &stats,
+                    )?;
                     // a full page: this partition may hold more documents scoring up to its last score
-                    let full = if top.len() == limit { Some(top.last().map(|t| t.0).unwrap_or(f32::NEG_INFINITY)) } else { None };
+                    let full = if top.len() == limit {
+                        Some(top.last().map(|t| t.0).unwrap_or(f32::NEG_INFINITY))
+                    } else {
+                        None
+                    };
                     let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
                     let mut out = Vec::with_capacity(top.len());
                     for (score, addr) in top {
                         let col = match cols.get(&addr.segment_ord) {
                             Some(c) => c,
                             None => {
-                                let c = searcher.segment_reader(addr.segment_ord).fast_fields().u64("fno")?;
+                                let c = searcher
+                                    .segment_reader(addr.segment_ord)
+                                    .fast_fields()
+                                    .u64("fno")?;
                                 cols.entry(addr.segment_ord).or_insert(c)
                             }
                         };
-                        let fno = col.first(addr.doc_id).ok_or_else(|| Error::Corrupt("doc without fno".into()))? as u32;
+                        let fno = col
+                            .first(addr.doc_id)
+                            .ok_or_else(|| Error::Corrupt("doc without fno".into()))?
+                            as u32;
                         out.push((score, pi, fno));
                     }
                     Ok((out, full))
@@ -1270,7 +1534,11 @@ impl Index {
                 let tr = Instant::now();
                 let mut qq = q.clone();
                 qq.ns = ns.clone();
-                let cached = if fast { resolve_latest_cached(store, ns, side, fno, epochs[pi], q.prefix.as_deref()) } else { None };
+                let cached = if fast {
+                    resolve_latest_cached(store, ns, side, fno, epochs[pi], q.prefix.as_deref())
+                } else {
+                    None
+                };
                 let (first, also) = match cached {
                     Some(r) => r,
                     None => resolve_slow(store, &qq, side, fno),
@@ -1287,7 +1555,13 @@ impl Index {
                 }
                 let tf = Instant::now();
                 let text = if q.fetch || q.exact {
-                    let b = store.read_fragment(&info, o.off, o.len as u64, side.frag_hash(fno).ok_or_else(|| Error::Corrupt("fragment number out of range".into()))?)?;
+                    let b = store.read_fragment(
+                        &info,
+                        o.off,
+                        o.len as u64,
+                        side.frag_hash(fno)
+                            .ok_or_else(|| Error::Corrupt("fragment number out of range".into()))?,
+                    )?;
                     Some(String::from_utf8_lossy(&b).into_owned())
                 } else {
                     None
@@ -1302,12 +1576,23 @@ impl Index {
                     ns: Some(ns.clone()),
                     key: info.key.clone(),
                     version: o.version,
-                    reference: format!("nmm://{}/{}?v={}#bytes={}-{}&root={}", ns, info.key, o.version, o.off, o.off + o.len as u64, info.root.short()),
+                    reference: format!(
+                        "nmm://{}/{}?v={}#bytes={}-{}&root={}",
+                        ns,
+                        info.key,
+                        o.version,
+                        o.off,
+                        o.off + o.len as u64,
+                        info.root.short()
+                    ),
                     offset: o.off,
                     len: o.len,
                     line: o.line,
                     object_root: info.root.to_hex(),
-                    fragment: side.frag_hash(fno).map(|h| h.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default(),
+                    fragment: side
+                        .frag_hash(fno)
+                        .map(|h| h.iter().map(|b| format!("{b:02x}")).collect())
+                        .unwrap_or_default(),
                     also_in: also,
                     text: if q.fetch { text } else { None },
                 });
