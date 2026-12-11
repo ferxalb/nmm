@@ -338,13 +338,17 @@ fn an_unwritable_log_does_not_stop_the_writer() {
     let bin = env!("CARGO_BIN_EXE_nmm");
     assert!(Command::new(bin).args(["init", "--store"]).arg(&store).stdout(Stdio::null()).status().unwrap().success());
     let port = free_port();
-    // A merge input limit no filesystem can satisfy: every commit-count merge is skipped with an
-    // error, which the writer thread logs.
+    // Every commit-count merge fails (an injected ENOSPC before its upload) and the error is
+    // logged. Phase 1.6: merges are prepared, and their errors logged, on the maintenance thread;
+    // the Phase 1.5 version of this test forced the error with an input limit no filesystem
+    // could satisfy, which a reservation sized to the planned input no longer refuses.
+    let faults: Vec<String> = (1..=64).map(|n| format!("store.merge.before_upload@{n}=err")).collect();
     let child = Command::new(bin)
         .args(["serve", "--store"])
         .arg(&store)
         .args(["--listen", &format!("127.0.0.1:{port}"), "--threads", "2", "--maintenance-secs", "3600"])
-        .args(["--merge-every-commits", "2", "--merge-max-input-bytes", "1000000000000000000"])
+        .args(["--merge-every-commits", "2"])
+        .env("NMM_FAULT", faults.join(","))
         .stdout(Stdio::null())
         .stderr(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
         .spawn()
@@ -360,5 +364,12 @@ fn an_unwritable_log_does_not_stop_the_writer() {
         let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), b"value").unwrap();
         assert!(r.starts_with("HTTP/1.1 200"), "PUT {i}: {r}");
     }
-    assert!(metric(port, "nmm_maintenance_errors_total") >= 1, "the merge error path was not reached");
+    // The merge step runs on the maintenance thread's next poll (every 100 ms).
+    let t1 = Instant::now();
+    while metric(port, "nmm_maintenance_errors_total") < 1 {
+        assert!(t1.elapsed() < Duration::from_secs(10), "the merge error path was not reached");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = request(port, "PUT", "/v1/objects/ns/after", b"value").unwrap();
+    assert!(r.starts_with("HTTP/1.1 200"), "PUT after the logged error: {r}");
 }

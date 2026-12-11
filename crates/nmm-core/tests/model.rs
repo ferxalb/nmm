@@ -172,6 +172,8 @@ fn check(s: &Store, m: &Model, ctx: &str) {
 static MERGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MERGED_SEGMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// GC runs that an injected fault stopped part-way.
+static SPLIT_MERGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STALE_GROUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GC_FAULTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn run(seed: u64) {
@@ -186,6 +188,7 @@ fn run(seed: u64) {
         segment_target: [16 << 10, 256 << 10, 64 << 20][r.random_range(0..3)],
         ..Default::default()
     };
+    let seg_target = cfg.segment_target;
     Store::init_local(d.path(), cfg).unwrap();
     if r.random_bool(0.5) {
         Store::set_policy(
@@ -389,13 +392,57 @@ fn run(seed: u64) {
             65..=69 => {
                 // Phase 1.5 (R-9): merge adjacent runs of small segments, sometimes under an
                 // injected fault. Content never changes; only the segment layout does.
+                // Phase 1.6: only valid options (min(target, max input) >= 2 x small bytes);
+                // invalid ones are refused by `plan_merge`, which a separate test covers.
+                let small_bytes = ([4u64 << 10, 64 << 10, 1 << 20, 64 << 20][r.random_range(0..4)]).min(seg_target / 2);
                 let o = MergeOptions {
-                    small_bytes: [4 << 10, 64 << 10, 1 << 20, 64 << 20][r.random_range(0..4)],
+                    small_bytes,
                     fanout: [2, 3, 8][r.random_range(0..3)],
                     max_small: [0, 2, 16][r.random_range(0..3)],
-                    max_input_bytes: [1, u64::MAX][r.random_range(0..2)],
+                    max_input_bytes: [2 * small_bytes, 3 * small_bytes, u64::MAX][r.random_range(0..3)],
                     dry_run: r.random_bool(0.05),
                 };
+                if !o.dry_run && r.random_range(0..3) == 0 {
+                    // Phase 1.6 (split-phase merge): plan, then let commits land before and after
+                    // preparation, and sometimes a compaction that replaces the planned inputs.
+                    // Publication must rebase onto the current manifest or drop stale groups.
+                    let plan = s.plan_merge(&o).unwrap();
+                    let mut fresh = |s: &Store, m: &mut Model, r: &mut ChaCha8Rng, pool: &mut Vec<Vec<u8>>| {
+                        let k = format!("split/{}", m.seq);
+                        let mut v = blob(r, pool);
+                        v.extend_from_slice(k.as_bytes());
+                        let mut t = s.begin().unwrap();
+                        t.put_bytes("ns", &k, &v, vec![]).unwrap();
+                        let seq = t.commit().unwrap().seq;
+                        m.seq = seq;
+                        m.keys.entry(k).or_default().push(V { version: 1, data: Some(v), seq });
+                    };
+                    if r.random_bool(0.7) {
+                        fresh(&s, &mut m, &mut r, &mut pool);
+                    }
+                    if r.random_range(0..5) == 0 {
+                        let rep = s.compact(&CompactOptions { keep_versions: None, keep_since_ms: None, prune_deleted: false, min_sparsity: 0.0, dry_run: false }).unwrap();
+                        m.seq = rep.manifest_seq;
+                    }
+                    let prep = s.prepare_merge(plan).unwrap();
+                    if r.random_bool(0.5) {
+                        fresh(&s, &mut m, &mut r, &mut pool);
+                    }
+                    let prev = m.seq;
+                    let rep = s.publish_merge(prep).unwrap();
+                    let durable_seq = Store::open_local(d.path()).unwrap().seq();
+                    assert_eq!(durable_seq, prev + (rep.groups > 0) as u64, "{ctx}: split merge {rep:?}");
+                    assert_eq!(s.seq(), durable_seq, "{ctx}");
+                    assert_eq!(s.stats().unwrap().segments, rep.segments_after, "{ctx}: {rep:?}");
+                    SPLIT_MERGES.fetch_add(rep.groups, std::sync::atomic::Ordering::Relaxed);
+                    STALE_GROUPS.fetch_add(rep.stale_groups, std::sync::atomic::Ordering::Relaxed);
+                    m.seq = durable_seq;
+                    check(&s, &m, &format!("{ctx} after split-phase merge"));
+                    // Chunk locations installed without a rebuild must resolve to valid frames.
+                    let v = s.verify(true).unwrap();
+                    assert!(v.errors.is_empty(), "{ctx}: verify after split-phase merge: {:?}", v.errors);
+                    continue;
+                }
                 const MPOINTS: [&str; 7] = [
                     "store.merge.before_upload",
                     "backend.put_file.before_rename",
@@ -510,5 +557,8 @@ fn random_operation_sequences_match_reference_model() {
     let (merges, merged) = (MERGES.load(std::sync::atomic::Ordering::Relaxed), MERGED_SEGMENTS.load(std::sync::atomic::Ordering::Relaxed));
     let gc_faulted = GC_FAULTED.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!("model: seeds {first}..{}: {merges} published merges removed {merged} segments; {gc_faulted} GC runs stopped by a fault", first + n);
+    let (split, stale) = (SPLIT_MERGES.load(std::sync::atomic::Ordering::Relaxed), STALE_GROUPS.load(std::sync::atomic::Ordering::Relaxed));
+    eprintln!("model: {split} split-phase groups published, {stale} stale groups dropped");
     assert!(n < 16 || merges > 0, "the model must exercise merges");
+    assert!(n < 16 || split > 0, "the model must exercise split-phase merges");
 }

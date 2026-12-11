@@ -205,7 +205,7 @@ enum Cmd {
         /// Seconds between maintenance runs (reconcile, merge, checkpoint, GC, footprint); 0 disables.
         #[arg(long, default_value_t = 10)]
         maintenance_secs: u64,
-        /// Most segment bytes one maintenance run merges (bounds the writer pause).
+        /// Most segment bytes one merge step plans (bounds each step's work and disk reservation).
         #[arg(long, default_value_t = 64 << 20)]
         merge_max_input_bytes: u64,
         /// Orphan grace period for maintenance GC, in seconds (must exceed the 600 s writer lease plus clock skew).
@@ -220,7 +220,7 @@ enum Cmd {
         /// Write a catalog checkpoint once the newest is this many commits behind (0 = never).
         #[arg(long, default_value_t = 256)]
         checkpoint_every: u64,
-        /// Also merge small segments on the writer thread after this many commits (0 = only in timed runs).
+        /// Also run a merge step after this many commits (0 = only in timed runs); prepared off the writer thread.
         #[arg(long, default_value_t = 32)]
         merge_every_commits: u64,
         /// Refuse writes with 507 while the store's filesystem has less free space than this.
