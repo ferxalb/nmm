@@ -208,3 +208,25 @@ historically written). Remote durability, portability and production readiness a
 separately; production readiness is NO-GO while any external validation is outstanding.
 
 ## Amendments
+
+All amendments below were written before the first measurement of the arm they change. None
+changes a gate, a threshold or the verdict rule.
+
+- **A1 (C4, implementation, 2026-12-11).** The checkpoint trigger is "≥ `checkpoint_every`
+  manifest segments not covered by the newest checkpoint's longest valid prefix" instead of
+  "uncovered footer bytes exceed a fraction of the checkpoint". Reason: the quantity a
+  checkpoint bounds is the number of footer reads on reopen, which the Phase 1.5 rule bounded
+  at `checkpoint_every` (one segment per commit, no merges); the segment count keeps exactly that
+  bound and needs no footer-size bookkeeping. `NMM_CKPT_POLICY=commits` restores the old rule as
+  the arm's control. The meta.json part of C4 is folded into C2 (fewer updates, fewer metas).
+- **A2 (C2, implementation).** Time window only (W = 1000 ms, `NMM_INDEX_BATCH_MS`, capped at
+  1 s); the "≥ N versions pending" trigger is not implemented because the per-update input is
+  already bounded by the indexer's 128 MiB batch loop.
+- **A3 (C1, before its screen).** Syscall attribution (`bench/p16/strace_attrib.py`,
+  `diag/strace-c2.json`) shows the remaining bytes are dominated by file churn, not payload:
+  Tantivy writes one segment (~7 files) per indexing thread that receives documents, and the
+  update path uses 8 threads for every update. C1 is screened as *update-sized writers*: one
+  indexing thread (and one arena reservation) for updates under 8 MiB of input, `threads`
+  otherwise. Writer persistence across updates is not screened: it changes neither the number
+  of commits nor the number of segments per commit, so it cannot move write bytes; it would only
+  change writer creation cost (not on the critical path since B/C2).

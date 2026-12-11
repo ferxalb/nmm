@@ -152,7 +152,8 @@ pub struct Maintenance {
     pub interval: Duration,
     pub merge: MergeOptions,
     pub gc: GcOptions,
-    /// Write a catalog checkpoint once the newest is this many manifests behind (0 = never).
+    /// Write a catalog checkpoint once this many manifest segments are not covered by the
+    /// newest one (Phase 1.6; 0 = never).
     pub checkpoint_every: u64,
     /// Also merge after this many commits (0 = only in timed runs). Phase 1.6: the merge is
     /// prepared on the maintenance thread and only published on the writer.
@@ -374,6 +375,12 @@ fn publish_on_writer(store: &Store, p: nmm_core::PreparedMerge, w: &WriterCtx) -
         elog!("{{\"ev\":\"writer_publish\",\"t_ms\":{},\"us\":{us},\"groups\":{g},\"input_bytes\":{b},\"stale\":{st},\"ok\":{}}}", nmm_core::store::now_ms(), r.is_ok());
     }
     r
+}
+
+/// `NMM_CKPT_POLICY=commits`: the Phase 1.5 checkpoint cadence (diagnostic arm control only).
+fn ckpt_by_commits() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("NMM_CKPT_POLICY").is_some_and(|v| v == "commits"))
 }
 
 /// One bounded merge step on the calling (maintenance) thread: plan on the in-memory manifest,
@@ -760,7 +767,16 @@ fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::re
     }
     // 2. Catalog checkpoint (reads only; any thread).
     let seq = ctx.store.seq();
-    if maint.checkpoint_every > 0 && seq >= last_ckpt.saturating_add(maint.checkpoint_every) {
+    // Phase 1.6 (C4): by uncovered segments, not by commits. A reopen reads one footer per
+    // manifest segment beyond the newest checkpoint's valid prefix; bounding that count is what
+    // the checkpoint is for. Merges keep the segment count low, so commits alone no longer force
+    // a full rewrite of every footer. `NMM_CKPT_POLICY=commits` restores the Phase 1.5 rule.
+    let due = if ckpt_by_commits() {
+        seq >= last_ckpt.saturating_add(maint.checkpoint_every)
+    } else {
+        ctx.store.checkpoint_uncovered() as u64 >= maint.checkpoint_every
+    };
+    if maint.checkpoint_every > 0 && due {
         match ctx.store.checkpoint() {
             Ok(s) => {
                 *last_ckpt = s;
@@ -872,13 +888,21 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
     let indexer = {
         let (s, ix, stop) = (store.clone(), index.clone(), stop.clone());
         std::thread::Builder::new().name("nmm-indexer".into()).spawn(move || {
+            // Phase 1.6 (C2): bounded per-partition commit batching. An update (one Tantivy
+            // commit per touched partition, plus its side-log fsync and meta) runs at most once
+            // per `NMM_INDEX_BATCH_MS` (default 1000 ms, capped at 1000), so its fixed cost is
+            // shared by every commit in the window. Freshness stays bounded by the window plus
+            // one update; the side-log-before-commit order inside `update` is unchanged.
+            let window = Duration::from_millis(std::env::var("NMM_INDEX_BATCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000u64).min(1000));
+            let mut last = Instant::now() - window;
             while !stop.load(Ordering::Relaxed) {
-                if ix.indexed_seq() < s.seq() {
+                if ix.indexed_seq() < s.seq() && last.elapsed() >= window {
+                    last = Instant::now();
                     if let Err(e) = ix.update(&s) {
                         elog!("nmm: index update failed: {e}");
                     }
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(if window < Duration::from_millis(200) { window.as_millis().max(1) as u64 } else { 200 }.min(200)));
             }
         })?
     };

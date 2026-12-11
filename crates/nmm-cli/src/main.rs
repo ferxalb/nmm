@@ -217,7 +217,7 @@ enum Cmd {
         /// Most objects one maintenance GC run deletes (0 = unlimited).
         #[arg(long, default_value_t = 1000)]
         gc_max_deletes: usize,
-        /// Write a catalog checkpoint once the newest is this many commits behind (0 = never).
+        /// Write a catalog checkpoint once this many manifest segments are not covered by the newest one (0 = never).
         #[arg(long, default_value_t = 256)]
         checkpoint_every: u64,
         /// Also run a merge step after this many commits (0 = only in timed runs); prepared off the writer thread.

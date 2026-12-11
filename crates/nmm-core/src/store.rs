@@ -240,6 +240,9 @@ pub struct Store {
     /// Per-instance counter for operation ids.
     ops: AtomicU64,
     recon: ReconcileCounters,
+    /// Segment ids covered by the newest catalog checkpoint this instance wrote or loaded
+    /// (Phase 1.6, C4): what [`Store::checkpoint_uncovered`] measures against.
+    ckpt_cover: Mutex<Vec<String>>,
 }
 
 /// A publication whose outcome is not yet known (Phase 1.5, R-5).
@@ -546,6 +549,7 @@ impl Store {
             pending: Mutex::new(None),
             ops: AtomicU64::new(0),
             recon: ReconcileCounters::default(),
+            ckpt_cover: Mutex::new(Vec::new()),
         };
         s.refresh()?;
         Ok(s)
@@ -949,7 +953,17 @@ impl Store {
         // create_if_absent: a checkpoint for a given seq is immutable; an existing one is equally valid.
         crate::iostat::wrote(crate::iostat::Cat::CatalogCkpt, body.len() as u64, true);
         self.backend.create_if_absent(&ckpt_key(m.seq), &body)?;
+        *self.ckpt_cover.lock().unwrap() = m.segments.iter().map(|r| r.id.clone()).collect();
         Ok(m.seq)
+    }
+
+    /// Manifest segments not covered by the newest known checkpoint (Phase 1.6, C4): the segment
+    /// footers a reopen would read beyond the checkpoint's longest valid prefix. In memory only.
+    pub fn checkpoint_uncovered(&self) -> usize {
+        let cover = self.ckpt_cover.lock().unwrap();
+        let st = self.state.read().unwrap();
+        let p = st.manifest.segments.iter().zip(cover.iter()).take_while(|(a, b)| &a.id == *b).count();
+        st.manifest.segments.len() - p
     }
 
     fn load_checkpoint(&self, m: &Manifest) -> Result<Vec<(segment::Footer, u64)>> {
@@ -991,6 +1005,7 @@ impl Store {
             }
             raw.push((id, sseq, f));
         }
+        *self.ckpt_cover.lock().unwrap() = raw.iter().map(|r| r.0.clone()).collect();
         raw.into_par_iter().map(|(id, sseq, f)| segment::parse_footer(&f, Some(&id)).map(|ft| (ft, sseq))).collect()
     }
 

@@ -1,0 +1,22 @@
+{
+ "staging": {
+  "bytes": 2311629,
+  "calls": 2206,
+  "page_bytes": 9158656
+ },
+ "other": {
+  "bytes": 4107674,
+  "calls": 722,
+  "page_bytes": 5844992
+ },
+ "index_other": {
+  "bytes": 17630,
+  "calls": 37,
+  "page_bytes": 20480
+ },
+ "tantivy_seg": {
+  "bytes": 958519,
+  "calls": 2562,
+  "page_bytes": 5672960
+ }
+}

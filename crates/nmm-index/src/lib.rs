@@ -93,6 +93,8 @@ pub const WRITER_LOCK: &str = "WRITER.lock";
 /// `update` failed with `InvalidArgument` (Phase 1.2 audit A6). 16 MiB/thread keeps the Phase 1.1
 /// 2-thread footprint (32 MiB) and scales linearly (max 8 threads = 128 MiB).
 const WRITER_ARENA_PER_THREAD: usize = 16 << 20;
+/// Updates with less input than this use a single indexing thread (Phase 1.6, C1).
+const SMALL_UPDATE_BYTES: u64 = 8 << 20;
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
 struct Payload {
@@ -910,12 +912,23 @@ impl Index {
     ) -> Result<(u64, u64, bool)> {
         // P0-B: reserve the writer arena before Tantivy allocates it, plus headroom for the
         // delta growth of this update (bounded by the checkpoint policy, RESOURCE_MODEL.md).
+        // Phase 1.6 (C1): size the writer to the update. Tantivy writes one segment (about seven
+        // files) per indexing thread that receives documents, so a small incremental update
+        // indexed with every thread creates many tiny segments, and the file creations, renames
+        // and later merges dominate its write cost. Below `SMALL_UPDATE_BYTES` of input one
+        // thread is used; bulk updates keep `self.threads`.
+        let input: u64 = todo.iter().map(|o| o.size.min(MAX_INDEX_OBJECT)).sum();
+        let threads = if input < SMALL_UPDATE_BYTES {
+            1
+        } else {
+            self.threads
+        };
         let _arena = self
             .writer_budget
-            .try_reserve((self.threads * WRITER_ARENA_PER_THREAD) as u64 + (16 << 20))?;
+            .try_reserve((threads * WRITER_ARENA_PER_THREAD) as u64 + (16 << 20))?;
         let mut writer: tantivy::IndexWriter<TantivyDocument> = part
             .index
-            .writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
+            .writer_with_num_threads(threads, threads * WRITER_ARENA_PER_THREAD)?;
         let mut log = Enc::new();
 
         let mut i = 0;
