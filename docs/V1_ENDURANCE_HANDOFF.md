@@ -19,6 +19,14 @@ Over at least **24 h** of sustained mixed read/write load with automatic mainten
 
 A run shorter than 24 h reports `NOT-A-V1-RESULT` and is not V1 evidence.
 
+**Known before the run (PHASE1.5.md §4, V5; risk R-20):** on the final candidate,
+`v5_concurrent.py` already reports hit-list differences between the served index and a fresh
+rebuild (71 of 280 queries in Phase 1.5), and the baseline binary's own fresh builds of identical
+input differ too. A V5 difference after the soak is therefore explained only if it is of the
+same kind (a reordering below the top hits with every acknowledged token still found). Record
+the count and the examples; do not count them as a V1 PASS of the retrieval criterion without
+that comparison.
+
 ## 2. Inputs
 
 - **Binary:** the frozen Phase 1.5 candidate (commit and sha256 in PHASE1.5.md §0). Build with

@@ -183,6 +183,26 @@ sha256. Then come `nmm verify` (deep), `nmm gc --grace-secs 0` and `nmm verify` 
 Every injected fault fired: each merge and GC case logged its error and counted one
 maintenance error. Raw results: `bench-results/p1.5/disk/enospc-real.json`, `faults.jsonl`.
 
+**Rerun on the final candidate** (`90e446c`, `nmm-final` sha256 `32671442…7632`, after the
+outcome-header change), `bench-results/p1.5/disk-final/`:
+
+| Run | Responses | Recovery | Lost acked | Partial | Unexplained | verify / after gc |
+|---|---|---|---|---|---|---|
+| real ENOSPC, 40 MiB tmpfs, 1,500 × 64 KiB | 326 × 200, 1,174 × 507 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.before_sync` | 398 × 200, 2 × 503 `aborted` (reconciled aborted) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.sync_dir` | 397 × 200, 3 × 500 `indeterminate` (1 publication unproven, then decided) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `put_file.before_rename` | 399 × 200, 1 × 503 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.commit.after_manifest` | 400 × 200 (reconciled committed) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.merge.before_upload` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+| error at `store.merge.before_manifest` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_segment` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_manifest` | 400 × 200 (1 maintenance error) | 40/40 | 0 | 0 | 0 | clean / clean |
+
+In the real-ENOSPC run, `verify` printed "checkpoint ignored, scanning segment footers:
+checkpoint does not describe a prefix of the manifest" before reporting OK. Verification falls
+back to scanning and stays correct. The cause, probably merges rewriting the segment list under
+an older checkpoint, was not investigated (risk R-21).
+
 The first real-ENOSPC run found AUDIT F15-7. The writer thread panicked in `eprintln!` because
 the log file was on the full disk, and 887 later requests got "writer unavailable". The second
 run, after the `elog!` fix, also answered ENOSPC with 503; the third, after the 507 mapping
