@@ -131,6 +131,32 @@ RSS (pass) and hit-list identity (pass, the same sha256 in all 10 runs) hold. Un
 cache (amendment M1, supplementary), p95 is 10.98–13.85 ms for the candidate and 10.21–15.50 ms
 for the baseline.
 
+**Confirmatory B2 on the final binary** (`nmm-h1`, `74aac07b`: admission wait plus the H1 fix;
+same method; a nice-19 Miri job shared the CPUs). Run after the gate. It does not replace
+the gate run, and the gate verdict stays FAIL.
+
+| binary | rep | p50 ms | p95 ms | p99 ms | peak RSS (VmHWM) MiB | cgroup peak MiB | differing hit lists vs cache-64 | hit-list sha256 |
+|---|---|---|---|---|---|---|---|---|
+| base | 1 | 5.60 | 12.21 | 19.90 | 238 | 1176 | — | `7265410b0a56` |
+| cand | 1 | 5.23 | 12.27 | 18.80 | 225 | 1120 | 0 | `7265410b0a56` |
+| base | 2 | 4.67 | 10.42 | 16.36 | 226 | 176 | — | `7265410b0a56` |
+| cand | 2 | 4.61 | 9.90 | 15.94 | 226 | 178 | 0 | `7265410b0a56` |
+| base | 3 | 4.20 | 9.71 | 14.57 | 228 | 178 | — | `7265410b0a56` |
+| cand | 3 | 4.46 | 10.14 | 15.55 | 227 | 179 | 0 | `7265410b0a56` |
+| base | 4 | 4.21 | 9.94 | 15.97 | 226 | 178 | — | `7265410b0a56` |
+| cand | 4 | 3.90 | 9.27 | 14.31 | 235 | 186 | 0 | `7265410b0a56` |
+| base | 5 | 3.71 | 8.83 | 14.07 | 227 | 177 | — | `7265410b0a56` |
+| cand | 5 | 3.99 | 8.95 | 15.28 | 235 | 186 | 0 | `7265410b0a56` |
+
+base: p95 median 9.94 ms (range 8.83-12.21); peak RSS max 238 MiB
+
+cand: p95 median 9.90 ms (range 8.95-12.27); peak RSS max 235 MiB
+
+The final binary's median p95 is 9.90 ms against 9.94 ms for the baseline. Both binaries have
+2 of 5 reps above 10 ms, so the 10 ms threshold sits inside this host's run-to-run spread (8.8–12.3
+ms) for both the Phase 1.3 code and the final code. Hit lists are identical in all 10 runs
+(`b2-confirm-final.tar.gz`).
+
 ### B3 — budget sweep
 
 `bench/p14/sweep.py`: binary `cd3598eb`, budgets 64/128/256/512 MiB, working sets 2×/4×/8× the

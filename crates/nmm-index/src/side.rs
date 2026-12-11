@@ -279,7 +279,12 @@ impl Base {
     /// Whole-body checksum (O(file size)).
     fn verify_body(&self) -> bool {
         let mut hs = blake3::Hasher::new();
+        // Same digest either way. Under Miri the rayon pool (crossbeam-epoch) costs hours and
+        // has its own Stacked Borrows report (PHASE1.4 C3), so Miri hashes on one thread.
+        #[cfg(not(miri))]
         hs.update_rayon(&self.b[HEADER_LEN..]);
+        #[cfg(miri)]
+        hs.update(&self.b[HEADER_LEN..]);
         hs.finalize().as_bytes()[..] == self.b[72..104]
     }
 
@@ -553,7 +558,11 @@ impl NsSide {
     /// When `last` is false, a record cut off by the end of `b` is left for the next call.
     /// When `last` is true, an incomplete record is corruption. Each record is applied only
     /// after it has been fully decoded, so a partial record never changes the table.
-    pub fn replay_prefix(&mut self, b: &[u8], last: bool) -> std::result::Result<usize, nmm_core::Error> {
+    pub fn replay_prefix(
+        &mut self,
+        b: &[u8],
+        last: bool,
+    ) -> std::result::Result<usize, nmm_core::Error> {
         let mut d = Dec::new(b);
         loop {
             let at = b.len() - d.remaining();
@@ -585,10 +594,23 @@ impl NsSide {
                 let off = d.varint()?;
                 let len = d.varint()?;
                 let line = d.varint()?;
-                if fno >= self.n_frags() as u64 || key >= self.n_keys() as u64 || len > u32::MAX as u64 || line > u32::MAX as u64 {
+                if fno >= self.n_frags() as u64
+                    || key >= self.n_keys() as u64
+                    || len > u32::MAX as u64
+                    || line > u32::MAX as u64
+                {
                     return Err(nmm_core::Error::corrupt("side log reference out of range"));
                 }
-                self.add_occ(fno as u32, Occ { key: key as u32, version, off, len: len as u32, line: line as u32 });
+                self.add_occ(
+                    fno as u32,
+                    Occ {
+                        key: key as u32,
+                        version,
+                        off,
+                        len: len as u32,
+                        line: line as u32,
+                    },
+                );
             }
             t => return Err(nmm_core::Error::corrupt(format!("side log tag {t}"))),
         }
@@ -601,7 +623,8 @@ impl NsSide {
     fn replay_stream(&mut self, log: &mut File, from: u64, to: u64) -> crate::Result<()> {
         const MAX_RECORD: usize = 64 << 10;
         log.seek(SeekFrom::Start(from))?;
-        let mut buf: Vec<u8> = Vec::with_capacity(REPLAY_CHUNK.min((to - from) as usize) + MAX_RECORD);
+        let mut buf: Vec<u8> =
+            Vec::with_capacity(REPLAY_CHUNK.min((to - from) as usize) + MAX_RECORD);
         let mut pos = from;
         while pos < to {
             let n = (REPLAY_CHUNK as u64).min(to - pos) as usize;
@@ -613,11 +636,15 @@ impl NsSide {
             let used = self.replay_prefix(&buf, last)?;
             buf.drain(..used);
             if buf.len() > MAX_RECORD {
-                return Err(crate::Error::Corrupt("side log record exceeds the maximum record size".into()));
+                return Err(crate::Error::Corrupt(
+                    "side log record exceeds the maximum record size".into(),
+                ));
             }
         }
         if !buf.is_empty() {
-            return Err(crate::Error::Corrupt("side log ends inside a record".into()));
+            return Err(crate::Error::Corrupt(
+                "side log ends inside a record".into(),
+            ));
         }
         Ok(())
     }
@@ -635,7 +662,8 @@ impl NsSide {
                 Ok(b)
                     if named_len.is_none_or(|n| n == b.log_len)
                         && b.log_len <= log_len
-                        && b.header_log_tail_hash() == log_tail_hash(log, b.log_len)?.as_slice() =>
+                        && b.header_log_tail_hash()
+                            == log_tail_hash(log, b.log_len)?.as_slice() =>
                 {
                     info.from_checkpoint = true;
                     info.checkpoint_log_len = b.log_len;
@@ -676,7 +704,12 @@ impl NsSide {
     /// No published file is ever replaced or modified, which also avoids the Windows failure of
     /// renaming over a file that is mapped (I-IX6). A crash leaves at most a temporary file. It
     /// is never read, and the writer removes it on the next open.
-    pub fn write_checkpoint(&self, dir: &Path, log: &mut File, log_len: u64) -> crate::Result<PathBuf> {
+    pub fn write_checkpoint(
+        &self,
+        dir: &Path,
+        log: &mut File,
+        log_len: u64,
+    ) -> crate::Result<PathBuf> {
         static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let corrupt = |m: &str| crate::Error::Corrupt(format!("side checkpoint: {m}"));
         let n_keys = self.n_keys();
@@ -864,7 +897,10 @@ impl CheckpointPolicy {
 /// a per-process counter and the clock, so two writers, or one writer twice, never produce the
 /// same name.
 fn gen_name(log_len: u64, n: u64) -> String {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let mut h = blake3::Hasher::new();
     h.update(&std::process::id().to_le_bytes());
     h.update(&n.to_le_bytes());
@@ -913,7 +949,10 @@ fn candidates(dir: &Path, log_len: u64) -> Vec<(Option<u64>, PathBuf)> {
 /// Used only for admission estimates, so nothing here is validated.
 pub(crate) fn newest_generation(dir: &Path) -> (u64, u64) {
     match candidates(dir, u64::MAX).into_iter().next() {
-        Some((l, p)) => (l.unwrap_or(0), fs::metadata(p).map(|m| m.len()).unwrap_or(0)),
+        Some((l, p)) => (
+            l.unwrap_or(0),
+            fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+        ),
         None => (0, 0),
     }
 }
@@ -1020,8 +1059,14 @@ pub mod fuzz_api {
     /// Parse `b` as a checkpoint. If it validates, call every accessor over the whole table, as
     /// a search or a checkpoint rewrite would. Returns whether it validated.
     pub fn checkpoint(b: &[u8]) -> bool {
-        let Ok(base) = Base::parse_heap(b.to_vec()) else { return false };
-        let side = NsSide { vis: (0..base.n_keys).map(|_| AtomicU64::new(0)).collect(), base: Some(base), ..NsSide::default() };
+        let Ok(base) = Base::parse_heap(b.to_vec()) else {
+            return false;
+        };
+        let side = NsSide {
+            vis: (0..base.n_keys).map(|_| AtomicU64::new(0)).collect(),
+            base: Some(base),
+            ..NsSide::default()
+        };
         for f in 0..side.n_frags() as u32 {
             let _ = side.frag_hash(f);
             for o in side.occs(f) {
@@ -1050,9 +1095,16 @@ pub mod fuzz_api {
             rest.extend_from_slice(&b[cut..]);
             s.replay_prefix(&rest, true).map(|_| ())
         });
-        assert_eq!(ra.is_ok(), rs.is_ok(), "streaming and one-shot replay disagree on validity");
+        assert_eq!(
+            ra.is_ok(),
+            rs.is_ok(),
+            "streaming and one-shot replay disagree on validity"
+        );
         if ra.is_ok() {
-            assert_eq!((a.n_keys(), a.n_frags(), a.n_occs()), (s.n_keys(), s.n_frags(), s.n_occs()));
+            assert_eq!(
+                (a.n_keys(), a.n_frags(), a.n_occs()),
+                (s.n_keys(), s.n_frags(), s.n_occs())
+            );
             for f in 0..a.n_frags() as u32 {
                 assert!(a.occs(f).eq(s.occs(f)));
             }

@@ -7,11 +7,12 @@ host as Phase 1.3 (below), with a cgroup v1 memory child group per server run.
 | benchmark | harness | binary | headline [measured] | gate |
 |---|---|---|---|---|
 | B2 Phase 1.3 churn, 5 alternating reps, warm | `bench/p14/churn_reps.sh` | base `8b83da58`, cand `d90bba09` | p95 median 9.85 ms (cand) vs 9.99 ms (base). Candidate reps: 10.57 / 9.57 / 9.92 / 9.64 / 9.85 ms. VmHWM ≤ 234 MiB. Hit lists identical in all 10 runs. | **FAIL** (rep 1 > 10 ms) |
+| B2 confirmatory on the final binary (after the gate) | `bench/p14/churn_reps.sh` | base `8b83da58`, final `74aac07b` | p95 median 9.90 ms (final) vs 9.94 ms (base); 2 of 5 reps above 10 ms for each binary; hit lists identical | not a gate (gate stays FAIL) |
 | B2 cold (supplementary, M1) | same with `DROP_CACHES=1` | same | p95 10.98–13.85 ms (cand), 10.21–15.50 ms (base) | not a gate |
 | B3 budget sweep, 60 cells | `bench/p14/sweep.py` | `cd3598eb` | 0 of 1,226 budget samples over limit. Real-namespace cells: 0 rejections, p95 8.6–46 ms. | PASS |
 | B4 sustained churn, 1,500 s | `bench/p14/churn.py --duration 1500`, `b4_verdict.py` | `1c6a8203` | 340,692 queries. RSS +6.1 MiB from the 10–20 % window to the last 10 %. 0 budget samples over limit. | PASS |
-| P1-B device characterization | `bench/p14/fio.sh`, `ioprobe.py` | — | ⟨P1B-SUM⟩ | characterization |
-| P1-C open-loop load | `bench/p14/openloop_runs.sh` | `1c6a8203` | ⟨P1C-SUM⟩ | characterization |
+| P1-B device characterization | `bench/p14/fio.sh`, `ioprobe.py` | — | fdatasync p50 about 90 µs; link or rename publication p50 0.2–0.3 ms; 4 KiB read about 45 µs cold, 1.2 µs warm; QD16 random read about 157k IOPS | characterization |
+| P1-C open-loop load | `bench/p14/openloop_runs.sh` | `1c6a8203` (run 1), `74aac07b` (run 2) | Capacity 1,250 req/s. At 25–75 % load, p99 ≤ 32 ms. At 120–200 %, goodput 1,228–1,318 req/s. No 503 at any load. Run 1 exposed defect H1 (30 s stalls). | characterization |
 
 Caveats:
 - **Replica namespaces.** B3 cells above 2× the budget use hard-linked replica namespaces. Their
