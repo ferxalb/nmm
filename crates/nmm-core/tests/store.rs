@@ -92,7 +92,8 @@ fn second_writer_is_fenced() {
     let mut t2 = s2.begin().unwrap();
     t2.put_bytes("n", "a", b"2", vec![]).unwrap();
     t1.commit().unwrap();
-    assert!(matches!(t2.commit(), Err(Error::Conflict(_))));
+    // Phase 1.5 (R-5): losing the manifest race is a definitive abort (was `Conflict`).
+    assert!(matches!(t2.commit(), Err(Error::Aborted(_))));
 }
 
 /// SQLite-style sliding fault injection: fail the N-th mutating I/O of a commit for every N.
@@ -511,7 +512,8 @@ fn stale_writer_cannot_recreate_a_garbage_collected_manifest() {
         assert!(!d.path().join("manifest/00000000000000000001.json").exists(), "premise: manifest 1 was collected");
     }
     let r = t.commit();
-    assert!(matches!(&r, Err(Error::Conflict(m)) if m.contains("GC boundary")), "{r:?}");
+    // Phase 1.5 (R-5): fenced by the GC boundary is a definitive abort (was `Conflict`).
+    assert!(matches!(&r, Err(Error::Aborted(m)) if m.contains("GC boundary")), "{r:?}");
     let s = Store::open_local(d.path()).unwrap();
     assert!(s.head("ns", "zombie", Selector::Latest).is_err());
     assert_eq!(s.seq(), 20);

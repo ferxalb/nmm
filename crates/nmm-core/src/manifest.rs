@@ -27,6 +27,16 @@ pub struct Manifest {
     pub ts_ms: u64,
     pub writer: String,
     pub segments: Vec<SegRef>,
+    /// Identity of the operation that published this manifest (Phase 1.5, R-5): a commit,
+    /// compaction or merge. A writer whose publication outcome is ambiguous re-reads
+    /// `manifest/<seq>` and compares this field to decide whether *its* operation won.
+    ///
+    /// Format contract: additive and optional. The format number stays 1. It is omitted when
+    /// empty, so manifests written before Phase 1.5 decode with `op == ""`. Binaries before
+    /// Phase 1.5 ignore the field, because the manifest struct does not deny unknown fields
+    /// (`manifest_with_op_decodes_under_the_phase_1_4_schema`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub op: String,
 }
 
 pub fn manifest_key(seq: u64) -> String {
@@ -82,11 +92,36 @@ mod tests {
     use super::*;
     #[test]
     fn checksum_detects_tear() {
-        let m = Manifest { format: FORMAT, seq: 3, ts_ms: 1, writer: "w".into(), segments: vec![SegRef { id: "ab".into(), bytes: 1, chunks: 1, seq: 2 }] };
+        let m = Manifest { format: FORMAT, seq: 3, ts_ms: 1, writer: "w".into(), segments: vec![SegRef { id: "ab".into(), bytes: 1, chunks: 1, seq: 2 }], op: String::new() };
         let e = encode(&m);
         assert_eq!(decode(&e).unwrap(), m);
         for cut in 0..e.len() - 1 {
             assert!(decode(&e[..cut]).is_err(), "torn at {cut}");
         }
+    }
+
+    /// The Phase 1.4 manifest schema, copied verbatim (without `op`).
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct ManifestP14 {
+        format: u32,
+        seq: u64,
+        ts_ms: u64,
+        writer: String,
+        segments: Vec<SegRef>,
+    }
+
+    #[test]
+    fn manifest_with_op_decodes_under_the_phase_1_4_schema() {
+        let m = Manifest { format: FORMAT, seq: 7, ts_ms: 1, writer: "w".into(), segments: vec![], op: "w/1/00".into() };
+        let e = encode(&m);
+        let body = std::str::from_utf8(&e).unwrap().split('\n').next().unwrap();
+        let old: ManifestP14 = serde_json::from_str(body).unwrap();
+        assert_eq!((old.format, old.seq), (FORMAT, 7));
+        // and a Phase 1.4 manifest (no `op`) decodes here with an empty op, byte-identical encoding
+        let legacy = Manifest { op: String::new(), ..m };
+        let le = encode(&legacy);
+        assert!(!std::str::from_utf8(&le).unwrap().contains("\"op\""));
+        assert_eq!(decode(&le).unwrap().op, "");
     }
 }

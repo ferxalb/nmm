@@ -212,7 +212,8 @@ fn conflicting_writers_exactly_one_wins() {
     let (r1, r2) = (t1.commit(), t2.commit());
     assert_eq!(r1.is_ok() as u8 + r2.is_ok() as u8, 1, "exactly one commit may win: {r1:?} {r2:?}");
     let loser = if r1.is_err() { r1.unwrap_err() } else { r2.unwrap_err() };
-    assert!(matches!(loser, Error::Conflict(_)), "{loser}");
+    // Phase 1.5 (R-5): losing the manifest race is a definitive abort (was `Conflict`).
+    assert!(matches!(loser, Error::Aborted(_)), "{loser}");
 }
 
 #[test]
@@ -253,7 +254,8 @@ fn stale_manifest_writer_cannot_overwrite() {
     assert!(b.create_if_absent("manifest/00000000000000000001.json", b"squatter").unwrap());
     let mut t = s.begin().unwrap();
     t.put_bytes("ns", "k", b"x", vec![]).unwrap();
-    assert!(matches!(t.commit(), Err(Error::Conflict(_))));
+    // Phase 1.5 (R-5): an occupied sequence number is a definitive abort (was `Conflict`).
+    assert!(matches!(t.commit(), Err(Error::Aborted(_))));
     assert_eq!(b.get("manifest/00000000000000000001.json").unwrap(), b"squatter");
 }
 

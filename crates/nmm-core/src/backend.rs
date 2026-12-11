@@ -29,6 +29,21 @@ pub trait Backend: Send + Sync {
     fn put_file(&self, key: &str, staged: &Path) -> Result<()>;
     /// Atomically and durably create `key` iff it does not exist. Returns `Ok(false)` if it exists.
     fn create_if_absent(&self, key: &str, data: &[u8]) -> Result<bool>;
+    /// Make an existing key durable (Phase 1.5, R-5): used when reconciling a publication whose
+    /// response was an error but whose object exists. Local: fsync the file and its directory.
+    /// Object stores acknowledge a PUT only once it is durable, so the default is a no-op.
+    /// Wrappers must forward this.
+    fn sync_key(&self, _key: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Whether a `create_if_absent` that returned (with any result) can no longer take effect
+    /// later (Phase 1.5, R-5). True for the local filesystem: its system calls have completed.
+    /// False for object stores: a request whose response was lost may still be in flight, so
+    /// a negative read after it proves nothing (Cloudflare R2 consistency model). Conservative
+    /// default: false. Wrappers must forward this.
+    fn create_settles_on_return(&self) -> bool {
+        false
+    }
     fn get(&self, key: &str) -> Result<Vec<u8>>;
     fn read_at(&self, key: &str, off: u64, buf: &mut [u8]) -> Result<()>;
     fn size(&self, key: &str) -> Result<u64>;
@@ -125,6 +140,14 @@ impl Backend for LocalBackend {
     fn describe(&self) -> String {
         format!("local:{}", self.root.display())
     }
+    fn sync_key(&self, key: &str) -> Result<()> {
+        let p = self.path(key)?;
+        File::open(&p).map_err(|e| map_nf(e, key))?.sync_all()?;
+        fsync_dir(p.parent().unwrap())
+    }
+    fn create_settles_on_return(&self) -> bool {
+        true
+    }
     fn put_file(&self, key: &str, staged: &Path) -> Result<()> {
         let dst = self.path(key)?;
         let len = fs::metadata(staged)?.len();
@@ -139,6 +162,16 @@ impl Backend for LocalBackend {
     fn create_if_absent(&self, key: &str, data: &[u8]) -> Result<bool> {
         let dst = self.path(key)?;
         let tmp = self.staging_dir().join(format!("cia-{}-{}", std::process::id(), rand::random::<u64>()));
+        // Phase 1.5: the temporary is removed on every path. Before, an error between its
+        // creation and the link (ENOSPC while writing, a failed fsync) leaked it until the next
+        // writer open, so a long-running server under disk pressure accumulated them.
+        struct RemoveOnDrop<'a>(&'a Path);
+        impl Drop for RemoveOnDrop<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let _tmp_guard = RemoveOnDrop(&tmp);
         {
             let mut f = File::options().write(true).create_new(true).open(&tmp)?;
             f.write_all(data)?;
@@ -148,11 +181,16 @@ impl Backend for LocalBackend {
         fsync_dir(&self.staging_dir())?;
         crate::fault::hit("backend.create_if_absent.before_link")?;
         let r = fs::hard_link(&tmp, &dst);
-        let _ = fs::remove_file(&tmp);
         match r {
             Ok(()) => {
                 crate::fault::hit("backend.create_if_absent.after_link")?;
-                fsync_dir(dst.parent().unwrap())?;
+                // A failure here leaves the key published with an unproven directory entry. It
+                // is reported as `Error::Sync`, which reconciliation never upgrades to success.
+                crate::fault::hit("backend.create_if_absent.sync_dir").map_err(|e| Error::Sync(format!("{key}: {e}")))?;
+                fsync_dir(dst.parent().unwrap()).map_err(|e| match e {
+                    Error::Io(e) => Error::Sync(format!("{key}: {e}")),
+                    e => e,
+                })?;
                 self.c.write_ops.fetch_add(1, Ordering::Relaxed);
                 self.c.write_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                 Ok(true)
@@ -284,6 +322,12 @@ impl<B: Backend> Backend for FaultBackend<B> {
         self.tick(data.len() as u64)?;
         self.inner.create_if_absent(key, data)
     }
+    fn sync_key(&self, key: &str) -> Result<()> {
+        self.inner.sync_key(key)
+    }
+    fn create_settles_on_return(&self) -> bool {
+        self.inner.create_settles_on_return()
+    }
     fn get(&self, key: &str) -> Result<Vec<u8>> {
         self.inner.get(key)
     }
@@ -314,6 +358,8 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     fn describe(&self) -> String { (**self).describe() }
     fn put_file(&self, key: &str, staged: &Path) -> Result<()> { (**self).put_file(key, staged) }
     fn create_if_absent(&self, key: &str, data: &[u8]) -> Result<bool> { (**self).create_if_absent(key, data) }
+    fn sync_key(&self, key: &str) -> Result<()> { (**self).sync_key(key) }
+    fn create_settles_on_return(&self) -> bool { (**self).create_settles_on_return() }
     fn get(&self, key: &str) -> Result<Vec<u8>> { (**self).get(key) }
     fn read_at(&self, key: &str, off: u64, buf: &mut [u8]) -> Result<()> { (**self).read_at(key, off, buf) }
     fn size(&self, key: &str) -> Result<u64> { (**self).size(key) }
@@ -410,6 +456,11 @@ impl PowerLossBackend {
 }
 
 impl Backend for PowerLossBackend {
+    /// In-memory and synchronous: a create that returned has settled. `sync_key` keeps the
+    /// default no-op, because this backend models `create_if_absent` as one durable step.
+    fn create_settles_on_return(&self) -> bool {
+        true
+    }
     fn describe(&self) -> String {
         format!("powerloss:{}", self.staging.display())
     }

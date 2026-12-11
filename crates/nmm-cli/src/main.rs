@@ -306,7 +306,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Gc { grace_secs, keep_manifests, dry_run } => {
             let s = Store::open_local(&sd)?;
-            let r = s.gc(&nmm_core::GcOptions { grace: std::time::Duration::from_secs(grace_secs), keep_manifests, keep_checkpoints: 2, dry_run })?;
+            let r = s.gc(&nmm_core::GcOptions { grace: std::time::Duration::from_secs(grace_secs), keep_manifests, keep_checkpoints: 2, dry_run, max_deletes: 0 })?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Compact { keep_versions, prune_deleted, min_sparsity, dry_run } => {

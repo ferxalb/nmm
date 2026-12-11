@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -219,6 +220,65 @@ pub struct Store {
     /// Max time between a transaction's first segment upload and its commit. A transaction that
     /// exceeds it refuses to commit, which is what makes `gc` grace periods safe.
     lease: std::time::Duration,
+    /// Phase 1.5 (R-5): a publication whose outcome is unknown. While set, the store refuses to
+    /// publish anything else; `reconcile` resolves it against authoritative state.
+    pending: Mutex<Option<Pending>>,
+    /// Per-instance counter for operation ids.
+    ops: AtomicU64,
+    recon: ReconcileCounters,
+}
+
+/// A publication whose outcome is not yet known (Phase 1.5, R-5).
+#[derive(Clone)]
+struct Pending {
+    seq: u64,
+    op: String,
+    /// The exact manifest bytes, so a re-driven create is identical to the first attempt.
+    bytes: Vec<u8>,
+    first_upload: Option<std::time::Instant>,
+    /// The create is known to have succeeded; only the GC-fence check is outstanding.
+    published: bool,
+}
+
+/// Result of one publication attempt, after reconciliation.
+enum Publication {
+    Committed,
+    Aborted(String),
+    /// Published and visible, but its durability could not be proven (a failed fsync). Not
+    /// pending: the store adopts the published state, and every later acknowledged manifest
+    /// re-references the same segments, so nothing acknowledged depends on it.
+    Unproven(String),
+    /// Unknown: the store keeps it pending.
+    Unknown(String),
+}
+
+#[derive(Default)]
+struct ReconcileCounters {
+    ambiguous: AtomicU64,
+    committed: AtomicU64,
+    aborted: AtomicU64,
+    unproven: AtomicU64,
+    unknown: AtomicU64,
+    redrives: AtomicU64,
+}
+
+/// Counters of commit reconciliation (Phase 1.5, R-5), for `/metrics`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ReconcileStats {
+    /// Publications whose create or fence check returned an error.
+    pub ambiguous: u64,
+    /// ... resolved as committed (the caller got success).
+    pub committed: u64,
+    /// ... resolved as aborted (nothing published).
+    pub aborted: u64,
+    /// ... published but with a failed durability barrier (reported indeterminate).
+    pub unproven: u64,
+    /// ... left unknown at least once (pending).
+    pub unknown: u64,
+    /// Identical conditional creates re-driven (object stores only).
+    pub redrives: u64,
+    /// Sequence number of the publication still pending, if any.
+    pub pending_seq: Option<u64>,
 }
 
 const CKPT_MAGIC: &[u8; 8] = b"NMMCKPT1";
@@ -233,10 +293,14 @@ pub struct GcOptions {
     pub keep_manifests: usize,
     pub keep_checkpoints: usize,
     pub dry_run: bool,
+    /// Phase 1.5 (R-9): bounded reclamation. At most this many segments plus manifests are
+    /// deleted per call (0 = unlimited). Manifests are deleted oldest first and the GC boundary
+    /// is set to the highest one actually deleted, so the stale-writer fence stays exact.
+    pub max_deletes: usize,
 }
 impl Default for GcOptions {
     fn default() -> Self {
-        GcOptions { grace: DEFAULT_LEASE * 3, keep_manifests: 16, keep_checkpoints: 2, dry_run: false }
+        GcOptions { grace: DEFAULT_LEASE * 3, keep_manifests: 16, keep_checkpoints: 2, dry_run: false, max_deletes: 0 }
     }
 }
 
@@ -249,6 +313,8 @@ pub struct GcReport {
     pub manifests_deleted: u64,
     pub checkpoints_deleted: u64,
     pub expired_pins_deleted: u64,
+    /// Deletions left for a later call because of `max_deletes`.
+    pub deferred: u64,
     pub errors: Vec<String>,
 }
 
@@ -316,6 +382,18 @@ pub struct CompactReport {
     pub dry_run: bool,
 }
 
+/// Result of [`Store::merge_segments`].
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct MergeReport {
+    pub manifest_seq: u64,
+    pub segments_before: u64,
+    pub segments_after: u64,
+    pub groups: u64,
+    pub input_bytes: u64,
+    pub output_bytes: u64,
+    pub dry_run: bool,
+}
+
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct PutStats {
     pub version: u64,
@@ -351,7 +429,7 @@ impl Store {
         if !backend.create_if_absent(CONFIG_KEY, &cfg_bytes)? {
             return Err(Error::AlreadyExists(backend.describe()));
         }
-        let m0 = Manifest { format: manifest::FORMAT, seq: 0, ts_ms: now_ms(), writer: "init".into(), segments: vec![] };
+        let m0 = Manifest { format: manifest::FORMAT, seq: 0, ts_ms: now_ms(), writer: "init".into(), segments: vec![], op: String::new() };
         backend.create_if_absent(&manifest::manifest_key(0), &manifest::encode(&m0))?;
         Self::open(backend)
     }
@@ -409,6 +487,9 @@ impl Store {
             verify_reads: true,
             writer_id: format!("{}-{:08x}", std::process::id(), rand::random::<u32>()),
             lease: DEFAULT_LEASE,
+            pending: Mutex::new(None),
+            ops: AtomicU64::new(0),
+            recon: ReconcileCounters::default(),
         };
         s.refresh()?;
         Ok(s)
@@ -518,6 +599,192 @@ impl Store {
     }
 
     // ---------------------------------------------------------------- checkpoints, pins, compaction and GC
+
+    // ---------------------------------------------------------------- publication and reconciliation (Phase 1.5, R-5)
+
+    fn next_op(&self) -> String {
+        format!("{}/{}/{:016x}", self.writer_id, self.ops.fetch_add(1, Ordering::Relaxed), rand::random::<u64>())
+    }
+
+    /// Publish `m` (its `seq` must be the next sequence number) and decide the outcome.
+    ///
+    /// Returns `Ok` only if the manifest is published, durable and not behind the GC boundary.
+    /// Otherwise the error is `Aborted` (nothing published, ever) or `Indeterminate`. Any other
+    /// error type is impossible after the create was attempted.
+    fn publish(&self, m: &mut Manifest, first_upload: Option<std::time::Instant>) -> Result<()> {
+        m.op = self.next_op();
+        let key = manifest::manifest_key(m.seq);
+        let bytes = manifest::encode(m);
+        let mut p = Pending { seq: m.seq, op: m.op.clone(), bytes, first_upload, published: false };
+        let before = self.recon.ambiguous.load(Ordering::Relaxed);
+        let out = match self.backend.create_if_absent(&key, &p.bytes) {
+            Ok(true) => {
+                p.published = true;
+                self.confirm_fence(&p)
+            }
+            // The key existed before our request: EEXIST locally, and on S3 a non-ambiguous 412
+            // or a write-id read-back (`S3Backend::create_if_absent`). It is not ours, and keys
+            // are immutable, so ours can never land there.
+            Ok(false) => Publication::Aborted(format!("manifest {} already exists: another writer committed concurrently", p.seq)),
+            Err(e) => {
+                self.recon.ambiguous.fetch_add(1, Ordering::Relaxed);
+                self.reconcile_publication(&mut p, Some(e))
+            }
+        };
+        // Ambiguous if the create or a fence read returned an error on the way.
+        let ambiguous = self.recon.ambiguous.load(Ordering::Relaxed) != before;
+        self.settle(out, p, ambiguous)
+    }
+
+    /// Observe `manifest/<seq>` for the pending operation.
+    fn observe(&self, p: &Pending) -> crate::outcome::Observed {
+        use crate::outcome::Observed;
+        match self.backend.get(&manifest::manifest_key(p.seq)) {
+            Ok(b) => match manifest::decode(&b) {
+                Ok(m) if m.seq == p.seq && m.op == p.op => Observed::Ours,
+                Ok(m) if m.seq == p.seq => Observed::Theirs,
+                Ok(m) => Observed::Unreadable(format!("holds seq {}", m.seq)),
+                Err(e) => Observed::Unreadable(e.to_string()),
+            },
+            Err(Error::NotFound(_)) => Observed::Absent,
+            Err(e) => Observed::ReadFailed(e.to_string()),
+        }
+    }
+
+    /// Decide the outcome of a create that did not return `Ok(true)`.
+    fn reconcile_publication(&self, p: &mut Pending, err: Option<Error>) -> Publication {
+        use crate::outcome::{decide, Decision};
+        // A failed fsync after the link: published, but durability is unproven, and a retried
+        // fsync would not prove it (see `Error::Sync`). Never upgraded to success.
+        if let Some(Error::Sync(e)) = &err {
+            return match self.observe(p) {
+                crate::outcome::Observed::Ours => Publication::Unproven(format!("manifest {} published but its durability barrier failed: {e}", p.seq)),
+                crate::outcome::Observed::Theirs => Publication::Aborted("another operation published this sequence number".into()),
+                o => Publication::Unknown(format!("durability barrier failed ({e}); manifest state: {o:?}")),
+            };
+        }
+        let settles = self.backend.create_settles_on_return();
+        let mut redriven = false;
+        loop {
+            let lease_ok = p.first_upload.map(|t| t.elapsed() <= self.lease).unwrap_or(true);
+            let obs = self.observe(p);
+            match decide(&obs, settles, lease_ok, redriven) {
+                Decision::Published => {
+                    if let Err(e) = self.backend.sync_key(&manifest::manifest_key(p.seq)) {
+                        return Publication::Unproven(format!("manifest {} published; making it durable failed: {e}", p.seq));
+                    }
+                    p.published = true;
+                    return self.confirm_fence(p);
+                }
+                Decision::Aborted(why) => return Publication::Aborted(format!("manifest {}: {why}", p.seq)),
+                Decision::Unknown(why) => return Publication::Unknown(format!("manifest {}: {why}", p.seq)),
+                Decision::Redrive => {
+                    redriven = true;
+                    self.recon.redrives.fetch_add(1, Ordering::Relaxed);
+                    // The identical conditional create. `Ok(false)` and errors fall through to
+                    // the next observation.
+                    if let Ok(true) = self.backend.create_if_absent(&manifest::manifest_key(p.seq), &p.bytes) {
+                        p.published = true;
+                        return self.confirm_fence(p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The SlateDB RFC 0026 fence for a published manifest: it counts only if the GC boundary,
+    /// read after the create, is below it. The read is idempotent, so it is retried.
+    fn confirm_fence(&self, p: &Pending) -> Publication {
+        let mut last = String::new();
+        for attempt in 0..3 {
+            if attempt == 1 {
+                self.recon.ambiguous.fetch_add(1, Ordering::Relaxed);
+            }
+            let r = crate::fault::hit("store.commit.after_manifest").map_err(Error::from).and_then(|_| self.gc_boundary());
+            match r {
+                Ok(Some(b)) if p.seq <= b => {
+                    // GC deleted manifests at or beyond this seq: this writer was stale. Newer
+                    // manifests exist, so readers never select this one, and none of them
+                    // references its segments.
+                    return Publication::Aborted(format!("manifest {} is at or behind the GC boundary {b}: this writer was stale; not acknowledged", p.seq));
+                }
+                Ok(_) => return Publication::Committed,
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Publication::Unknown(format!("manifest {} published; cannot read the GC boundary: {last}", p.seq))
+    }
+
+    fn settle(&self, out: Publication, p: Pending, ambiguous: bool) -> Result<()> {
+        match out {
+            Publication::Committed => {
+                if ambiguous {
+                    self.recon.committed.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            }
+            Publication::Aborted(why) => {
+                self.recon.aborted.fetch_add(1, Ordering::Relaxed);
+                // Adopt whatever is published (usually another writer's commit), so the next
+                // commit is based on it instead of conflicting.
+                let _ = self.refresh();
+                Err(Error::Aborted(why))
+            }
+            Publication::Unproven(why) => {
+                self.recon.unproven.fetch_add(1, Ordering::Relaxed);
+                let _ = self.refresh();
+                Err(Error::Indeterminate(format!("{why}; the store continues from the published state")))
+            }
+            Publication::Unknown(why) => {
+                self.recon.unknown.fetch_add(1, Ordering::Relaxed);
+                *self.pending.lock().unwrap() = Some(p);
+                Err(Error::Indeterminate(format!("{why}; further commits are refused until it is reconciled")))
+            }
+        }
+    }
+
+    /// Resolve a pending publication against authoritative state (Phase 1.5, R-5).
+    ///
+    /// `Ok` if nothing is pending, or once the pending operation is known to be committed,
+    /// aborted or published-unproven. The store's state then equals the published state.
+    /// `Err(Indeterminate)` while the outcome is still unknown. `begin` calls this first.
+    pub fn reconcile(&self) -> Result<()> {
+        let mut g = self.pending.lock().unwrap();
+        let Some(mut p) = g.clone() else { return Ok(()) };
+        let out = if p.published { self.confirm_fence(&p) } else { self.reconcile_publication(&mut p, None) };
+        match out {
+            Publication::Unknown(why) => {
+                *g = Some(p);
+                Err(Error::Indeterminate(format!("{why}; further commits are refused until it is reconciled")))
+            }
+            out => {
+                match out {
+                    Publication::Committed => self.recon.committed.fetch_add(1, Ordering::Relaxed),
+                    Publication::Aborted(_) => self.recon.aborted.fetch_add(1, Ordering::Relaxed),
+                    _ => self.recon.unproven.fetch_add(1, Ordering::Relaxed),
+                };
+                *g = None;
+                drop(g);
+                self.refresh()?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Reconciliation counters and the pending sequence number, if any.
+    pub fn reconcile_stats(&self) -> ReconcileStats {
+        let c = &self.recon;
+        let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        ReconcileStats {
+            ambiguous: g(&c.ambiguous),
+            committed: g(&c.committed),
+            aborted: g(&c.aborted),
+            unproven: g(&c.unproven),
+            unknown: g(&c.unknown),
+            redrives: g(&c.redrives),
+            pending_seq: self.pending.lock().unwrap().as_ref().map(|p| p.seq),
+        }
+    }
 
     fn gc_boundary(&self) -> Result<Option<u64>> {
         Ok(self.backend.list("gc/")?.iter().filter_map(|k| k.strip_prefix("gc/boundary-")?.parse::<u64>().ok()).max())
@@ -636,6 +903,7 @@ impl Store {
     /// to delete after the grace period, so active readers are never disrupted.
     pub fn compact(&self, opts: &CompactOptions) -> Result<CompactReport> {
         use std::collections::HashSet;
+        self.reconcile()?;
         self.refresh()?;
         let pins = self.active_pins()?;
         let (base_manifest, protected_seqs, retained_records, snapshots_list, live_chunks, versions_before, versions_after, chunks_before) = {
@@ -922,25 +1190,125 @@ impl Store {
             return Err(Error::Conflict("writer lease expired during compaction; retry".into()));
         }
 
-        let m = Manifest {
+        let mut m = Manifest {
             format: manifest::FORMAT,
             seq: new_seq,
             ts_ms: now_ms(),
             writer: self.writer_id.clone(),
             segments: new_segs,
+            op: String::new(),
         };
-        if !self.backend.create_if_absent(&manifest::manifest_key(new_seq), &manifest::encode(&m))? {
-            return Err(Error::Conflict(format!("manifest {new_seq} already exists: concurrent commit during compaction")));
-        }
-        if let Some(b) = self.gc_boundary()? {
-            if new_seq <= b {
-                return Err(Error::Conflict(format!("manifest {new_seq} is at or behind GC boundary {b}: stale compactor")));
-            }
-        }
+        self.publish(&mut m, first_upload)?;
 
         rep.manifest_seq = new_seq;
         rep.segments_after = m.segments.len() as u64;
         rep.bytes_after = m.segments.iter().map(|s| s.bytes).sum();
+        self.refresh()?;
+        Ok(rep)
+    }
+
+    /// Merge adjacent runs of small segments in place (Phase 1.5, R-9). See [`crate::maintenance`].
+    ///
+    /// Frames are copied verbatim (no recompression). Each output segment holds its members'
+    /// frames and catalog records in manifest order, with every record's sequence number made
+    /// explicit, so the catalog rebuilt from the new manifest equals the old one. Retention is
+    /// unchanged: no version is dropped. The merged-away segments are left for `gc`, which keeps
+    /// them for the grace period because the superseded manifest references them.
+    pub fn merge_segments(&self, o: &crate::maintenance::MergeOptions) -> Result<MergeReport> {
+        self.reconcile()?;
+        self.refresh()?;
+        let base = self.state.read().unwrap().manifest.clone();
+        let sizes: Vec<u64> = base.segments.iter().map(|r| r.bytes).collect();
+        let groups = crate::maintenance::plan(&sizes, o, self.cfg.segment_target);
+        let mut rep = MergeReport {
+            manifest_seq: base.seq,
+            segments_before: base.segments.len() as u64,
+            segments_after: crate::maintenance::after(base.segments.len(), &groups) as u64,
+            groups: groups.len() as u64,
+            input_bytes: groups.iter().map(|g| sizes[g.clone()].iter().sum::<u64>()).sum(),
+            dry_run: o.dry_run,
+            ..Default::default()
+        };
+        if groups.is_empty() || o.dry_run {
+            return Ok(rep);
+        }
+        let new_seq = base.seq + 1;
+        let mut first_upload: Option<std::time::Instant> = None;
+        let mut outputs: Vec<SegRef> = Vec::with_capacity(groups.len());
+        for g in &groups {
+            let members = &base.segments[g.clone()];
+            let tmp = self.backend.staging_dir().join(format!("mrg-{}-{}.nseg.tmp", self.writer_id, rand::random::<u64>()));
+            let mut w = SegmentWriter::create(&tmp)?;
+            let res = (|| -> Result<(String, u64, u64)> {
+                let mut recs: Vec<Record> = Vec::new();
+                for r in members {
+                    let key = segment::segment_key(&r.id);
+                    let ft = self.read_footer(&key, &r.id)?;
+                    // one read of the frame area, then frames are copied in entry order
+                    let end = ft.entries.iter().map(|e| e.off + e.clen as u64).max().unwrap_or(8);
+                    let mut area = vec![0u8; (end - 8) as usize];
+                    self.backend.read_at(&key, 8, &mut area)?;
+                    let frame = |e: &segment::Entry| &area[(e.off - 8) as usize..(e.off - 8 + e.clen as u64) as usize];
+                    let mut i = 0;
+                    while i < ft.entries.len() {
+                        let e = ft.entries[i];
+                        if e.codec == Codec::ZstdGroup {
+                            let mut j = i + 1;
+                            while j < ft.entries.len() && ft.entries[j].codec == Codec::ZstdGroup && ft.entries[j].off == e.off && ft.entries[j].clen == e.clen {
+                                j += 1;
+                            }
+                            let m: Vec<(Hash32, u32)> = ft.entries[i..j].iter().map(|x| (x.id, x.ulen)).collect();
+                            w.append_group(&m, frame(&e))?;
+                            i = j;
+                        } else {
+                            w.append(e.id, e.codec, frame(&e), e.ulen)?;
+                            i += 1;
+                        }
+                    }
+                    for rec in record::decode(&ft.records)? {
+                        recs.push(match rec {
+                            Record::Put(mut p) => {
+                                p.orig_seq.get_or_insert(r.seq);
+                                Record::Put(p)
+                            }
+                            Record::Delete { ns, key, version, ts_ms, orig_seq } => Record::Delete { ns, key, version, ts_ms, orig_seq: Some(orig_seq.unwrap_or(r.seq)) },
+                            snap @ Record::Snapshot { .. } => snap,
+                        });
+                    }
+                }
+                let n = w.len() as u64;
+                let (path, id, len) = w.finish(&record::encode(&recs))?;
+                crate::fault::hit("store.merge.before_upload")?;
+                self.backend.put_file(&segment::segment_key(&id), &path)?;
+                Ok((id, len, n))
+            })();
+            let (id, len, n) = match res {
+                Ok(x) => x,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+            };
+            first_upload.get_or_insert_with(std::time::Instant::now);
+            rep.output_bytes += len;
+            let seq = members.iter().map(|r| r.seq).max().unwrap_or(new_seq);
+            outputs.push(SegRef { id, bytes: len, chunks: n, seq });
+        }
+        if first_upload.map(|t| t.elapsed() > self.lease).unwrap_or(false) {
+            return Err(Error::Conflict("writer lease expired during merge; retry".into()));
+        }
+        let mut segs = Vec::with_capacity(rep.segments_after as usize);
+        let mut next = 0;
+        for (g, out) in groups.iter().zip(outputs) {
+            segs.extend_from_slice(&base.segments[next..g.start]);
+            segs.push(out);
+            next = g.end;
+        }
+        segs.extend_from_slice(&base.segments[next..]);
+        let mut m = Manifest { format: manifest::FORMAT, seq: new_seq, ts_ms: now_ms(), writer: self.writer_id.clone(), segments: segs, op: String::new() };
+        crate::fault::hit("store.merge.before_manifest")?;
+        self.publish(&mut m, first_upload)?;
+        rep.manifest_seq = new_seq;
         self.refresh()?;
         Ok(rep)
     }
@@ -1038,7 +1406,13 @@ impl Store {
             let (_, l2, k2) = collect_live()?;
             (l2, keep.into_iter().chain(k2).collect())
         };
+        let budget = if o.max_deletes == 0 { usize::MAX } else { o.max_deletes };
+        let mut deletes = 0usize;
         for k in candidates {
+            if deletes >= budget {
+                rep.deferred += 1;
+                continue;
+            }
             if live2.contains(&k) {
                 continue;
             }
@@ -1059,6 +1433,7 @@ impl Store {
             }
             rep.orphan_segments_deleted += 1;
             rep.orphan_bytes += bytes;
+            deletes += 1;
         }
         // Clean up expired pin files.
         for k in self.backend.list("pin/")? {
@@ -1077,7 +1452,12 @@ impl Store {
         let mut seqs: Vec<u64> = self.backend.list("manifest/")?.iter().filter_map(|k| manifest::parse_seq(k)).collect();
         seqs.sort();
         let cutoff = m.seq.saturating_sub(o.keep_manifests.max(2) as u64 - 1);
-        let doomed: Vec<u64> = seqs.into_iter().filter(|&s| s < cutoff && !pinned_seqs.contains(&s)).collect();
+        let mut doomed: Vec<u64> = seqs.into_iter().filter(|&s| s < cutoff && !pinned_seqs.contains(&s)).collect();
+        let room = budget.saturating_sub(deletes);
+        if doomed.len() > room {
+            rep.deferred += (doomed.len() - room) as u64;
+            doomed.truncate(room); // ascending: the oldest are deleted first
+        }
         if let (Some(&hi), false) = (doomed.last(), o.dry_run) {
             // Fence first: stale writers that later re-create a deleted sequence number are rejected.
             self.backend.create_if_absent(&format!("gc/boundary-{hi:020}"), b"boundary")?;
@@ -1360,6 +1740,9 @@ impl Store {
     pub fn begin(&self) -> Result<Txn<'_>> {
         // The OS lock taken by `open_local_writer` is advisory; the exclusive manifest create in
         // `commit` is the hard single-writer guarantee and fences any writer that bypasses it.
+        // Phase 1.5 (R-5): a transaction assigns versions from the current state, so an earlier
+        // publication whose outcome is unknown must be resolved first.
+        self.reconcile()?;
         Ok(Txn { store: self, seg: None, seg_index: 0, sealed: Vec::new(), pending: IdMap::default(), records: Vec::new(),
             next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new(), first_upload: None })
     }
@@ -1950,19 +2333,13 @@ impl<'a> Txn<'a> {
             m.segments.push(SegRef { id: id.clone(), bytes: *bytes, chunks: *chunks, seq });
         }
         crate::fault::hit("store.commit.before_manifest")?;
-        if !self.store.backend.create_if_absent(&manifest::manifest_key(seq), &manifest::encode(&m))? {
-            return Err(Error::Conflict(format!("manifest {seq} already exists: another writer committed concurrently")));
+        if self.store.pending.lock().unwrap().is_some() {
+            return Err(Error::Aborted("an earlier publication of this store is unresolved; this transaction was not published".into()));
         }
-        // GC boundary fence (cf. SlateDB RFC 0026): if GC already deleted manifests at or beyond this
-        // sequence, the create above may have succeeded only because the key was garbage-collected.
-        // Such a write must not be acknowledged. (The stray manifest is below the newest one, so
-        // readers never select it.)
-        if let Some(b) = self.store.gc_boundary()? {
-            if seq <= b {
-                return Err(Error::Conflict(format!("manifest {seq} is at or behind the GC boundary {b}: this writer was stale; not acknowledged")));
-            }
-        }
-        crate::fault::hit("store.commit.after_manifest")?;
+        // Publication, reconciliation of an ambiguous create, and the GC boundary fence
+        // (SlateDB RFC 0026) all happen in `publish`. From here on the only possible results are
+        // committed (`Ok`), `Aborted` and `Indeterminate` (Phase 1.5, R-5).
+        self.store.publish(&mut m, self.first_upload)?;
         // Acknowledged. Apply to in-memory state (no further I/O can fail the commit).
         let first_seg;
         {

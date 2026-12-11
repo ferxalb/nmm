@@ -1,0 +1,3 @@
+thread 'same_store_commits_again_after_an_ambiguous_commit_error' (24810) panicked at crates/nmm-core/tests/reconcile.rs:53:52:
+backend.create_if_absent.after_link Eio: next commit on the same instance failed: write conflict: manifest 2 already exists: another writer committed concurrently
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
