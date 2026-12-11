@@ -1188,6 +1188,55 @@ impl Store {
         Ok(buf[(off - base) as usize..(end - base) as usize].to_vec())
     }
 
+    /// Random-access read of a small byte range whose exact content hash is already known
+    /// (`expect` = first 16 bytes of unkeyed BLAKE3 of exactly those bytes, as the index records
+    /// for every fragment it derived from chunk-verified store bytes).
+    ///
+    /// Each overlapping frame is decoded only up to the last byte needed (`decompress_prefix`), on
+    /// the calling thread, with no whole-chunk hashing. Integrity: the delivered bytes are verified
+    /// against `expect`. On a mismatch (corrupt frame, or an index entry that disagrees with the
+    /// store) this falls back to [`read_range`], which verifies every whole chunk against its
+    /// content ID, so the bytes returned are always verified one way or the other. With
+    /// `verify_reads` off, no hash is computed (same contract as `read_range`).
+    pub fn read_fragment(&self, o: &ObjectInfo, off: u64, len: u64, expect: &[u8; 16]) -> Result<Vec<u8>> {
+        let end = off.saturating_add(len).min(o.size);
+        if off >= end {
+            return Ok(Vec::new());
+        }
+        let first = o.starts.partition_point(|&s| s <= off) - 1;
+        let last = o.starts.partition_point(|&s| s < end) - 1;
+        let locs = self.locate(&o.chunks[first..=last])?;
+        let mut out = Vec::with_capacity((end - off) as usize);
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut src: Vec<u8> = Vec::new();
+        let attempt = (|| -> Result<()> {
+            for (i, (seg, l)) in locs.iter().enumerate() {
+                let cstart = o.starts[first + i];
+                let lo = off.max(cstart) - cstart;
+                let hi = end.min(cstart + l.ulen as u64) - cstart;
+                let (frame_lo, frame_hi) = if l.codec == Codec::ZstdGroup { (l.inner as u64 + lo, l.inner as u64 + hi) } else { (lo, hi) };
+                src.resize(l.clen as usize, 0);
+                self.backend.read_at(seg, l.off, &mut src)?;
+                if l.codec == Codec::Raw {
+                    let s = src.get(frame_lo as usize..frame_hi as usize).ok_or_else(|| Error::corrupt("raw frame extent"))?;
+                    out.extend_from_slice(s);
+                } else {
+                    scratch.resize(frame_hi as usize, 0);
+                    codec::decompress_prefix(l.codec, &src, &mut scratch)?;
+                    out.extend_from_slice(&scratch[frame_lo as usize..]);
+                }
+            }
+            Ok(())
+        })();
+        if !self.verify_reads && attempt.is_ok() {
+            return Ok(out);
+        }
+        if attempt.is_ok() && blake3::hash(&out).as_bytes()[..16] == expect[..] {
+            return Ok(out);
+        }
+        self.read_range(o, off, len)
+    }
+
     /// Decode a contiguous run of chunks into `out` (sum of lengths). Adjacent frames within the
     /// same segment are coalesced into one positioned read; frames decode in parallel.
     pub fn read_chunks_into(&self, refs: &[ChunkRef], out: &mut [u8]) -> Result<()> {
@@ -1226,7 +1275,7 @@ impl Store {
         for &(a, b) in &runs {
             per_run.push(it.by_ref().take(b - a).collect());
         }
-        runs.into_par_iter().zip(per_run.into_par_iter()).try_for_each(|((a, b), dsts)| -> Result<()> {
+        let work = |((a, b), dsts): ((usize, usize), Vec<&mut [u8]>)| -> Result<()> {
             let (seg, l0) = &locs[a];
             if is_grp(l0) {
                 let mut src = vec![0u8; l0.clen as usize];
@@ -1258,7 +1307,13 @@ impl Store {
                 p += l.clen as usize;
             }
             Ok(())
-        })
+        };
+        // A single run (the common case for small range reads) runs on the calling thread: handing
+        // it to the rayon pool costs a cross-thread wake-up and wait for no parallelism (Phase 1.2).
+        if runs.len() == 1 {
+            return work((runs[0], per_run.pop().unwrap()));
+        }
+        runs.into_par_iter().zip(per_run.into_par_iter()).try_for_each(work)
     }
 
     /// Stream a full object to `w` with bounded memory (≈ `batch_bytes` of decoded data in flight).

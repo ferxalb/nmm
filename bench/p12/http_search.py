@@ -123,7 +123,7 @@ def main():
                     lat.append(dt)
                     eng.append(r["timings"]["total_us"] / 1e3)
                     hl = [[h["key"], h["version"], h["offset"], h["len"], round(h["score"], 4),
-                           hashlib.sha256(h["text"].encode()).hexdigest()[:16] if h.get("text") is not None else None] for h in r["hits"]]
+                           hashlib.sha256(h["text"].encode()).hexdigest()[:16] if h.get("text") is not None else None, h["also_in"], h["ref"]] for h in r["hits"]]
                     hits.append(hl)
                     succ += any(h[0] == item["key"] for h in hl)
                 res[mode] = {"http_latency": summ(lat), "engine_latency": summ(eng), "known_item_success_at_k": succ / len(qs), "hits": hits}

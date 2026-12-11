@@ -202,3 +202,71 @@ fn interrupted_compaction_and_gc_at_every_io_boundary() {
         expect(&Store::open_local(d.path()).unwrap(), &format!("enospc {space}"));
     }
 }
+
+/// Phase 1.2 fetch path: `read_fragment` returns exactly `read_range`'s bytes for every codec
+/// (raw, zstd, grouped frames) and every range shape (inside one chunk, spanning chunks, at frame
+/// boundaries); a wrong expected hash falls back to whole-chunk verification (still exact bytes);
+/// a corrupt frame is an error, never wrong bytes.
+#[test]
+fn read_fragment_is_exact_and_verified_for_every_codec() {
+    use nmm_core::NsPolicy;
+    for grouped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        Store::init_local(d.path(), cfg()).unwrap();
+        if grouped {
+            Store::set_policy(d.path(), "ns", NsPolicy { group_bytes: Some(256 << 10), ..Default::default() }).unwrap();
+        }
+        let s = Store::open_local_writer(d.path()).unwrap();
+        let mut rnd = vec![0u8; 40_000];
+        let mut x = 99u64;
+        for b in rnd.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as u8;
+        }
+        let objs: Vec<(String, Vec<u8>)> = vec![("d/text".into(), text(1, 200_000)), ("d/rand".into(), rnd), ("d/text2".into(), text(2, 90_000))];
+        let mut t = s.begin().unwrap();
+        let items: Vec<nmm_core::BatchItem> = objs.iter().map(|(k, v)| nmm_core::BatchItem { key: k, data: v, meta: vec![] }).collect();
+        t.put_batch("ns", &items).unwrap();
+        t.commit().unwrap();
+        let mut x = 7u64;
+        for (k, v) in &objs {
+            let o = s.head("ns", k, Selector::Latest).unwrap();
+            let mut ranges: Vec<(u64, u64)> = vec![(0, 1), (0, 2048), (v.len() as u64 - 1, 1), (v.len() as u64 - 900, 900)];
+            for c in o.starts.iter().skip(1) {
+                ranges.push((c - 1, 2)); // straddles a chunk boundary
+                ranges.push((*c, 1500));
+            }
+            for _ in 0..40 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let off = x % v.len() as u64;
+                ranges.push((off, 1 + x % 4096));
+            }
+            for (off, len) in ranges {
+                let want = s.read_range(&o, off, len).unwrap();
+                let h: [u8; 16] = blake3::hash(&want).as_bytes()[..16].try_into().unwrap();
+                assert_eq!(s.read_fragment(&o, off, len, &h).unwrap(), want, "grouped={grouped} {k} {off}+{len}");
+                assert_eq!(s.read_fragment(&o, off, len, &[0u8; 16]).unwrap(), want, "fallback path");
+            }
+        }
+        // Corrupt one byte inside a compressed frame: errors (via fallback verification), never wrong bytes.
+        drop(s);
+        let seg = std::fs::read_dir(d.path().join("seg")).unwrap().next().unwrap().unwrap().path();
+        let mut b = std::fs::read(&seg).unwrap();
+        b[20] ^= 0x40;
+        std::fs::write(&seg, &b).unwrap();
+        let s = Store::open_local(d.path()).unwrap();
+        let o = s.head("ns", "d/text", Selector::Latest).unwrap();
+        let want = text(1, 200_000);
+        for off in [0u64, 10, 100] {
+            let h: [u8; 16] = blake3::hash(&want[off as usize..off as usize + 64]).as_bytes()[..16].try_into().unwrap();
+            match s.read_fragment(&o, off, 64, &h) {
+                Ok(got) => assert_eq!(got, &want[off as usize..off as usize + 64], "grouped={grouped}: wrong bytes returned"),
+                Err(_) => {}
+            }
+        }
+    }
+}

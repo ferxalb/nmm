@@ -80,6 +80,12 @@ struct NsSide {
     frag_head: Vec<u32>,
     by_hash: HashMap<[u8; 16], u32>,
     occs: Vec<Occ>,
+    /// Per-key cache of the latest visible version (Phase 1.2), parallel to `key_names`:
+    /// `epoch:32 | absent:1 | version:31`, valid only while `epoch` equals the partition's current
+    /// visibility epoch (see `NsPartition::vis_epoch`). 0 = unknown. Lets `search` resolve
+    /// fragments with thousands of occurrences with one `Store::head` per key per store state
+    /// instead of one per occurrence.
+    vis: Vec<std::sync::atomic::AtomicU64>,
 }
 
 const T_KEY: u8 = 2;
@@ -94,6 +100,7 @@ impl NsSide {
         let i = self.key_names.len() as u32;
         self.key_names.push(key.to_string());
         self.key_ids.insert(key.to_string(), i);
+        self.vis.push(std::sync::atomic::AtomicU64::new(0));
         log.u8(T_KEY);
         log.str(key);
         i
@@ -114,6 +121,7 @@ impl NsSide {
                     let i = self.key_names.len() as u32;
                     self.key_ids.insert(s.clone(), i);
                     self.key_names.push(s);
+                    self.vis.push(std::sync::atomic::AtomicU64::new(0));
                 }
                 T_FRAG => {
                     let h: [u8; 16] = d.take(16)?.try_into().unwrap();
@@ -164,6 +172,27 @@ struct NsPartition {
     side: RwLock<NsSide>,
     log: Mutex<File>,
     payload: Mutex<Payload>,
+    /// (store seq the visibility cache describes, its epoch). A new store seq starts a new epoch,
+    /// invalidating every cached entry at once.
+    vis_epoch: Mutex<(u64, u32)>,
+}
+
+impl NsPartition {
+    fn epoch_for(&self, store_seq: u64, side: &NsSide) -> u32 {
+        let mut g = self.vis_epoch.lock().unwrap();
+        if g.0 != store_seq || g.1 == 0 {
+            g.0 = store_seq;
+            g.1 = g.1.wrapping_add(1);
+            if g.1 == 0 {
+                // epoch counter wrapped: forget everything so no stale entry can match again
+                for v in &side.vis {
+                    v.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
+                g.1 = 1;
+            }
+        }
+        g.1
+    }
 }
 
 impl NsPartition {
@@ -212,6 +241,7 @@ impl NsPartition {
             side: RwLock::new(side),
             log: Mutex::new(log),
             payload: Mutex::new(payload),
+            vis_epoch: Mutex::new((u64::MAX, 0)),
         })
     }
 }
@@ -707,9 +737,15 @@ impl Index {
         let mut examined = 0u64;
         let mut timings = Timings::default();
         let mut seen_fno = std::collections::HashSet::new();
+        // Phase 1.1 rule kept deliberately: starting nearer k (k + max(k/2,4)) cut refs-only p95 by
+        // 18-24% but changed which equal-score documents survive the top-k boundary (Block-Max WAND
+        // prunes on score <= threshold), altering 4/4000 tuning-set hit lists. Rejected (REGRESSIONS.md).
         let mut limit = (q.k * 4).max(16);
         let mut budget_skips = 0usize;
         let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
+        // Visibility fast path: Latest selector, no time filters (prefix is checked per key).
+        let fast = matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
+        let epoch = if fast { part.epoch_for(store_seq, &side) } else { 0 };
 
         'outer: loop {
             let ti = Instant::now();
@@ -730,35 +766,11 @@ impl Index {
                 }
                 examined += 1;
                 let tr = Instant::now();
-                let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
-                let mut also = 0u32;
-                let mut oi = side.frag_head[fno as usize];
-                while oi != u32::MAX {
-                    let o = side.occs[oi as usize];
-                    oi = o.next;
-                    let key = &side.key_names[o.key as usize];
-                    if let Some(p) = &q.prefix {
-                        if !key.starts_with(p.as_str()) {
-                            continue;
-                        }
-                    }
-                    let Ok(info) = store.head(&q.ns, key, q.sel) else { continue };
-                    if info.version != o.version
-                        || q.since_ms.is_some_and(|s| info.ts_ms < s)
-                        || q.until_ms.is_some_and(|u| info.ts_ms > u)
-                    {
-                        continue;
-                    }
-                    match &first {
-                        None => first = Some((o, info)),
-                        Some((f, _)) => {
-                            also += 1;
-                            if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
-                                first = Some((o, info));
-                            }
-                        }
-                    }
-                }
+                let cached = if fast { resolve_latest_cached(store, &q.ns, &side, fno, epoch, q.prefix.as_deref()) } else { None };
+                let (first, also) = match cached {
+                    Some(r) => r,
+                    None => resolve_slow(store, q, &side, fno),
+                };
                 timings.resolve_us += tr.elapsed().as_micros() as u64;
                 let Some((o, info)) = first else { continue };
                 if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
@@ -771,7 +783,9 @@ impl Index {
                 }
                 let tf = Instant::now();
                 let text = if q.fetch || q.exact {
-                    let b = store.read_range(&info, o.off, o.len as u64)?;
+                    // Prefix decode + exact verification against the fragment's BLAKE3 (falls back
+                    // to whole-chunk verification on any mismatch): see Store::read_fragment.
+                    let b = store.read_fragment(&info, o.off, o.len as u64, &side.frag_hash[fno as usize])?;
                     Some(String::from_utf8_lossy(&b).into_owned())
                 } else {
                     None
@@ -865,4 +879,90 @@ mod p12_tests {
         let a2 = ix.get_or_open_ns("a", false).unwrap().unwrap();
         assert!(Arc::ptr_eq(&a1, &a2), "a second NsPartition instance was opened for a live namespace");
     }
+}
+
+type Resolved = (Option<(Occ, Arc<ObjectInfo>)>, u32);
+
+/// Phase 1.1 resolution (any selector/filters): one `Store::head` per occurrence. Primary =
+/// smallest `(key, offset)` among visible occurrences; `also_in` = the other visible ones.
+fn resolve_slow(store: &Store, q: &Query, side: &NsSide, fno: u32) -> Resolved {
+    let mut first: Option<(Occ, Arc<ObjectInfo>)> = None;
+    let mut also = 0u32;
+    let mut oi = side.frag_head[fno as usize];
+    while oi != u32::MAX {
+        let o = side.occs[oi as usize];
+        oi = o.next;
+        let key = &side.key_names[o.key as usize];
+        if let Some(p) = &q.prefix {
+            if !key.starts_with(p.as_str()) {
+                continue;
+            }
+        }
+        let Ok(info) = store.head(&q.ns, key, q.sel) else { continue };
+        if info.version != o.version || q.since_ms.is_some_and(|s| info.ts_ms < s) || q.until_ms.is_some_and(|u| info.ts_ms > u) {
+            continue;
+        }
+        match &first {
+            None => first = Some((o, info)),
+            Some((f, _)) => {
+                also += 1;
+                if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
+                    first = Some((o, info));
+                }
+            }
+        }
+    }
+    (first, also)
+}
+
+/// Same result as [`resolve_slow`] for `Selector::Latest` without time filters, using the
+/// per-key visibility cache. Returns `None` to request the slow path (a commit raced with the
+/// query and the primary's cached version no longer matches the store).
+fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch: u32, prefix: Option<&str>) -> Option<Resolved> {
+    use std::sync::atomic::Ordering::Relaxed;
+    const ABSENT: u64 = 1 << 31;
+    const VMASK: u64 = ABSENT - 1;
+    let visible = |kid: u32, key: &str| -> Option<u64> {
+        let slot = &side.vis[kid as usize];
+        let e = slot.load(Relaxed);
+        if (e >> 32) as u32 == epoch {
+            return if e & ABSENT != 0 { None } else { Some(e & VMASK) };
+        }
+        let v = store.head(ns, key, Selector::Latest).ok().map(|i| i.version);
+        match v {
+            Some(x) if x < VMASK => slot.store(((epoch as u64) << 32) | x, Relaxed),
+            Some(_) => {} // too large to cache: always ask the store
+            None => slot.store(((epoch as u64) << 32) | ABSENT, Relaxed),
+        }
+        v
+    };
+    let mut first: Option<Occ> = None;
+    let mut also = 0u32;
+    let mut oi = side.frag_head[fno as usize];
+    while oi != u32::MAX {
+        let o = side.occs[oi as usize];
+        oi = o.next;
+        let key = &side.key_names[o.key as usize];
+        if prefix.is_some_and(|p| !key.starts_with(p)) {
+            continue;
+        }
+        if visible(o.key, key) != Some(o.version) {
+            continue;
+        }
+        match &first {
+            None => first = Some(o),
+            Some(f) => {
+                also += 1;
+                if (key.as_str(), o.off) < (side.key_names[f.key as usize].as_str(), f.off) {
+                    first = Some(o);
+                }
+            }
+        }
+    }
+    let Some(o) = first else { return Some((None, 0)) };
+    let info = store.head(ns, &side.key_names[o.key as usize], Selector::Latest).ok()?;
+    if info.version != o.version {
+        return None; // raced with a commit: let the slow path decide
+    }
+    Some((Some((o, info)), also))
 }
