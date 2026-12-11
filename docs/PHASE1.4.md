@@ -49,7 +49,7 @@ open.
 | C5 ASan / TSan | PASS | TSan: 59/59 tests in `nmm-core` and `nmm-index`; 8 reports, all in third-party `oneshot` (fence synchronization, classified as false positives). ASan: 7 fuzz targets, 0 errors. §C5 |
 | C6 SIGKILL at commit boundaries | PASS | 37/42 kills landed (5 late checkpoint hits not reached in 60 s, covered by the supplement). 95,115 acknowledged PUTs, **0 lost**, 0 verify errors before and after GC. §C6. |
 | P1-A decomposition | PASS (partial scope) | `cache.rs`, `budget.rs`, `sync.rs` and `fault.rs` extracted. Lock order defined. `store.rs` not split (justified in ENGINEERING.md §5). |
-| P1-B device characterization | ⟨P1B⟩ | §P1-B |
+| P1-B device characterization | DONE (characterization) | fio 5 reps plus a commit-path probe. fdatasync about 90 µs, publication 0.2–0.3 ms, cold 4 KiB read about 45 µs. I/O is not the bottleneck. A per-commit flush this fast suggests a host write cache (power-loss durability is unverifiable here). | §P1-B |
 | P1-C open-loop overload | DONE (characterization); 1 defect found and fixed (H1) | Below capacity p99 ≤ 32 ms. At 120–200 % goodput holds at 1,228–1,318 req/s, and recovery is immediate. No 503 at any load (queue never full, O5). §P1-C |
 | P1-D 10M fragments, competitors, LongMemEval | NOT-RUN | §P1-D |
 | P1-E remote and portability | BLOCKED (real R2/S3: no authorized credentials); portability PARTIAL | aarch64 Linux under qemu: 77 pass, 0 fail (2 `s3_real` early returns not counted as runs). Windows: compiled, not executed. macOS: not compiled. §P1-E |
@@ -375,7 +375,38 @@ format change.
 
 ### P1-B — storage I/O characterization
 
-⟨P1B⟩
+`bench/p14/fio.sh` (fio 3.36, 5 reps, on the ext4 filesystem that holds the stores) and
+`bench/p14/ioprobe.py` (5 reps; the syscall sequences of NMM's commit path, which fio cannot
+express). Figures are min / median / max over the reps. Raw data: `bench-results/p1.4/fio.tar.gz`.
+
+| job (NMM path) | throughput | latency |
+|---|---|---|
+| fio `seqwrite-1m`, buffered, end fsync (segment and pack writes) | 488 / 1,538 / 1,766 MiB/s | clat p99 578 µs (median rep) |
+| fio `append-fdatasync`, 4 KiB (side log, small commits) | 9,526 / 9,942 / 11,571 IOPS | fdatasync p50 78–96 µs, p99 132–181 µs |
+| fio `randread-4k-direct`, QD1 (cold chunk reads) | 23,712 / 25,166 / 26,003 IOPS | clat p50 37–40 µs, p99 64–73 µs |
+| fio `randread-4k-qd16`, libaio (concurrent cold readers) | 154.5k / 156.9k / 178.1k IOPS | clat p50 73–86 µs, p99 226–264 µs |
+| fio `randwrite-4k-direct` (reference only, no NMM path) | 21,841 / 24,110 / 24,746 IOPS | clat p99 69–78 µs |
+| probe `append_fsync` (4 KiB + fdatasync) | — | p50 86–100 µs, p99 139–218 µs |
+| probe `publish_link` (tmp + fsync + link + unlink + dir fsync; manifest `create_if_absent`) | — | p50 192–325 µs, p99 281–786 µs |
+| probe `publish_rename` (tmp + fsync + rename + dir fsync; `put_file`, checkpoints) | — | p50 215–266 µs, p99 332–854 µs |
+| probe cold / warm 4 KiB pread | — | cold p50 37–49 µs; warm p50 1.0–1.3 µs |
+
+Findings [measured]:
+- **Durability is cheap here, and suspiciously so.** An fdatasync takes about 90 µs, which
+  points to a virtualized disk whose flush is acknowledged by a host-side cache. The
+  durability tested in this phase (C6 SIGKILL) is crash-of-process durability. Power-loss
+  durability depends on the host honouring flushes, which cannot be verified from inside the
+  VM (risk R-7).
+- **I/O is not the bottleneck of the measured workloads.** A publication costs about 0.2–0.3
+  ms against B2's p95 of about 10 ms. P1-C ran about 16,700 group commits in 18 minutes, so
+  the per-commit cost is dominated by writing the full manifest (0.75–1.5 MB, AUDIT O4), not
+  by the fsyncs.
+- **Cold reads cost about 40× warm reads** (≈ 45 µs against ≈ 1.2 µs). That matches the
+  cold-cache B2 supplement, which is 1–4 ms slower at p95 than warm.
+- Sequential write throughput varies widely between reps (488–1,766 MiB/s), as expected of a
+  shared virtual disk. A single run is not a capacity figure.
+
+No `perf` or PMU is available, so these are wall-clock measurements only (risk R-8).
 
 ### P1-C — open-loop load
 
