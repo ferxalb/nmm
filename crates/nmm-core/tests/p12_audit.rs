@@ -135,3 +135,70 @@ fn gc_grace_counts_from_supersession_not_segment_age() {
     assert!(r.orphan_segments_deleted > 0, "{r:?}");
     assert!(s.verify(true).unwrap().errors.is_empty());
 }
+
+/// D: compaction and GC interrupted at every mutating backend operation (and by disk exhaustion)
+/// leave a store whose latest state and every snapshot reconstruct exactly, with a clean deep
+/// verify, and a later uninterrupted compaction/GC still succeeds.
+#[test]
+fn interrupted_compaction_and_gc_at_every_io_boundary() {
+    use nmm_core::backend::{Backend, FaultBackend, LocalBackend};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    let build = |d: &std::path::Path| {
+        Store::init_local(d, cfg()).unwrap();
+        let s = Store::open_local_writer(d).unwrap();
+        for i in 0..6u64 {
+            let mut t = s.begin().unwrap();
+            t.put_bytes("ns", "a", &text(500 + i, 120_000), vec![]).unwrap();
+            t.put_bytes("ns", &format!("b{}", i % 3), &text(600 + i, 40_000), vec![]).unwrap();
+            if i == 2 {
+                t.snapshot("s2").unwrap();
+            }
+            t.commit().unwrap();
+        }
+        let mut t = s.begin().unwrap();
+        t.delete("ns", "b0").unwrap();
+        t.commit().unwrap();
+    };
+    let expect = |s: &Store, ctx: &str| {
+        assert_eq!(s.get_bytes("ns", "a", Selector::Latest).unwrap(), text(505, 120_000), "{ctx}");
+        assert!(s.head("ns", "b0", Selector::Latest).is_err(), "{ctx}: b0 resurrected");
+        let snap = s.snapshot_seq("s2").unwrap();
+        assert_eq!(s.get_bytes("ns", "a", Selector::AsOfSeq(snap)).unwrap(), text(501, 120_000), "{ctx}: snapshot");
+        assert!(s.verify(true).unwrap().errors.is_empty(), "{ctx}: verify");
+    };
+    let mut completed = false;
+    for fail_at in 0..64 {
+        let d = tempfile::tempdir().unwrap();
+        build(d.path());
+        let fb = Arc::new(FaultBackend::new(LocalBackend::open(d.path()).unwrap()));
+        let s = Store::open(fb.clone() as Arc<dyn Backend>).unwrap();
+        fb.fail_after_ops.store(fail_at, Ordering::SeqCst);
+        let r1 = s.compact(&CompactOptions { keep_versions: Some(1), prune_deleted: true, min_sparsity: 0.0, ..Default::default() });
+        let r2 = s.gc(&GcOptions { grace: Duration::ZERO, keep_manifests: 2, ..Default::default() });
+        drop(s);
+        let ctx = format!("fail_at={fail_at} compact={} gc={}", r1.is_ok(), r2.is_ok());
+        let s = Store::open_local_writer(d.path()).unwrap();
+        expect(&s, &ctx);
+        // Recovery: an uninterrupted pass converges.
+        s.compact(&CompactOptions { keep_versions: Some(1), prune_deleted: true, min_sparsity: 0.0, ..Default::default() }).unwrap();
+        s.gc(&GcOptions { grace: Duration::ZERO, keep_manifests: 2, ..Default::default() }).unwrap();
+        expect(&s, &format!("{ctx} after recovery"));
+        if r1.is_ok() && r2.is_ok() {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed, "never ran to completion: raise the fail_at range");
+    // Disk exhaustion during compaction.
+    for space in [0i64, 4 << 10, 64 << 10, 256 << 10] {
+        let d = tempfile::tempdir().unwrap();
+        build(d.path());
+        let fb = Arc::new(FaultBackend::new(LocalBackend::open(d.path()).unwrap()));
+        let s = Store::open(fb.clone() as Arc<dyn Backend>).unwrap();
+        fb.space_left.store(space, Ordering::SeqCst);
+        let _ = s.compact(&CompactOptions { keep_versions: Some(1), min_sparsity: 0.0, ..Default::default() });
+        drop(s);
+        expect(&Store::open_local(d.path()).unwrap(), &format!("enospc {space}"));
+    }
+}

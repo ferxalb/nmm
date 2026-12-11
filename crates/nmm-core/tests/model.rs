@@ -1,0 +1,271 @@
+//! Phase 1.2: randomized operation sequences checked against an independent reference model.
+//!
+//! The model is a plain map `(key) -> [(version, Option<bytes>, seq, ts)]` plus named snapshots
+//! and pins; it knows nothing about chunks, segments, frames or manifests. After every operation
+//! the store must agree with the model on every observable the retention contract guarantees:
+//! - `Latest` of every key (compaction/GC never change it),
+//! - `AsOfSeq(s)` of every key for every named snapshot and active pin `s`,
+//! - any version the store still reports via `Version(v)` returns exactly the model's bytes,
+//! - versions are strictly increasing per key and never reused,
+//! - deep verify is clean; reopen (with and without checkpoint) preserves all of the above.
+//! Seeds are deterministic; `NMM_MODEL_SEEDS` raises the number of sequences (default 64).
+
+use nmm_core::chunker::ChunkParams;
+use nmm_core::store::{Selector, Store, StoreConfig};
+use nmm_core::{CompactOptions, Error, GcOptions, NsPolicy};
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+struct V {
+    version: u64,
+    data: Option<Vec<u8>>,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct Model {
+    keys: BTreeMap<String, Vec<V>>,
+    snaps: BTreeMap<String, u64>,
+    pins: Vec<(String, u64)>,
+    seq: u64,
+}
+
+impl Model {
+    fn latest(&self, k: &str) -> Option<&Vec<u8>> {
+        self.keys.get(k)?.last()?.data.as_ref()
+    }
+    fn as_of(&self, k: &str, s: u64) -> Option<&Vec<u8>> {
+        self.keys.get(k)?.iter().rev().find(|v| v.seq <= s)?.data.as_ref()
+    }
+    fn protected(&self) -> Vec<u64> {
+        self.snaps.values().copied().chain(self.pins.iter().map(|p| p.1)).collect()
+    }
+}
+
+fn blob(r: &mut ChaCha8Rng, pool: &mut Vec<Vec<u8>>) -> Vec<u8> {
+    // Mix of fresh text, exact repeats (dedup) and edited repeats (partial dedup).
+    let words = ["alpha ", "beta ", "agent ", "memory ", "tool_call ", "{\"step\": 3}\n", "error\n", "diff --git\n"];
+    match r.random_range(0..10) {
+        0..=3 if !pool.is_empty() => pool[r.random_range(0..pool.len())].clone(),
+        4..=5 if !pool.is_empty() => {
+            let mut b = pool[r.random_range(0..pool.len())].clone();
+            if !b.is_empty() {
+                let at = r.random_range(0..b.len());
+                b.splice(at..at, b"EDIT-".iter().copied().chain(r.random::<u32>().to_le_bytes()));
+            }
+            b
+        }
+        _ => {
+            let n = if r.random_bool(0.1) { r.random_range(0..64) } else { r.random_range(1_000..60_000) };
+            let mut v = Vec::with_capacity(n);
+            while v.len() < n {
+                v.extend_from_slice(words[r.random_range(0..words.len())].as_bytes());
+                if r.random_bool(0.05) {
+                    v.extend_from_slice(&r.random::<u64>().to_le_bytes());
+                }
+            }
+            v.truncate(n);
+            pool.push(v.clone());
+            v
+        }
+    }
+}
+
+fn check(s: &Store, m: &Model, ctx: &str) {
+    for (k, vs) in &m.keys {
+        let got = s.get_bytes("ns", k, Selector::Latest);
+        match (m.latest(k), &got) {
+            (Some(want), Ok(g)) => assert!(want == g, "{ctx}: Latest {k} differs"),
+            (None, Err(Error::NotFound(_))) => {}
+            (w, g) => panic!("{ctx}: Latest {k}: model {:?} store {:?}", w.map(|x| x.len()), g.as_ref().map(|x| x.len())),
+        }
+        for sq in m.protected() {
+            let got = s.get_bytes("ns", k, Selector::AsOfSeq(sq));
+            match (m.as_of(k, sq), &got) {
+                (Some(want), Ok(g)) => assert!(want == g, "{ctx}: AsOfSeq({sq}) {k} differs"),
+                (None, Err(Error::NotFound(_))) => {}
+                (w, g) => panic!("{ctx}: AsOfSeq({sq}) {k}: model {:?} store {:?}", w.map(|x| x.len()), g.as_ref().map(|x| x.len())),
+            }
+        }
+        // Every version the store still has must be the model's exact bytes; versions increase.
+        let sv = s.versions("ns", k);
+        let mut last = 0;
+        for o in &sv {
+            assert!(o.version > last, "{ctx}: {k} versions not increasing");
+            last = o.version;
+            let mv = vs.iter().find(|v| v.version == o.version).unwrap_or_else(|| panic!("{ctx}: {k} v{} unknown to model", o.version));
+            assert_eq!(o.deleted, mv.data.is_none(), "{ctx}: {k} v{} deleted flag", o.version);
+            assert_eq!(o.seq, mv.seq, "{ctx}: {k} v{} seq", o.version);
+            if let Some(d) = &mv.data {
+                assert!(&s.get_bytes("ns", k, Selector::Version(o.version)).unwrap() == d, "{ctx}: {k} v{} bytes", o.version);
+            }
+        }
+    }
+    for (name, sq) in &m.snaps {
+        assert_eq!(s.snapshot_seq(name), Some(*sq), "{ctx}: snapshot {name}");
+    }
+}
+
+fn run(seed: u64) {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = ChaCha8Rng::seed_from_u64(seed);
+    let cfg = StoreConfig {
+        chunk: ChunkParams { min: 512, avg: 2048, max: 8192 },
+        segment_target: [16 << 10, 256 << 10, 64 << 20][r.random_range(0..3)],
+        ..Default::default()
+    };
+    Store::init_local(d.path(), cfg).unwrap();
+    if r.random_bool(0.5) {
+        Store::set_policy(d.path(), "ns", NsPolicy { group_bytes: Some([8 << 10, 64 << 10][r.random_range(0..2)]), ..Default::default() }).unwrap();
+    }
+    let mut s = Store::open_local_writer(d.path()).unwrap();
+    let mut m = Model::default();
+    let mut pool = Vec::new();
+    let keys: Vec<String> = (0..6).map(|i| format!("dir{}/k{i}", i % 2)).collect();
+    let mut nsnap = 0;
+    for step in 0..60 {
+        let ctx = format!("seed {seed} step {step}");
+        match r.random_range(0..100) {
+            0..=54 => {
+                // A transaction of 1-4 operations, committed via put_bytes/put_batch/delete/snapshot.
+                let mut t = s.begin().unwrap();
+                let mut staged: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+                let mut snap_name = None;
+                let use_batch = r.random_bool(0.3);
+                let mut batch: Vec<(String, Vec<u8>)> = Vec::new();
+                for _ in 0..r.random_range(1..=4) {
+                    let k = keys[r.random_range(0..keys.len())].clone();
+                    match r.random_range(0..10) {
+                        0..=6 => {
+                            let b = blob(&mut r, &mut pool);
+                            if use_batch {
+                                batch.retain(|(bk, _)| bk != &k);
+                                batch.push((k.clone(), b.clone()));
+                            } else {
+                                t.put_bytes("ns", &k, &b, vec![]).unwrap();
+                            }
+                            staged.push((k, Some(b)));
+                        }
+                        7..=8 => {
+                            let exists_in_txn = staged.iter().rev().find(|(sk, _)| sk == &k).map(|x| x.1.is_some());
+                            let exists = exists_in_txn.unwrap_or_else(|| m.latest(&k).is_some());
+                            if exists && !use_batch {
+                                t.delete("ns", &k).unwrap();
+                                staged.push((k, None));
+                            }
+                        }
+                        _ => {
+                            if snap_name.is_none() {
+                                nsnap += 1;
+                                let n = format!("snap{nsnap}");
+                                t.snapshot(&n).unwrap();
+                                snap_name = Some(n);
+                            }
+                        }
+                    }
+                }
+                if use_batch && !batch.is_empty() {
+                    let items: Vec<nmm_core::BatchItem> = batch.iter().map(|(k, b)| nmm_core::BatchItem { key: k, data: b, meta: vec![] }).collect();
+                    t.put_batch("ns", &items).unwrap();
+                    staged.retain(|(_, v)| v.is_some());
+                    staged = batch.iter().map(|(k, b)| (k.clone(), Some(b.clone()))).collect();
+                }
+                let was_empty = t.is_empty();
+                let prev_seq = m.seq;
+                let ci = t.commit().unwrap();
+                if was_empty {
+                    continue;
+                }
+                // The store skips byte-identical re-puts of the latest version (idempotency); the
+                // model mirrors that rule per key in commit order.
+                let mut any = snap_name.is_some();
+                let mut next: BTreeMap<String, u64> = BTreeMap::new();
+                let mut changes = Vec::new();
+                for (k, v) in staged {
+                    let cur_latest = changes.iter().rev().find(|(ck, _): &&(String, Option<Vec<u8>>)| ck == &k).map(|(_, v)| v.clone())
+                        .unwrap_or_else(|| m.keys.get(&k).and_then(|x| x.last()).map(|x| x.data.clone()).unwrap_or(None));
+                    let first_in_txn = !next.contains_key(&k);
+                    if first_in_txn && v.is_some() && cur_latest.as_ref() == v.as_ref() && m.keys.get(&k).and_then(|x| x.last()).is_some() {
+                        continue; // unchanged
+                    }
+                    let base = *next.get(&k).unwrap_or(&m.keys.get(&k).and_then(|x| x.last()).map(|x| x.version).unwrap_or(0));
+                    next.insert(k.clone(), base + 1);
+                    changes.push((k, v));
+                    any = true;
+                }
+                if !any {
+                    // Nothing visible changed, but the store may still have published a (no-op)
+                    // manifest if it staged segments; follow its sequence number.
+                    m.seq = ci.seq;
+                    continue;
+                }
+                assert_eq!(ci.seq, prev_seq + 1, "{ctx}: commit seq");
+                m.seq = ci.seq;
+                let mut ver: BTreeMap<String, u64> = BTreeMap::new();
+                for (k, v) in changes {
+                    let e = m.keys.entry(k.clone()).or_default();
+                    let base = *ver.get(&k).unwrap_or(&e.last().map(|x| x.version).unwrap_or(0));
+                    ver.insert(k.clone(), base + 1);
+                    e.push(V { version: base + 1, data: v, seq: ci.seq });
+                }
+                if let Some(n) = snap_name {
+                    m.snaps.insert(n, prev_seq);
+                }
+            }
+            55..=69 => {
+                let o = CompactOptions {
+                    keep_versions: [Some(1), Some(2), Some(3), None][r.random_range(0..4)],
+                    keep_since_ms: None,
+                    prune_deleted: r.random_bool(0.5),
+                    min_sparsity: [0.0, 0.25, 0.9][r.random_range(0..3)],
+                    dry_run: r.random_bool(0.1),
+                };
+                let rep = s.compact(&o).unwrap();
+                if !o.dry_run {
+                    m.seq = rep.manifest_seq;
+                }
+                // Mirror retention conservatively: the model keeps everything, and `check` only
+                // asserts contract observables plus "whatever the store kept is exact".
+            }
+            70..=77 => {
+                s.gc(&GcOptions { grace: Duration::ZERO, keep_manifests: 2, ..Default::default() }).unwrap();
+            }
+            78..=83 => {
+                if r.random_bool(0.5) {
+                    s.checkpoint().unwrap();
+                }
+                drop(s);
+                s = Store::open_local_writer(d.path()).unwrap();
+            }
+            84..=91 => {
+                let p = s.pin_snapshot("model", None).unwrap();
+                m.pins.push((p.id, p.seq));
+            }
+            _ => {
+                if !m.pins.is_empty() {
+                    let i = r.random_range(0..m.pins.len());
+                    let (id, _) = m.pins.remove(i);
+                    s.unpin(&id).unwrap();
+                }
+            }
+        }
+        assert_eq!(s.seq(), m.seq, "{ctx}: manifest seq");
+        check(&s, &m, &ctx);
+    }
+    let v = s.verify(true).unwrap();
+    assert!(v.errors.is_empty(), "seed {seed}: {:?}", v.errors);
+    drop(s);
+    let s = Store::open_local(d.path()).unwrap();
+    check(&s, &m, &format!("seed {seed} final reopen"));
+}
+
+#[test]
+fn random_operation_sequences_match_reference_model() {
+    let n: u64 = std::env::var("NMM_MODEL_SEEDS").ok().and_then(|x| x.parse().ok()).unwrap_or(64);
+    for seed in 0..n {
+        run(seed);
+    }
+}
