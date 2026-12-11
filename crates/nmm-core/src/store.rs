@@ -675,12 +675,22 @@ impl Store {
                             }
                         }
                     }
-                    // 3. Optionally prune trailing tombstone if no snapshot/pin needs it.
-                    if opts.prune_deleted && versions.last().is_some_and(|o| o.deleted) {
+                    // 3. Deleted keys: drop every version *before* the trailing tombstone that no
+                    //    snapshot/pin needs, regardless of keep_versions/keep_since. The tombstone
+                    //    itself is always kept: dropping it would resurrect retained earlier versions
+                    //    (Phase 1.2 audit A1) and reset the key's version counter, so a later put
+                    //    would reuse `v1` and published references would denote different bytes (A2).
+                    //    A tombstone costs one small catalog record; the reclaimed bytes are the data.
+                    if versions.last().is_some_and(|o| o.deleted) {
                         let last = versions.len() - 1;
-                        let pinned_last = protected.iter().any(|&s| versions.iter().rposition(|o| o.seq <= s) == Some(last));
-                        if !pinned_last {
-                            keep_idx[last] = false;
+                        keep_idx[last] = true;
+                        if opts.prune_deleted {
+                            for (i, k) in keep_idx.iter_mut().enumerate().take(last) {
+                                let pinned = protected.iter().any(|&s| versions.iter().rposition(|o| o.seq <= s) == Some(i));
+                                if !pinned {
+                                    *k = false;
+                                }
+                            }
                         }
                     }
                     for (i, o) in versions.iter().enumerate() {
@@ -939,44 +949,102 @@ impl Store {
     /// active-pin check immediately before deletion confirms they are still unreferenced.
     pub fn gc(&self, o: &GcOptions) -> Result<GcReport> {
         let mut rep = GcReport::default();
+        let grace_ms = o.grace.as_millis() as u64;
+        // Liveness (Phase 1.2, audit A4). A segment is live if it is referenced by
+        //  (a) the newest manifest,
+        //  (b) a manifest named by an active pin, or
+        //  (c) any manifest that was *current* within the last `grace` — i.e. whose successor was
+        //      published less than `grace` ago. Readers that loaded it moments before a compaction
+        //      superseded it are still reading its segments; they get `grace` to finish or refresh.
+        // Phase 1.1 only used (a)+(b) and aged orphans by segment mtime, so a compaction followed by
+        // GC deleted every superseded (old) segment immediately under such readers.
+        // Returns (newest manifest, live segment keys, manifest seqs that must not be deleted).
         let collect_live = || -> Result<(Manifest, std::collections::HashSet<String>, std::collections::HashSet<u64>)> {
             let (m, _) = manifest::load_latest(&*self.backend)?;
+            let now = now_ms();
             let mut live: std::collections::HashSet<String> = m.segments.iter().map(|r| segment::segment_key(&r.id)).collect();
-            let mut pinned_seqs = std::collections::HashSet::new();
-            for p in self.active_pins()? {
-                pinned_seqs.insert(p.seq);
-                if let Ok(mb) = self.backend.get(&manifest::manifest_key(p.seq)) {
-                    if let Ok(pm) = manifest::decode(&mb) {
-                        for r in pm.segments {
-                            live.insert(segment::segment_key(&r.id));
-                        }
+            let mut keep = std::collections::HashSet::new();
+            keep.insert(m.seq);
+            let add = |seq: u64, live: &mut std::collections::HashSet<String>| {
+                match self.backend.get(&manifest::manifest_key(seq)).and_then(|b| manifest::decode(&b)) {
+                    Ok(pm) => {
+                        live.extend(pm.segments.iter().map(|r| segment::segment_key(&r.id)));
+                        true
                     }
+                    Err(_) => false,
+                }
+            };
+            for p in self.active_pins()? {
+                keep.insert(p.seq);
+                add(p.seq, &mut live);
+            }
+            // Walk older manifests newest-first; stop at the first one superseded >= grace ago.
+            let mut seqs: Vec<u64> = self.backend.list("manifest/")?.iter().filter_map(|k| manifest::parse_seq(k)).filter(|&s| s < m.seq).collect();
+            seqs.sort_unstable_by(|a, b| b.cmp(a));
+            let mut successor_ts = m.ts_ms;
+            for s in seqs {
+                if now.saturating_sub(successor_ts) >= grace_ms {
+                    break;
+                }
+                if let Ok(pm) = self.backend.get(&manifest::manifest_key(s)).and_then(|b| manifest::decode(&b)) {
+                    // Only a manifest that references segments no newer manifest references (the
+                    // predecessor of a compaction) has to survive; append-only predecessors are
+                    // subsets of their successors, so manifest retention is unchanged for them.
+                    let mut contributes = false;
+                    for r in &pm.segments {
+                        contributes |= live.insert(segment::segment_key(&r.id));
+                    }
+                    if contributes {
+                        keep.insert(s);
+                    }
+                    successor_ts = pm.ts_ms;
                 }
             }
-            Ok((m, live, pinned_seqs))
+            Ok((m, live, keep))
         };
-        let (m, mut live, mut pinned_seqs) = collect_live()?;
+        let (m, live, keep) = collect_live()?;
         let now = now_ms();
+        let seg_age = |k: &str| -> std::result::Result<u64, Option<Error>> {
+            match self.backend.modified_ms(k) {
+                Ok(Some(t)) => Ok(now_ms().saturating_sub(t)),
+                Ok(None) => Err(None),
+                Err(e) => Err(Some(e)),
+            }
+        };
+        let mut candidates = Vec::new();
         for k in self.backend.list("seg/")? {
             if live.contains(&k) {
                 continue;
             }
-            let age = match self.backend.modified_ms(&k) {
-                Ok(Some(t)) => now.saturating_sub(t),
-                Ok(None) => { rep.unknown_age_kept += 1; continue; }
-                Err(Error::NotFound(_)) => continue,
-                Err(e) => { rep.errors.push(format!("{k}: {e}")); continue; }
-            };
-            if age < o.grace.as_millis() as u64 {
-                rep.young_orphans_kept += 1;
+            // Segment age still matters for orphans of in-flight transactions (never referenced
+            // yet): they are protected by `grace > lease` exactly as before.
+            match seg_age(&k) {
+                Ok(age) if age >= grace_ms => candidates.push(k),
+                Ok(_) => rep.young_orphans_kept += 1,
+                Err(None) => rep.unknown_age_kept += 1,
+                Err(Some(Error::NotFound(_))) => {}
+                Err(Some(e)) => rep.errors.push(format!("{k}: {e}")),
+            }
+        }
+        // Re-validate once against the newest manifest, pins and grace window right before
+        // deleting (one pass instead of one per segment), then re-check each segment's age
+        // immediately before its delete: a content-addressed segment re-uploaded by a retrying
+        // writer gets a fresh mtime and must survive.
+        let (live2, pinned_seqs) = if candidates.is_empty() { (live, keep) } else {
+            let (_, l2, k2) = collect_live()?;
+            (l2, keep.into_iter().chain(k2).collect())
+        };
+        for k in candidates {
+            if live2.contains(&k) {
                 continue;
             }
-            // re-validate against newest manifest + active pins right before deleting
-            let (_, live2, p2) = collect_live()?;
-            live = live2;
-            pinned_seqs = p2;
-            if live.contains(&k) {
-                continue;
+            match seg_age(&k) {
+                Ok(age) if age >= grace_ms => {}
+                Ok(_) => {
+                    rep.young_orphans_kept += 1;
+                    continue;
+                }
+                _ => continue,
             }
             let bytes = self.backend.size(&k).unwrap_or(0);
             if !o.dry_run {
@@ -1795,7 +1863,25 @@ impl<'a> Txn<'a> {
         if self.first_upload.map(|t| t.elapsed() > self.store.lease).unwrap_or(false) {
             return Err(Error::Conflict("writer lease expired: segments uploaded by this transaction may have been garbage-collected; retry".into()));
         }
-        let base = self.store.state.read().unwrap().manifest.clone();
+        // Take the base manifest and validate the transaction against the *same* state snapshot.
+        // Dedup decisions were made against the state at put time; if a compaction (or any
+        // non-append manifest transition) has since dropped a chunk this transaction references,
+        // publishing would commit a dangling reference that makes the store unopenable (audit A3).
+        // Fail before publication instead: nothing becomes visible and the caller can retry.
+        let base = {
+            let st = self.store.state.read().unwrap();
+            for r in &self.records {
+                if let Record::Put(p) = r {
+                    if let Some(c) = p.chunks.iter().find(|c| !st.chunks.contains_key(&c.id) && !self.pending.contains_key(&c.id)) {
+                        return Err(Error::Conflict(format!(
+                            "{}/{}: deduplicated chunk {:?} is no longer committed (concurrent compaction); retry the transaction",
+                            p.ns, p.key, c.id
+                        )));
+                    }
+                }
+            }
+            st.manifest.clone()
+        };
         let seq = base.seq + 1;
         let mut m = base;
         m.seq = seq;

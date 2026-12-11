@@ -56,6 +56,11 @@ pub const MAX_INDEX_OBJECT: u64 = 256 << 20;
 
 const INDEX_FORMAT: u32 = 2;
 const DEFAULT_MAX_OPEN_NS: usize = 64;
+/// Tantivy requires >= 15,000,000 bytes of indexing arena per writer thread. Phase 1.1 passed a
+/// fixed 32 MiB total, which only satisfied that on <= 2 threads: on any host with >= 3 cores every
+/// `update` failed with `InvalidArgument` (Phase 1.2 audit A6). 16 MiB/thread keeps the Phase 1.1
+/// 2-thread footprint (32 MiB) and scales linearly (max 8 threads = 128 MiB).
+const WRITER_ARENA_PER_THREAD: usize = 16 << 20;
 
 #[derive(Clone, Copy)]
 struct Occ {
@@ -215,6 +220,10 @@ struct NsCache {
     max_open: usize,
     tick: u64,
     entries: HashMap<String, (u64, Arc<NsPartition>)>,
+    /// Every partition instance alive in this process, cached or not (e.g. evicted while an
+    /// `update` or a search still holds it). A miss first revives a live instance so that at most
+    /// one `NsPartition` per namespace exists at a time (Phase 1.2 audit A5).
+    live: HashMap<String, std::sync::Weak<NsPartition>>,
     hits: u64,
     misses: u64,
     evictions: u64,
@@ -226,6 +235,7 @@ impl NsCache {
             max_open: max_open.max(1),
             tick: 0,
             entries: HashMap::new(),
+            live: HashMap::new(),
             hits: 0,
             misses: 0,
             evictions: 0,
@@ -242,6 +252,10 @@ impl NsCache {
         None
     }
     fn insert(&mut self, ns: String, p: Arc<NsPartition>) {
+        self.live.insert(ns.clone(), Arc::downgrade(&p));
+        if self.live.len() > 2 * self.max_open + 16 {
+            self.live.retain(|_, w| w.strong_count() > 0);
+        }
         self.tick += 1;
         self.entries.insert(ns, (self.tick, p));
         while self.entries.len() > self.max_open {
@@ -268,6 +282,9 @@ pub struct Index {
     dir: PathBuf,
     meta: RwLock<IndexMeta>,
     cache: Mutex<NsCache>,
+    /// Serializes partition *opening* (cache misses only), so two threads missing on the same
+    /// namespace cannot open two instances. Cache hits never take it.
+    open_lock: Mutex<()>,
     update_lock: Mutex<()>,
     pub params: FragParams,
     pub threads: usize,
@@ -387,6 +404,7 @@ impl Index {
             dir: dir.to_owned(),
             meta: RwLock::new(meta),
             cache: Mutex::new(NsCache::new(max_open)),
+            open_lock: Mutex::new(()),
             update_lock: Mutex::new(()),
             params: FragParams::default(),
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8),
@@ -425,6 +443,18 @@ impl Index {
         {
             let mut c = self.cache.lock().unwrap();
             if let Some(p) = c.get(ns) {
+                return Ok(Some(p));
+            }
+        }
+        let _opening = self.open_lock.lock().unwrap();
+        {
+            let mut c = self.cache.lock().unwrap();
+            if let Some(p) = c.entries.get(ns).map(|e| e.1.clone()) {
+                c.insert(ns.to_string(), p.clone()); // opened by another thread while we waited
+                return Ok(Some(p));
+            }
+            if let Some(p) = c.live.get(ns).and_then(|w| w.upgrade()) {
+                c.insert(ns.to_string(), p.clone()); // evicted but still held: revive it
                 return Ok(Some(p));
             }
         }
@@ -520,7 +550,7 @@ impl Index {
             let todo = by_ns.remove(&ns).unwrap();
             let part = self.get_or_open_ns(&ns, true)?.unwrap();
             let mut writer: tantivy::IndexWriter<TantivyDocument> =
-                part.index.writer_with_num_threads(self.threads, 32 << 20)?;
+                part.index.writer_with_num_threads(self.threads, self.threads * WRITER_ARENA_PER_THREAD)?;
             let mut log = Enc::new();
 
             let mut i = 0;
@@ -814,4 +844,25 @@ pub fn scan_exact(store: &Store, ns: &str, needle: &str, k: usize, sel: Selector
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod p12_tests {
+    use super::*;
+
+    /// A5: with `max_open` partitions, an evicted partition still held by an in-flight `update`
+    /// (or search) was re-opened from disk as a *second* instance. The second instance truncated
+    /// the side log the updater had just appended (later surfacing as "side log shorter than
+    /// committed") and was cached with a stale reader that never reloaded. One instance per
+    /// namespace must exist per process while any holder is alive.
+    #[test]
+    fn evicted_but_held_partition_is_reused_not_reopened() {
+        let d = tempfile::tempdir().unwrap();
+        let ix = Index::open_or_create(d.path()).unwrap();
+        ix.set_max_open_ns(1);
+        let a1 = ix.get_or_open_ns("a", true).unwrap().unwrap();
+        let _b = ix.get_or_open_ns("b", true).unwrap().unwrap(); // evicts "a" from the LRU
+        let a2 = ix.get_or_open_ns("a", false).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&a1, &a2), "a second NsPartition instance was opened for a live namespace");
+    }
 }
