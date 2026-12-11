@@ -80,7 +80,9 @@ fn answered_within(s: &mut TcpStream, limit: Duration) -> bool {
 fn a_burst_of_keep_alive_connections_is_served_while_all_stay_open() {
     let dir = tempfile::tempdir().unwrap();
     let (_srv, port) = start(&dir.path().join("s"));
-    // The original defect stranded 3 of 8 burst connections in every round on a fresh server.
+    // Before the fix this stranded 4 of 8 connections in round 0. The defect is timing-dependent
+    // (14 of 80 rounds across burst sizes in bench-results/p1.4/h1-conn-burst.txt), hence the
+    // repeated rounds at two sizes.
     for round in 0..5 {
         for conns in [8usize, 64] {
             let mut socks: Vec<TcpStream> = (0..conns)

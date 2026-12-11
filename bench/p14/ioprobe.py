@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Storage I/O characterization for Phase 1.4 P1-B. fio is not installable on this host, so the
-probe covers the operations NMM's commit path actually performs. Each test reports a latency
+"""Storage I/O characterization for Phase 1.4 P1-B, next to `fio.sh`. fio measures the device.
+This probe measures the syscall sequences NMM's commit path performs, which fio cannot express
+(link-based and rename-based publication with directory fsync). Each test reports a latency
 distribution or a throughput.
 
   seq_write      1 MiB writes to one file, fsync at the end (segment write)
