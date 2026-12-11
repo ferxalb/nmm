@@ -158,3 +158,69 @@ through dependencies: zstd (C), BLAKE3 (SIMD/asm with runtime dispatch), SQLite 
 benchmarks only) and Tantivy. Tantivy maps its own segment files with the same memmap2
 contract. Its files are immutable once written, and Tantivy's own GC deletes them only when
 unused.
+
+## 6. Phase 1.5 additions
+
+- **U6** (`nmm-cli/src/serve.rs`, `free_bytes`): `libc::statvfs` for the storage reserve. Argued
+  in `ENGINEERING.md` §6.6.
+- Threads of `nmm serve` and their roles: `ENGINEERING.md` §6.3 and `RESOURCE_MODEL.md` §6.
+- `Store::refresh` is safe from any thread (S-C1); the regression test is
+  `concurrent_refresh_never_rewinds_or_corrupts_the_writer_state`.
+
+## 7. Analysis-tool divergences and third-party findings (rule P-6)
+
+### 7.1 Code that differs under Miri
+
+| ID | Where | Under Miri | Native | Why it is acceptable |
+|---|---|---|---|---|
+| D1 | `nmm-index/src/side.rs` `Base::open` | heap copy of the checkpoint | `mmap` unless `NMM_INDEX_NO_MMAP=1` | Miri cannot run `mmap` (FFI). The heap path is a supported production mode, so Miri checks a path production can take; the mmap path is covered by U1's argument, not by Miri. |
+| D2 | `nmm-index/src/side.rs` `sync_dir` | skips the directory fsync | fsyncs | Miri does not support directory fsync. Durability is not something Miri checks. |
+| D3 | `side.rs` tests | 3 seeds, corruption stride 61 | 40 seeds, stride 7 | test sizes only |
+| — | `side.rs` `verify_body` | **removed in Phase 1.5** | | Phase 1.4 hashed with `update` under `cfg(miri)` and `update_rayon` natively. Production now hashes on one thread too (it only serves `verify_checkpoints`), so there is no divergence. |
+
+### 7.2 Third-party reports (R-12)
+
+Reproducers, outputs and the script are in `bench/p15/r12/` and `bench-results/p1.5/r12/`.
+
+**crossbeam-epoch 0.9.21, Miri Stacked Borrows, `Local::element_of`.** Reproduced in 25 lines
+without rayon or NMM: two threads register with one `Collector` and pin; `Global::try_advance`
+iterates the participant list and casts `&Entry` (the first field of a `#[repr(C)] Local`) to
+`&Local`. Stacked Borrows rejects this container_of cast because a reference only grants access
+to its pointee; Tree Borrows accepts it.
+- Stacked Borrows: UB report, same frame as Phase 1.4 (`epoch-sb.txt`).
+- Tree Borrows, 16 seeds with the data-race detector: pass (`epoch-tb.txt`).
+- Upstream `main` (`02fb08a6` "epoch: Fix stacked borrows violations", Feb 2026, raw pointers
+  instead of references): pass under Stacked Borrows (`epoch-sb-main.txt`).
+- Upstream `v0.8-next` (0.9.22 in preparation, 2026-12-10): still fails under Stacked Borrows
+  (`epoch-sb-v0.8-next.txt`); the fix is not backported to the 0.9 line.
+- *Classification:* an aliasing-model violation in third-party code, fixed upstream on `main`,
+  not UB under Tree Borrows. Not a false positive and not an NMM defect. NMM reaches it through
+  rayon (store footer reads, index updates, tantivy).
+- *Separate upstream defects* found while triaging: 0.9.22 will carry two memory-ordering fixes,
+  #1355 (`Local::pin` ordering on non-x86) and #1363 (acquire-only CAS when unlinking a deleted
+  participant; reported by TSan). Both are unreleased today. x86-64 (the tested platform) is
+  outside #1355; #1363's window needs a participant thread to exit. Rayon's global pool threads do
+  not exit, but Tantivy's per-writer pools do. **Action:** update to crossbeam-epoch 0.9.22 as
+  soon as it is published (`cargo update -p crossbeam-epoch`) and re-run `bench/p15/r12/run.sh`.
+  Until then, risk R-15 is open.
+
+**oneshot 0.1.13, TSan, 8 reports in Phase 1.4.** Reproduced in 40 lines without Tantivy: the
+receiver takes a message already sent by a thread that is never joined (Tantivy's
+`FutureResult::wait` with a rayon worker as sender). TSan reports the same lines (668, 1327, 1472)
+7 times (`oneshot-tsan-0.1.13.txt`). A first version that joined the sender before `recv` reported
+nothing, because the join itself orders the accesses.
+- *Protocol:* the sender writes the message and then `fetch_add(1, AcqRel)` on the state. The
+  receiver does `load(Relaxed)` and sees `MESSAGE`, then `fence(Acquire)`, then reads the message.
+  A release operation synchronizes with an acquire fence that follows a load reading its value
+  (C++20 [atomics.fences]/4, adopted by Rust), so the read happens after the write.
+- TSan does not support standalone fences (Rust unstable book, sanitizer chapter; RESEARCH R14-8).
+- With the two fences of the reported branch replaced by `load(Acquire)` of the same state (no
+  store intervenes, so the substitute is equivalent): **0 reports** (`oneshot-tsan-acqload.txt`,
+  patch `bench/p15/r12/oneshot/oneshot-acqload.patch`).
+- Miri, which models fences and weak memory, with its data-race detector: no race on 32 seeds
+  (`oneshot-miri-0.1.13.txt`).
+- *Classification:* **false positive of TSan's fence modelling**, supported by the reproducer,
+  the substitution experiment and an independent checker. It is not suppressed in NMM's TSan
+  configuration; a future TSan gate should use the suppression
+  `race:oneshot::Receiver*recv` with a link to this section, or a Tantivy/oneshot version whose
+  sync path no longer relies on standalone fences.

@@ -1,3 +1,61 @@
+# NMM — Phase 1.5 Audit (baseline `e8eeafa` = Phase 1.4 merged, PR #5)
+
+## 1. Baseline verified
+
+`cargo test --workspace --release` passed on `e8eeafa` before any change
+(`bench-results/p1.5/baseline-tests.txt`). Baseline executable `nmm-base`, sha256
+`409d14e9bc9da1bb452ed8d9d73212969c50c9683160588e3e3fd693eff70c25`. Datasets re-derived from
+pinned downloads; 8/8 corpus manifests match Phase 1.4 (`bench-results/p1.5/datasets-verify.txt`).
+
+## 2. Defects found and fixed
+
+Each has a regression test that fails before the fix; the failing output is kept.
+
+| ID | Defect | Severity | Fix | Regression test (failing evidence) |
+|---|---|---|---|---|
+| F15-1 (R-5) | After an ambiguous commit error the same `Store` could not commit again: its next commit conflicted on `manifest/<seq+1>` until reopen. A lost acknowledgement turned into an outage of the writer. | P0 (liveness) | publication outcome model with operation ids, in-place reconciliation (`FAILURE_MODEL.md` §4) | `reconcile.rs::same_store_commits_again_after_an_ambiguous_commit_error` (`r5-regression-on-baseline.txt`) |
+| F15-2 | `LocalBackend::create_if_absent` leaked its `tmp/cia-*` file on error paths, and a failed directory fsync after the link was reported like any I/O error (the caller could treat a possibly published manifest as failed). | P1 | `RemoveOnDrop` guard; `Error::Sync` ⇒ `Indeterminate` | `local_commit_outcomes_are_classified_and_match_durable_state` (no `cia-` leftovers), `failed_directory_fsync_after_publication_is_indeterminate_never_success` |
+| F15-3 (R-11) | The vendored tiny_http accept loop ended on the first `accept()` error, and `nmm serve`'s intake ended on the resulting `recv` error. One `EMFILE` during a connection flood stopped the server for good while the process stayed alive. | P0 (availability) | accept loop backs off and continues; intake never stops except on a signal | `overload.rs::descriptor_exhaustion_does_not_stop_the_server` (`r11-emfile-on-baseline.txt`) |
+| F15-4 | `Store::refresh` read the state under the read lock and applied segments under the write lock. A commit installed by another thread in between was applied twice, or an older manifest was installed over a newer one: the visible state went backwards and the catalog referenced missing segments. Latent: no baseline production path called `refresh` concurrently with commits, but the API is `&self` and `Sync`, and Phase 1.5 maintenance would have. | P1 (latent corruption of the in-memory catalog; the durable store was unaffected) | monotonic refresh re-validated under the write lock; commit install guarded | `store.rs::concurrent_refresh_never_rewinds_or_corrupts_the_writer_state` (fails 3/3 with the old logic: `refresh-race-before-fix.txt`) |
+| F15-5 | Phase 1.4 hashed checkpoint bodies differently under `cfg(miri)` than natively, so Miri checked a path production did not run. | P2 (assurance) | one hashing path | n/a (no behaviour change; `CONCURRENCY.md` §7.1) |
+| F15-6 (R-11) | Found while hardening F15-3's test, which failed 1 of 3 runs: tiny_http split each accepted socket with `try_clone().unwrap()`. When `accept()` took the last free descriptor the clone failed with `EMFILE` and the panic ended the accept thread; the process stayed up and accepted nothing. `TaskPool` also used `thread::spawn`, which panics in the accept thread when the OS refuses a thread (found by review, not reproduced). | P0 (availability) | tiny_http patch 3: fallible split and thread start | `descriptor_exhaustion_does_not_stop_the_server` at fd limits 63 and 64 (4/4 failures without the patch: `r11-clone-emfile-before-fix.txt`) |
+| F15-7 (R9-4) | `eprintln!` panics when stderr cannot be written. With the log file on the store's full disk, the writer thread panicked while logging a skipped merge; every pending and later write got 503 "writer unavailable" until a restart (887 of 1,500 requests in the first ENOSPC run). Startup panicked the same way on an unwritable stderr. | P0 (a full disk became a permanent write outage) | non-panicking `elog!` in every server thread; diagnostics in `fault.rs` and the index profiler likewise | `an_unwritable_log_does_not_stop_the_writer` (stderr on `/dev/full`; 3/3 failures before: `stderr-full-before-fix.txt`) |
+| F15-8 (R-5, R-11) | Some failed PUTs carried no `X-NMM-Outcome`: 413, the intake's 503s, "shutting down", and "writer unavailable", which is really *indeterminate* (the writer may have committed before dropping the reply) but was answered 503. ENOSPC during a commit was 503 rather than 507. | P1 (a client could treat a possibly committed write as failed) | every failure path carries an outcome; dropped reply ⇒ 500 `indeterminate`; ENOSPC ⇒ 507 `aborted` | `disk_pressure.py` (0 unexplained failures in 9 runs), `connections_beyond_the_cap_…` |
+| F15-9 (R-9) | With `--gc-grace-secs` below the 600 s writer lease, maintenance GC could delete the uploads of a transaction still in flight. | P1 (configuration-dependent data loss) | `serve` sets the lease to grace / 3 when the grace is short and refuses a grace under 3 s | `a_grace_period_too_short_for_any_lease_is_refused`; SIGKILL campaign at grace 6 s |
+
+## 3. Issues found in the evidence, not in the product
+
+- **The Phase 1.4 open-loop generator had a client-side queue.** `bench/p14/openloop.py` keeps at
+  most `--concurrency` requests in flight; past saturation the excess waits inside the generator
+  and the server's admission bounds are never reached. Its latency accounting from scheduled
+  time is right (no coordinated omission), but "overload" there tested the client. Phase 1.5
+  uses `bench/p15/openloop2.py`, which never queues in the client and accounts every request.
+- **The `source` corpus depends on the lockfile and the local registry.** `bench/fetch-datasets.sh
+  source` copies the crates of the *current* `Cargo.lock` that are extracted locally. Run from the
+  Phase 1.5 tree it produced 18,163 files (loom, tracing and platform crates added in Phase 1.4);
+  the pinned corpus (17,579 files, manifest `7b7eafb2…`) is the crate set of the `4355268`
+  lockfile, rebuilt from a worktree of that commit.
+- **TSan reproducer subtlety.** Joining the sending thread before `recv` creates the
+  happens-before edge itself and hides the report; the reproducer must not join first.
+
+## 4. Areas audited with no defect found
+
+- GC liveness against merges: merged-away segments stay retained while any manifest current
+  within `grace` references them (`FORMAT.md` §4); bounded GC keeps the boundary exact.
+- Writer fencing with merges and compaction: both publish through the same `publish` path, so a
+  concurrent commit loses with `Aborted`, never silently.
+- Fault injection reachability: only `NMM_FAULT` (environment) and in-process test APIs.
+- License notices of the vendored `tiny_http` (MIT/Apache-2.0 files present and unchanged).
+
+## 5. Observations (not fixed; recorded)
+
+- crossbeam-epoch 0.9.21: Stacked Borrows report (fixed upstream on `main` only) and two
+  upstream ordering fixes not yet released (R-15, `CONCURRENCY.md` §7.2).
+- `/metrics` calls `Store::stats()`, which walks the whole catalog; on the scale store this is
+  O(objects) per scrape. Pre-existing; not a correctness issue.
+- The HTTP error mapping for per-operation errors still uses `nmm_core::Error` kinds (400, 404,
+  409, 413, 500); only the commit outcome is now structured.
+
 # NMM — Phase 1.4 Audit (baseline `4355268` = Phase 1.3 merged, PR #4)
 
 Host: 4 vCPU Xeon @ 2.3 GHz (no PMU), 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline binary

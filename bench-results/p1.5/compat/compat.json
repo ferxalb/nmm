@@ -1,0 +1,51 @@
+{
+ "base": "409d14e9bc9da1bb452ed8d9d73212969c50c9683160588e3e3fd693eff70c25",
+ "cand": "97be908c68056a2c747ffefcf042901cf20d09c5be3b2f5beac9c98c53bde80b",
+ "downgrade_merge": {
+  "manifest_seq": 112,
+  "segments_before": 111,
+  "segments_after": 99,
+  "groups": 4,
+  "input_bytes": 25412,
+  "output_bytes": 23959,
+  "dry_run": false
+ },
+ "downgrade": {
+  "verify_errors": 0,
+  "listing_identical": true,
+  "versions_compared": 276,
+  "content_differences": 0,
+  "snapshot_listing_identical": true,
+  "search_sampled": 20,
+  "search_found": 20
+ },
+ "upgrade_cand_reads": {
+  "verify_errors": 0,
+  "listing_identical": true,
+  "versions_compared": 152,
+  "content_differences": 0,
+  "snapshot_listing_identical": true,
+  "search_sampled": 20,
+  "search_found": 20
+ },
+ "upgrade_merge": {
+  "manifest_seq": 57,
+  "segments_before": 56,
+  "segments_after": 46,
+  "groups": 2,
+  "input_bytes": 18914,
+  "output_bytes": 17664,
+  "dry_run": false
+ },
+ "upgrade_then_base_reads": {
+  "verify_errors": 0,
+  "listing_identical": true,
+  "versions_compared": 219,
+  "content_differences": 0,
+  "snapshot_listing_identical": true,
+  "search_sampled": 20,
+  "search_found": 20
+ },
+ "merges_happened": true,
+ "pass": true
+}

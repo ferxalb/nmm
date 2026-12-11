@@ -66,6 +66,8 @@ async def main():
     status = {}
     lat = {"search": [], "put": []}
     lat_503 = []
+    # Per-second timeline by scheduled time: [ok latencies (ms), 503 count, other outcomes].
+    timeline = {}
     idle = []
     open_n = [0]
     peak_open = [0]
@@ -122,12 +124,15 @@ async def main():
             return
         ms = (loop.time() - due) * 1000.0
         status[st] = status.get(st, 0) + 1
+        sec = timeline.setdefault(int(due - t0), [[], 0, 0])
         if 200 <= st < 300:
             res["ok"] += 1
             lat[kind].append(ms)
+            sec[0].append(ms)
         elif st == 503:
             res["rejected_503"] += 1
             lat_503.append(ms)
+            sec[1] += 1
             if hd.get("retry-after") is None:
                 res["rejected_503_no_retry_after"] += 1
         else:
@@ -152,6 +157,8 @@ async def main():
             out[kind] = {"n": len(xs), **{f"p{p}": round(pct(xs, p), 3) for p in (50, 90, 99, 99.9)}, "max": round(max(xs), 3)}
     if lat_503:
         out["rejected_503_ms"] = {f"p{p}": round(pct(lat_503, p), 3) for p in (50, 99)}
+    out["timeline"] = [{"s": k, "ok": len(v[0]), "p50": round(pct(v[0], 50), 2) if v[0] else None,
+                        "p99": round(pct(v[0], 99), 2) if v[0] else None, "n503": v[1]} for k, v in sorted(timeline.items())]
     json.dump(out, open(a.out, "w"), indent=1)
     print(json.dumps(out))
 

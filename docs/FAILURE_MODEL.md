@@ -157,3 +157,37 @@ manifest reads back as ours: after a failed fsync, a later successful fsync prov
 published state without blocking new transactions.
 
 Counters: `Store::reconcile_stats()` and `/metrics` `nmm_reconcile_*`.
+
+## 5. Disk pressure and failed I/O in a live server (Phase 1.5, R9-4 / V3)
+
+Harness: `bench/p15/disk_pressure.py`. Four clients PUT incompressible objects into a running
+`nmm serve`. Maintenance is aggressive: merges after 4 commits, GC every second with a 3 s
+grace. The free-space reserve is off (`--min-free-bytes 0`), so the filesystem itself refuses
+the writes. The server's log is on the same filesystem. After the load and a recovery phase
+(40 PUTs once the grace period has passed), a fresh server reads back every acknowledged PUT by
+sha256. Then come `nmm verify` (deep), `nmm gc --grace-secs 0` and `nmm verify` again. Binary at
+`4907c42`.
+
+| Run | Responses | Recovery | Lost acked | Partial | Unexplained | verify / after gc |
+|---|---|---|---|---|---|---|
+| real ENOSPC, 40 MiB tmpfs, 1,500 × 64 KiB | 350 × 200, 1,150 × 507 `aborted` | 40/40 × 200 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.before_sync` (commit fsync) | 399 × 200, 1 × 503 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `create_if_absent.sync_dir` (directory fsync after link) | 399 × 200, 1 × 500 `indeterminate` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `put_file.before_rename` (segment upload) | 398 × 200, 2 × 503 `aborted` | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.commit.after_manifest` (published, then error) | 400 × 200 (reconciled as committed) | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.merge.before_upload` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+| ENOSPC at `store.merge.before_manifest` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_segment` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+| EIO at `store.gc.delete_manifest` | 400 × 200 | 40/40 | 0 | 0 | 0 | clean / clean |
+
+Every injected fault fired: each merge and GC case logged its error and counted one
+maintenance error. Raw results: `bench-results/p1.5/disk/enospc-real.json`, `faults.jsonl`.
+
+The first real-ENOSPC run found AUDIT F15-7. The writer thread panicked in `eprintln!` because
+the log file was on the full disk, and 887 later requests got "writer unavailable". The second
+run, after the `elog!` fix, also answered ENOSPC with 503; the third, after the 507 mapping
+(F15-8), is the row above.
+
+**Limits.** tmpfs does not implement fsync, so the ENOSPC run tests space exhaustion, not
+barrier failures. Barrier failures are tested by injection (the `sync`/`sync_dir` rows, and the
+model). Neither tests a disk that lies about flushes.

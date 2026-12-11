@@ -1,6 +1,6 @@
 # NMM — Invariants
 
-Phase 1.3 reference, amended in Phase 1.4 (rows marked *(1.4)*). Each invariant says what must hold, where it is enforced, and which tests
+Phase 1.3 reference, amended in Phase 1.4 (rows marked *(1.4)*) and Phase 1.5 (rows marked *(1.5)* and the section below). Each invariant says what must hold, where it is enforced, and which tests
 check it. "Tested" means the listed tests exercise the property. It does not mean that untested
 failure modes are impossible. Each invariant's status records the evidence it rests on.
 
@@ -13,7 +13,7 @@ manifest, a snapshot, a pin, or a manifest that was current within the GC grace 
 |---|---|---|---|
 | S-D1 | **No acknowledged write is lost.** `commit()` returns only after the manifest is durable, and every segment it references was durable before the manifest existed (fsync file, rename, fsync dir; manifest by tmp+fsync → `link` → fsync dir). | `Txn::commit`, `LocalBackend` | `power_loss.rs`, `bench/crash_test.py` (SIGKILL), `interrupted_compaction_and_gc_at_every_io_boundary` |
 | S-D2 | **Atomic publication.** A commit becomes visible all at once through one manifest create-if-absent; a crash before it leaves only unreferenced segments. | `Txn::commit` | `power_loss.rs`, `model.rs` |
-| S-D3 | **Writer fencing.** Two writers cannot both publish `manifest/<seq+1>`: the loser gets `Conflict`; a writer older than the GC boundary is fenced by `gc/boundary-<seq>`. | `create_if_absent`, GC boundary | `store.rs`, `s3_emulated.rs` |
+| S-D3 | **Writer fencing.** Two writers cannot both publish `manifest/<seq+1>`: the loser gets `Aborted` *(1.5; `Conflict` before)*; a writer older than the GC boundary is fenced by `gc/boundary-<seq>`. | `create_if_absent`, GC boundary, `Store::publish` | `store.rs`, `s3_emulated.rs`, `reconcile.rs` |
 | S-V1 | **Monotonic versions.** Within a key, versions strictly increase for the life of the store, including across `prune_deleted` compaction (the trailing tombstone carries the counter). | compaction (A1/A2 fix) | `versions_stay_monotonic_after_prune_deleted`, `model.rs` |
 | S-V2 | **No resurrection.** A key whose newest version is a tombstone reads as deleted after any compaction/GC. | compaction | `prune_deleted_never_resurrects_a_deleted_key`, `model.rs` |
 | S-R1 | **Reference stability.** `nmm://ns/key?v=N` denotes the same bytes for as long as version N is retained (follows from S-V1 and content addressing). | IDs are content-derived | `model.rs` (reads checked against the model after every step) |
@@ -59,3 +59,35 @@ closed ──open (single-flight)──► cached ──LRU evict──► evict
 update ok:   side += entries; log append+fsync; Tantivy commit; reader reload; maybe checkpoint+rebase
 update err:  instance discarded (not cached, not revivable); reopen replays committed log (I-L2)
 ```
+
+## Permanent rules (Phase 1.5)
+
+These rules hold for every later phase. A change that breaks one is a defect, whatever else it
+improves. `ENGINEERING.md` §6 gives the engineering contract that implements them.
+
+| ID | Rule | How it is held |
+|---|---|---|
+| P-1 | **No ambiguous successful commit.** `commit()` (and every other publication) returns `Ok` only if its manifest is published, durable and not behind the GC boundary. Otherwise it returns `Aborted` (never published, ever) or `Indeterminate` (may be published; resolved by `reconcile`). No other outcome exists after the publication attempt. | `Store::publish`, `nmm_core::outcome::decide` (pure) | `reconcile.rs`, `outcome.rs` unit tests, `model.rs` (outcome checked against a fresh open after every faulted commit) |
+| P-2 | **No reclamation of reachable data.** GC deletes only objects no retained generation references (`FORMAT.md` §4). | `Store::gc` | S-G1 tests, `model.rs` (GC with `max_deletes` 0/1/3), SIGKILL campaign |
+| P-3 | **No unbounded resource consumption.** Every queue, connection set, request body, wait, retry and per-run maintenance work item has a configured bound, and work beyond it is refused with an explicit answer (503 + `Retry-After`, 413, 507) or counted (`shed`). | `RESOURCE_MODEL.md` §6 | `overload.rs`, `bench/p15/overload_runs.sh` |
+| P-4 | **No mutable published generation.** Segments, manifests and checkpoints are immutable once published; a new state is a new manifest. | backends' create-if-absent and unique segment ids | `power_loss.rs`, `model.rs` |
+| P-5 | **No undocumented persistent-format change.** | `FORMAT.md` | `bench/p15/compat.py` |
+| P-6 | **No unexplained sanitizer finding on an accepted production path.** A Miri, TSan or ASan report is either fixed, or explained with reproducible evidence beyond the tool's documented limits (minimal reproducer, upstream status, an independent check). No `cfg(miri)` or sanitizer-only switch may change what a production path does without being listed in `CONCURRENCY.md` §7. | review | `bench/p15/r12/`, `PHASE1.5.md` R-12 |
+| P-7 | **No performance claim without reproducible evidence:** pinned inputs, the exact binaries (sha256), the command, alternating repetitions and the confidence interval. | review | `bench-results/` |
+
+## Phase 1.5 invariants
+
+| ID | Invariant | Enforced in | Tests |
+|---|---|---|---|
+| S-O1 *(1.5)* | **Operation identity.** Every publication carries a unique `op` id; an ambiguous outcome is decided by reading `manifest/<seq>` and comparing `op`, never by retrying a new operation. A negative remote read is never taken as an abort: only a backend whose create settles on return (local) may conclude "absent ⇒ aborted"; on a remote backend "absent" leads to re-driving the *identical* conditional create while the writer lease holds, else `Indeterminate`. | `Store::publish`, `reconcile_publication`, `outcome::decide` | `reconcile.rs` (lost response, never landed, landed later, competitor, unreachable) |
+| S-O2 *(1.5)* | **No blind retry and no restart needed.** After `Indeterminate`, the store refuses new transactions until `reconcile()` decides the pending publication; `begin()` reconciles first. The same `Store` instance continues; sequence numbers stay monotonic. | `Store::begin`, `Store::reconcile` | `same_store_commits_again_after_an_ambiguous_commit_error` (fails on the baseline), `reconcile.rs` |
+| S-O3 *(1.5)* | **A failed durability barrier is never success.** An fsync failure after the manifest is linked yields `Indeterminate` (fsyncgate: a retried fsync proves nothing), not `Ok` and not `Aborted`. | `LocalBackend::create_if_absent` (`Error::Sync`) | `failed_directory_fsync_after_publication_is_indeterminate_never_success` |
+| S-M1 *(1.5)* | **Merge preserves the catalog.** Merging adjacent segments changes no object version, sequence, timestamp, snapshot or `as_of` view; the merged segment is published like a commit (P-1) and its inputs stay retained per P-2. | `Store::merge_segments`, `maintenance::plan` (pure) | `model.rs` (merges with and without faults, 10,000 seeds), `compat.py` |
+| S-M2 *(1.5)* | **Bounded segment count under maintenance.** With maintenance running, the number of live segments stays bounded by the tiered plan (`maintenance.rs` tests: 20,000 4 KiB commits → ≤ 40 segments, ≤ 5 rewrites per byte), so manifest size no longer grows with commit count. In `serve` the writer thread also merges after every `--merge-every-commits` commits, so the bound holds between timed runs. | `maintenance::plan`, `serve::writer_loop` | `maintenance.rs` unit tests, `overload.rs::maintenance_bounds_manifests_and_segments_without_losing_writes`, `commit_count_merges_bound_live_segments_between_timed_runs`, R-9 experiment |
+| S-G1 *(1.5)* | **Lease below grace.** GC deletes an unreferenced segment only after the grace period, and a transaction refuses to publish once its first upload is older than the writer lease; so lease < grace keeps GC away from in-flight uploads. `serve` keeps lease ≤ grace / 3 (shortening the lease for a short grace) and refuses a grace under 3 s. | `serve::run`, `Txn::commit` | `a_grace_period_too_short_for_any_lease_is_refused`, SIGKILL campaign at grace 6 s |
+| S-G2 *(1.5)* | **Interrupted GC is harmless.** GC deletes only objects outside the live set (recomputed right before deleting), oldest manifests first, after writing the GC boundary; a GC stopped at any delete (error or SIGKILL) leaves a store that verifies clean, and the next run continues. | `Store::gc` | `model.rs` (EIO/ENOSPC at `store.gc.delete_segment`, `store.gc.delete_manifest` and the boundary create; 2,081 faulted GC runs in 10,000 seeds), `disk_pressure.py`, SIGKILL campaign |
+| S-C1 *(1.5)* | **Monotonic in-memory state.** `refresh()` never installs a manifest older than the visible one and never applies segments to a state that moved under it; a commit whose base moved reloads instead of applying on top. | `Store::refresh`, `Txn::commit` | `concurrent_refresh_never_rewinds_or_corrupts_the_writer_state` (fails 3/3 with the old logic) |
+| S-C2 *(1.5)* | **Single state-changing thread in `nmm serve`.** Commits, reconciliation and merges run on the writer thread; checkpoint, GC and footprint (read-only or backend-only) run on the maintenance thread. | `serve.rs` | `overload.rs` |
+| H-1 *(1.5)* | **Every accepted connection is accounted** as served, rejected (503 + `Retry-After: 1`) or shed; accept errors, a failed socket split and a refused thread never stop the listener. | patched `tiny_http` accept loop (patches 2, 3) | `descriptor_exhaustion_does_not_stop_the_server` (fails on the baseline; at limits 63/64 fails 4/4 without patch 3), `connections_beyond_the_cap_get_503_with_retry_after_and_are_counted` |
+| H-2 *(1.5)* | **Logging never stops a server thread.** No server thread uses `eprintln!` (which panics when stderr cannot be written); log lines that cannot be written are dropped. | `serve::elog!` | `an_unwritable_log_does_not_stop_the_writer` (stderr on `/dev/full`) |
+| H-3 *(1.5)* | **Every failed write has an explicit outcome.** A PUT not answered 200 carries `X-NMM-Outcome`: `rejected` (refused before any work: 413, 507 budget, queue full, deadline, connection cap, shutting down), `aborted` (nothing published: 409, 503, 507 on ENOSPC) or `indeterminate` (500: unknown publication outcome, write timeout, or a writer that dropped the reply). | `serve::commit_err`, `write_err_resp`, canned 503 in `tiny_http` | `disk_pressure.py` (real ENOSPC and 8 injected faults: 0 unexplained failures), `overload.rs` |
