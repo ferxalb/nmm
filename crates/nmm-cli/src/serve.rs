@@ -42,6 +42,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// `eprintln!` for the server's threads. `eprintln!` panics when the write to stderr fails, for
+/// example with ENOSPC when stderr is a log file on a full disk. In the writer thread that panic
+/// dropped every pending reply and ended all writes until a restart (Phase 1.5, found by the
+/// disk-pressure run). A log line that cannot be written is dropped instead.
+macro_rules! elog {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
 use tiny_http::{Header, Method, Request, Response, Server};
 
 enum WriteOp {
@@ -243,8 +254,15 @@ fn err_code(e: &nmm_core::Error) -> u16 {
         nmm_core::Error::Invalid(_) => 400,
         nmm_core::Error::Conflict(_) => 409,
         nmm_core::Error::Limit(_) => 413,
+        e if is_no_space(e) => 507,
         _ => 500,
     }
+}
+
+/// ENOSPC (or an injected `StorageFull`) before anything was published: answered 507, like the
+/// storage budget, so that clients back off instead of retrying at once.
+fn is_no_space(e: &nmm_core::Error) -> bool {
+    matches!(e, nmm_core::Error::Io(io) if io.kind() == std::io::ErrorKind::StorageFull)
 }
 
 /// Map a failed commit to its HTTP answer (Phase 1.5, R-5). `Txn::commit` returns `Ok` only for
@@ -254,6 +272,7 @@ fn commit_err(e: &nmm_core::Error) -> WriteErr {
     let (code, outcome) = match e {
         nmm_core::Error::Indeterminate(_) => (500, "indeterminate"),
         nmm_core::Error::Conflict(_) => (409, "aborted"),
+        e if is_no_space(e) => (507, "aborted"),
         _ => (503, "aborted"),
     };
     WriteErr { code, outcome, msg: format!("commit failed: {e}") }
@@ -282,7 +301,7 @@ fn bind_nodelay(listen: &str, conn: tiny_http::ConnLimits) -> Result<Server> {
                 std::mem::size_of::<libc::c_int>() as libc::socklen_t)
         };
         if rc != 0 {
-            eprintln!("nmm serve: warning: TCP_NODELAY not set: {}", std::io::Error::last_os_error());
+            elog!("nmm serve: warning: TCP_NODELAY not set: {}", std::io::Error::last_os_error());
         }
     }
     Server::from_listener_with_limits(l, None, conn).map_err(|e| msg(format!("bind {listen}: {e}")))
@@ -346,7 +365,7 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
             since_merge = 0;
             if let Err(e) = reconcile_and_merge(&store, &w) {
                 w.mm.errors.fetch_add(1, Ordering::Relaxed);
-                eprintln!("nmm: merge after commits: {e}");
+                elog!("nmm: merge after commits: {e}");
             }
         }
         for t in maint {
@@ -603,7 +622,7 @@ fn check_nofile(max_connections: usize) {
         // index and runtime files.
         let need = max_connections.saturating_add(65 + 256);
         if max_connections == 0 || soft < need {
-            eprintln!("nmm serve: warning: open-file limit {soft} may not cover max-connections {max_connections} (need about {need}); accept errors will back off");
+            elog!("nmm serve: warning: open-file limit {soft} may not cover max-connections {max_connections} (need about {need}); accept errors will back off");
         }
     }
 }
@@ -736,7 +755,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
             while !stop.load(Ordering::Relaxed) {
                 if ix.indexed_seq() < s.seq() {
                     if let Err(e) = ix.update(&s) {
-                        eprintln!("nmm: index update failed: {e}");
+                        elog!("nmm: index update failed: {e}");
                     }
                 }
                 std::thread::sleep(Duration::from_millis(200));
@@ -756,7 +775,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                     continue;
                 }
                 if let Err(e) = maintain_once(&ctx, &maint, &mut last_ckpt) {
-                    eprintln!("nmm: maintenance: {e}");
+                    elog!("nmm: maintenance: {e}");
                 }
                 // Each GC run deletes at most `max_deletes` files, but a busy writer can obsolete
                 // more than that per interval (a manifest per commit). While GC reports deferred
@@ -767,7 +786,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
             }
         })?)
     };
-    eprintln!("nmm: serving {} on http://{listen} (seq {}, index seq {})", store_dir.display(), store.seq(), index.indexed_seq());
+    elog!("nmm: serving {} on http://{listen} (seq {}, index seq {})", store_dir.display(), store.seq(), index.indexed_seq());
     let (qtx, qrx) = mpsc::sync_channel::<(Instant, Request)>(limits.queue_depth.max(1));
     let qrx = Arc::new(std::sync::Mutex::new(qrx));
     let intake = {
@@ -793,7 +812,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                     // Phase 1.5 (R-11): an error from the listener queue is not a reason to stop
                     // serving; only a stop signal ends intake.
                     Err(e) => {
-                        eprintln!("nmm: listener error: {e}");
+                        elog!("nmm: listener error: {e}");
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 }
@@ -816,7 +835,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                 continue;
             }
             if let Err(e) = handle(&ctx, req) {
-                eprintln!("nmm: response error: {e}");
+                elog!("nmm: response error: {e}");
             }
         })?);
     }
@@ -827,13 +846,13 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
     if let Some(m) = maintainer {
         let _ = m.join();
     }
-    eprintln!("nmm: shutting down: draining writes");
+    elog!("nmm: shutting down: draining writes");
     drop(ctx); // closes the write channel once workers and maintenance are gone; writer commits what is queued
     let _ = writer.join();
     let _ = indexer.join();
     if index.indexed_seq() < store.seq() {
         let _ = index.update(&store);
     }
-    eprintln!("nmm: stopped cleanly at seq {} ({} group commits)", store.seq(), commits.load(Ordering::Relaxed));
+    elog!("nmm: stopped cleanly at seq {} ({} group commits)", store.seq(), commits.load(Ordering::Relaxed));
     Ok(())
 }

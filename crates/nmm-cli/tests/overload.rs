@@ -281,3 +281,83 @@ fn live_segments(store: &std::path::Path) -> usize {
     let v: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
     v["segments"].as_array().unwrap().len()
 }
+
+#[test]
+fn writes_refused_for_space_are_accepted_again_once_maintenance_reclaims_it() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("s");
+    // Merges leave their inputs obsolete for the grace period, so the footprint (live +
+    // obsolete) reaches the budget before live data does; GC then frees the difference.
+    let args = [
+        "--max-store-bytes", "1500000", "--maintenance-secs", "1", "--gc-grace-secs", "3",
+        "--merge-every-commits", "4", "--keep-manifests", "2",
+    ];
+    let (_srv, port) = start(&store, &args, None);
+    let body = |i: usize| -> Vec<u8> { (0..10_000).map(|j| ((i * 31 + j * 7) % 251) as u8).collect() };
+    let mut acked = Vec::new();
+    let mut refused = false;
+    for i in 0..400 {
+        let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), &body(i)).unwrap();
+        if r.starts_with("HTTP/1.1 507") {
+            assert_eq!(header(&r, "X-NMM-Outcome"), Some("rejected"));
+            refused = true;
+            break;
+        }
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        acked.push(i);
+    }
+    assert!(refused, "the budget was never reached");
+    let t0 = Instant::now();
+    loop {
+        // The same size as the refused write, so only reclaimed space can admit it.
+        let r = request(port, "PUT", "/v1/objects/ns/after", &body(9999)).unwrap();
+        if r.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(r.starts_with("HTTP/1.1 507"), "{r}");
+        assert!(t0.elapsed() < Duration::from_secs(30), "writes were never accepted again");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(metric(port, "nmm_gc_segments_deleted_total") >= 1);
+    for i in acked {
+        let g = request(port, "GET", &format!("/v1/objects/ns/k{i}"), b"").unwrap();
+        assert!(g.starts_with("HTTP/1.1 200"), "k{i}: {g}");
+    }
+}
+
+/// Regression (Phase 1.5, found by the disk-pressure run): `eprintln!` panics when stderr cannot
+/// be written. With the log on a full disk, the writer thread panicked while logging a skipped
+/// merge, dropped its pending replies ("writer unavailable") and stopped all writes until a
+/// restart. `/dev/full` fails every write with ENOSPC. Fails on `d4bc066`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unwritable_log_does_not_stop_the_writer() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("s");
+    let bin = env!("CARGO_BIN_EXE_nmm");
+    assert!(Command::new(bin).args(["init", "--store"]).arg(&store).stdout(Stdio::null()).status().unwrap().success());
+    let port = free_port();
+    // A merge input limit no filesystem can satisfy: every commit-count merge is skipped with an
+    // error, which the writer thread logs.
+    let child = Command::new(bin)
+        .args(["serve", "--store"])
+        .arg(&store)
+        .args(["--listen", &format!("127.0.0.1:{port}"), "--threads", "2", "--maintenance-secs", "3600"])
+        .args(["--merge-every-commits", "2", "--merge-max-input-bytes", "1000000000000000000"])
+        .stdout(Stdio::null())
+        .stderr(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+        .spawn()
+        .unwrap();
+    let mut srv = Server(child);
+    let t0 = Instant::now();
+    while !get(port, "/healthz", Duration::from_secs(2)).is_some_and(|r| r.starts_with("HTTP/1.1 200")) {
+        assert!(srv.0.try_wait().unwrap().is_none(), "server exited during startup");
+        assert!(t0.elapsed() < Duration::from_secs(30), "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for i in 0..12 {
+        let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), b"value").unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "PUT {i}: {r}");
+    }
+    assert!(metric(port, "nmm_maintenance_errors_total") >= 1, "the merge error path was not reached");
+}
