@@ -9,19 +9,20 @@ Phase 1 — Storage engine
 [x] Diseñar pack format experimental
 [x] Implementar compresión adaptativa
 [x] Validar reconstrucción byte a byte
-[x] Pruebas de recuperación ante fallos (proceso; corte de energía pendiente)
+[x] Pruebas de recuperación ante fallos (SIGKILL + corte de energía simulado via PowerLossBackend; corte físico NVMe pendiente)
+[x] Compactación por retención, pins de snapshots y GC seguro
 
 Phase 2 — Retrieval engine
-[x] Índice textual y de metadatos
+[x] Índice textual y de metadatos (particionado por namespace v2 + caché LRU acotada)
 [x] Lecturas parciales
 [x] Ranking determinista
-[x] Presupuestos de contexto
-[~] Evaluación con agentes reales (LongMemEval recuperación; sin QA con LLM)
+[x] Presupuestos de contexto y citas exactas verificadas (100% byte-exact en LongMemEval)
+[~] Evaluación con agentes reales (LongMemEval recuperación + baseline BM25 por fragmentos; sin QA con LLM; 1.83M fragmentos reales medidos, 5M–10M pendiente)
 
 Phase 3 — Remote infrastructure
-[ ] Implementar backend R2/S3
+[~] Implementar backend R2/S3 (implementado y auditado contra specs R2/S3, validado con emulador; bucket R2 real pendiente)
 [ ] Desplegar primer nodo Linux
-[ ] Persistencia remota y manifests
+[~] Persistencia remota y manifests (protocolo CAS + fencing implementado; validación en R2 real pendiente)
 [ ] Pruebas de carga con k6
 [ ] Cuotas y aislamiento multi-tenant
 
@@ -32,4 +33,4 @@ Phase 4 — Developer preview
 [ ] Documentación y ejemplos
 [ ] Validación con usuarios externos
 
-Phase 1 exit criteria: see BENCHMARKS.md §7 (GO condicional).
+Phase 1.1 status & verdicts: see PHASE1.1.md (GO: A, B, D; PARTIAL: C, E, F) and BENCHMARKS.md.

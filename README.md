@@ -5,9 +5,7 @@ content-addressed storage, adaptive compression, deduplication, versioning and s
 lexical/exact/metadata/temporal search, and budget-aware delivery of verifiable context to AI
 agents. Deterministic storage and retrieval paths never call an LLM or an embedding model.
 
-**Status: Phase 0 (research prototype).** Local filesystem backend only. Read
-[BENCHMARKS.md](BENCHMARKS.md) for what is measured and [ARCHITECTURE.md](ARCHITECTURE.md) for the
-invariants and known risks before relying on it.
+**Status: Phase 1.1 (Core Validation & Competitive Research).** Local filesystem backend validated (including simulated power-loss and SIGKILL durability); S3/R2 backend implemented and emulator-verified (real R2 bucket validation pending). Read [PHASE1.1.md](PHASE1.1.md) and [BENCHMARKS.md](BENCHMARKS.md) for measured results and [ARCHITECTURE.md](ARCHITECTURE.md) for invariants and open risks.
 
 ```bash
 cargo build --release
@@ -19,6 +17,7 @@ export NMM_STORE=./.nmm
 ./target/release/nmm get code store.rs --range 7752-8388   # exact bytes behind the reference
 ./target/release/nmm snapshot before-refactor              # O(1)
 ./target/release/nmm ls code --snapshot before-refactor
+./target/release/nmm compact --keep-versions 3 --dry-run   # retention-aware compaction (preserves snapshots & pins)
 ./target/release/nmm verify                                # decode + re-hash every chunk
 ./target/release/nmm stats
 ./target/release/nmm serve --listen 127.0.0.1:7700         # HTTP API, group commit, /metrics
@@ -26,12 +25,14 @@ export NMM_STORE=./.nmm
 
 | doc | contents |
 |---|---|
-| [RESEARCH.md](RESEARCH.md) | primary sources (Xet, FastCDC, BLAKE3, zstd, Tantivy, turbopuffer, SlateDB, Quickwit, object_store, SQLite testing, AgentFS, LongMemEval) and what NMM takes from or rejects in each |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | data model, formats, commit protocol, invariants, security, trade-offs, risks |
-| [EXPERIMENTS.md](EXPERIMENTS.md) | pre-registered hypotheses, datasets (pinned), methodology |
-| [BENCHMARKS.md](BENCHMARKS.md) | measured results vs baselines, ablations, GO/NO-GO |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | Linux deployment, endpoints, operations, Phase 1 topology |
-| [PHASE1.md](PHASE1.md) | Phase 1 report: real-data benchmarks, per-workstream GO/NO-GO |
-| [HISTORY_TRACKER.md](HISTORY_TRACKER.md) | investigation history: decisions, errors, dead ends, limitations, handoff (not a changelog) |
+| [PHASE1.1.md](PHASE1.1.md) | Phase 1.1 experimental report: competitive validation, per-workstream GO/PARTIAL/NO-GO verdicts, reproducibility |
+| [BENCHMARKS.md](BENCHMARKS.md) | auto-generated reproducible benchmarks (storage, trajectories, 1.83M-fragment retrieval, concurrency, LongMemEval) |
+| [REGRESSIONS.md](REGRESSIONS.md) | auto-generated Phase 1 vs Phase 1.1 performance and correctness regression matrix |
+| [RESEARCH.md](RESEARCH.md) | expanded primary-source research (Lucene BMW, FTS5, RocksDB, SlateDB, Restic, Borg, Git, Zstd, VCDIFF, CrashMonkey, R2/S3, LongMemEval) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | data model, formats (incl. format-v2 partitioned index, compaction, pins), commit protocol, invariants, security, risks |
+| [EXPERIMENTS.md](EXPERIMENTS.md) | pre-registered hypotheses, pinned real datasets, methodology |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Linux deployment, endpoints, operations (`compact`, `checkpoint`, `gc`), binary footprint |
+| [PHASE1.md](PHASE1.md) | Phase 1 report: cross-object ingest pipeline, grouped frames, per-namespace policies |
+| [HISTORY_TRACKER.md](HISTORY_TRACKER.md) | append-only investigation history: decisions, errors, dead ends, limitations, session handoffs |
 
 License: AGPL-3.0.

@@ -50,3 +50,14 @@ was produced with durability on.
   each number as **measured**, **modelled** or **untested**.
 - Known confounders: a shared 4-vCPU cloud VM (noisy neighbours, unknown disk QoS). Throughput is
   bounded by 4 cores. Cycles/byte are *estimated* from wall time at the nominal 2.3 GHz.
+
+## Phase 1.1 Additions (see `PHASE1.1.md` and `bench-results/p1.1/`)
+
+- **Immutable baseline & 5-rep distributions (`bench/reproduce_baseline_p11.py`):** Compares `/tmp/nmm-p1-baseline` (`61e7abe`) head-to-head against Phase 1.1 on the exact same 2-vCPU Xeon host (`N=5` repetitions; mean, median, SD, min/max).
+- **Competitive storage suite (`bench/competitive_storage_p11.py`):** Evaluates NMM vs Git packed history (`git gc` / `--aggressive`), Restic `0.16.4`, BorgBackup `1.2.8` (`zstd-3`/`zstd-9`), and `tar + zstd-3 --long=27` on identical real corpora (`history` 2.06 GB, `trajectories` 871.7 MB, `source` 448.6 MB).
+- **Real agent trajectory corpora (`bench-results/p1.1/datasets.json`):** Primary `nebius/SWE-agent-trajectories` shards 00000–00001 (`871.7 MB`, 13,340 files) + extra shards 00002–00004 (`1.3 GiB`, 20,010 files) + independent held-out `SWE-bench/SWE-smith-trajectories` shard 0000 (`369.8 MB`, 3,013 files). Zero synthetic duplication.
+- **Trajectory compression & incremental checkpoints (`bench/traj_research_p11.py`, `bench/traj_incremental_p11.py`):** 9 lossless strategies across primary + held-out corpora, plus 80 real trajectories replayed as 16 incremental prefix checkpoints.
+- **Extreme multi-namespace retrieval & concurrency (`nmm bench search --fts5 --standalone-tantivy --concurrency 1,8,32,64,128`):** 1,833,589 real fragment occurrences (1,129,792 unique) across 4 namespaces, comparing Phase 1 monolithic vs Phase 1.1 partitioned index, default + external-content SQLite FTS5, and standalone Tantivy.
+- **LongMemEval stronger baseline & citation check (`nmm bench longmemeval`):** Adds standalone fragment-level BM25 baseline and automated byte-exact citation verification across all fetched hits.
+- **Simulated power-loss testing (`crates/nmm-core/tests/power_loss.rs`):** CrashMonkey/ACE-inspired `PowerLossBackend` replaying every sync barrier, torn write, and reordered manifest.
+
