@@ -559,12 +559,12 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                     let op = if *m == Method::Put {
                         ctx.m.puts.fetch_add(1, Ordering::Relaxed);
                         if req.body_length().map(|l| l as u64 > ctx.max_body).unwrap_or(false) {
-                            return req.respond(json_resp(413, &serde_json::json!({"error": "body too large"})));
+                            return req.respond(write_err_resp(&WriteErr { code: 413, outcome: "rejected", msg: "body too large".into() }));
                         }
                         let mut body = Vec::new();
                         let n = req.as_reader().take(ctx.max_body + 1).read_to_end(&mut body)?;
                         if n as u64 > ctx.max_body {
-                            return req.respond(json_resp(413, &serde_json::json!({"error": "body too large"})));
+                            return req.respond(write_err_resp(&WriteErr { code: 413, outcome: "rejected", msg: "body too large".into() }));
                         }
                         ctx.m.bytes_in.fetch_add(n as u64, Ordering::Relaxed);
                         let meta = req.headers().iter().find(|h| h.field.equiv("Content-Type"))
@@ -579,7 +579,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                     };
                     let (tx, rx) = mpsc::channel();
                     if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx })).is_err() {
-                        return req.respond(json_resp(503, &serde_json::json!({"error": "shutting down"})));
+                        return req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "shutting down".into() }));
                     }
                     match rx.recv_timeout(ctx.write_timeout) {
                         Ok(Ok(v)) => json_resp(200, &v).boxed(),
@@ -588,7 +588,8 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                             ctx.m.write_timeouts.fetch_add(1, Ordering::Relaxed);
                             write_err_resp(&WriteErr { code: 500, outcome: "indeterminate", msg: format!("commit still in progress after {:?}", ctx.write_timeout) })
                         }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => json_resp(503, &serde_json::json!({"error": "writer unavailable"})).boxed(),
+                        // The writer dropped the reply without answering: it may have committed first.
+                        Err(mpsc::RecvTimeoutError::Disconnected) => write_err_resp(&WriteErr { code: 500, outcome: "indeterminate", msg: "writer unavailable".into() }),
                     }
                 }
                 _ => json_resp(405, &serde_json::json!({"error": "method not allowed"})).boxed(),
@@ -804,7 +805,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
                             Err(mpsc::TrySendError::Full((_, req))) | Err(mpsc::TrySendError::Disconnected((_, req))) => {
                                 ctx.m.rejected_overload.fetch_add(1, Ordering::Relaxed);
                                 ctx.m.errors.fetch_add(1, Ordering::Relaxed);
-                                let _ = req.respond(json_resp(503, &serde_json::json!({"error": "overloaded: request queue full"})));
+                                let _ = req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "overloaded: request queue full".into() }));
                             }
                         }
                     }
@@ -831,7 +832,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
             if arrived.elapsed() > deadline {
                 ctx.m.rejected_deadline.fetch_add(1, Ordering::Relaxed);
                 ctx.m.errors.fetch_add(1, Ordering::Relaxed);
-                let _ = req.respond(json_resp(503, &serde_json::json!({"error": "overloaded: queueing deadline exceeded"})));
+                let _ = req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "overloaded: queueing deadline exceeded".into() }));
                 continue;
             }
             if let Err(e) = handle(&ctx, req) {

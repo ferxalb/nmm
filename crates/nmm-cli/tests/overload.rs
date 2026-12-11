@@ -146,6 +146,7 @@ fn connections_beyond_the_cap_get_503_with_retry_after_and_are_counted() {
         let r = get(port, "/healthz", Duration::from_secs(5)).expect("an answer, not a hang");
         if r.starts_with("HTTP/1.1 503") {
             assert_eq!(header(&r, "Retry-After"), Some("1"), "{r}");
+            assert_eq!(header(&r, "X-NMM-Outcome"), Some("rejected"), "{r}");
             assert!(r.contains("connection limit"), "{r}");
             break;
         }

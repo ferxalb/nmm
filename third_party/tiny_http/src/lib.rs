@@ -211,7 +211,7 @@ const REJECT_BODY: &str = "{\"error\":\"overloaded: connection limit\"}";
 fn reject_loop(rx: mpsc::Receiver<Connection>) {
     use std::io::{Read, Write};
     let reply = format!(
-        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nX-NMM-Outcome: rejected\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
         REJECT_BODY.len(),
         REJECT_BODY
     );

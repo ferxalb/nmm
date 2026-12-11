@@ -30,7 +30,7 @@ connection closed: up to 30 s in the Phase 1.4 open-loop runs, and 4 of 8 burst 
 - *Connection limit.* `Server::from_listener_with_limits` takes `ConnLimits { max_connections,
   io_timeout }`. A connection accepted while `max_connections` are being served is handed to one
   rejection thread through a queue of 64. That thread writes a fixed `503 Service Unavailable`
-  with `Retry-After: 1` and `Connection: close`, shuts the write side, and drains up to 64 KiB for
+  with `Retry-After: 1`, `X-NMM-Outcome: rejected` and `Connection: close`, shuts the write side, and drains up to 64 KiB for
   at most 250 ms before closing, so the client reads the answer rather than a reset. If the queue
   is full the connection is closed at once (`shed`). Without TLS only; with TLS an excess
   connection is shed.
