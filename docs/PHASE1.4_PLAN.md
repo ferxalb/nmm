@@ -178,3 +178,8 @@ relative to the measurements it concerns.
   rejection gave 7–83 % 503s. A bounded admission wait (default 100 ms) was added, as P0-B's
   "backpressure" requirement asks. The gate sweep runs the shipped default, and the
   immediate-rejection results are kept (`b3-exploratory-nowait/`).
+- **M5, B4 statistic (fixed before the B4 run).** "RSS over a window" is evaluated as the
+  **maximum** sampled RSS in that window. The verdict is PASS iff max(last 10 %) ≤
+  max(10–20 %) + 16 MiB. Means are reported as well. The workload is the B2 workload (8
+  namespaces, round-robin, cache 2), looped for 25 minutes by 2 clients, with RSS sampled every
+  5 s.

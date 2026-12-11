@@ -46,6 +46,36 @@ fn all_hits(ix: &Index, s: &Store) -> Vec<Vec<(String, u64, u64, u32)>> {
     QUERIES.iter().flat_map(|q| [hits(ix, s, "a", q), hits(ix, s, "b", q)]).collect()
 }
 
+type Canon = (Vec<(i64, String, u64, u64, u32)>, usize);
+
+/// Results in a form that two *different builds* of the same content must agree on. Tantivy
+/// orders equal scores by segment and document id, and the segment layout depends on how its
+/// indexing threads were scheduled (I-R1). So two builds agree exactly on the hits scored
+/// above the k-th score, and only on the *number* of hits at the k-th score. Below k results
+/// there is no cut-off and every hit must match. Comparisons of one index with itself, for
+/// example after a reopen, stay exact (`all_hits`).
+fn canonical(ix: &Index, s: &Store) -> Vec<Canon> {
+    QUERIES
+        .iter()
+        .flat_map(|q| ["a", "b"].map(|ns| {
+            let mut qq = Query::new(ns, q);
+            qq.k = 20;
+            qq.fetch = false;
+            let hs: Vec<_> = ix
+                .search(s, &qq)
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| ((h.score as f64 * 1e4).round() as i64, h.key, h.version, h.offset, h.also_in))
+                .collect();
+            let cut = if hs.len() == qq.k { hs.last().map(|h| h.0) } else { None };
+            let mut above: Vec<_> = hs.iter().filter(|h| cut.is_none_or(|c| h.0 > c)).cloned().collect();
+            above.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| (&x.1, x.2, x.3, x.4).cmp(&(&y.1, y.2, y.3, y.4))));
+            (above, hs.len() - hs.iter().filter(|h| cut.is_none_or(|c| h.0 > c)).count())
+        }))
+        .collect()
+}
+
 fn ckpt_files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
@@ -134,7 +164,7 @@ fn index_update_faults_at_every_boundary_converge_on_retry() {
     let refd = tempfile::tempdir().unwrap();
     let reference = Index::open_or_create(refd.path()).unwrap();
     reference.update(&s).unwrap();
-    let want = all_hits(&reference, &s);
+    let want = canonical(&reference, &s);
     let want_occ = reference.occurrences();
     for point in ["index.update.before_log_sync", "index.update.after_log_sync", "index.update.after_commit"] {
         let ixd = d.path().join(format!("index-{point}"));
@@ -143,11 +173,12 @@ fn index_update_faults_at_every_boundary_converge_on_retry() {
             assert!(ix.update(&s).is_err(), "{point}: injected fault was not reported");
         });
         ix.update(&s).unwrap();
-        assert_eq!(all_hits(&ix, &s), want, "{point}: retry diverged");
+        assert_eq!(canonical(&ix, &s), want, "{point}: retry diverged");
+        let exact = all_hits(&ix, &s);
         assert_eq!(ix.occurrences(), want_occ, "{point}: duplicated occurrences");
         drop(ix);
         let ix = Index::open_or_create(&ixd).unwrap();
-        assert_eq!(all_hits(&ix, &s), want, "{point}: reopen diverged");
+        assert_eq!(all_hits(&ix, &s), exact, "{point}: reopen diverged");
     }
 }
 
@@ -210,8 +241,7 @@ fn concurrent_publication_eviction_and_foreign_readers_are_safe() {
     let fresh_d = tempfile::tempdir().unwrap();
     let fresh = Index::open_or_create(fresh_d.path()).unwrap();
     fresh.update(&s).unwrap();
-    let sorted = |v: Vec<Vec<(String, u64, u64, u32)>>| v.into_iter().map(|mut l| { l.sort(); l }).collect::<Vec<_>>();
-    assert_eq!(sorted(all_hits(&w, &s)), sorted(all_hits(&fresh, &s)));
+    assert_eq!(canonical(&w, &s), canonical(&fresh, &s));
     drop((foreign, reopened));
     let gens: Vec<_> = ckpt_files(&ixd.join("ns/a"));
     assert_eq!(gens.len(), 1, "superseded generations were not collected: {gens:?}");

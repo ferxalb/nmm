@@ -982,11 +982,13 @@ fn log_tail_hash(log: &mut File, log_len: u64) -> std::io::Result<[u8; 16]> {
 }
 
 fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
+    // Miri cannot fsync a directory descriptor. Durability is not what Miri checks, so under
+    // Miri this is a no-op and the rest of the publication path still runs (PHASE1.4 C3).
+    #[cfg(all(unix, not(miri)))]
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
-    #[cfg(not(unix))]
+    #[cfg(any(not(unix), miri))]
     let _ = dir;
 }
 

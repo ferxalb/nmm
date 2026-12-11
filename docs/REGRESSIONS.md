@@ -1,3 +1,24 @@
+# Phase 1.4 — Regressions, Rejected Experiments and Negative Findings
+
+Host: 4 vCPU Xeon @ 2.3 GHz (no PMU), 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline =
+`4355268` (binary `nmm-base`, sha256 `8b83da58…7c0c`). Raw data: `bench-results/p1.4/`
+(compressed archives; extract with `tar xzf`). Verdicts: [PHASE1.4.md](PHASE1.4.md).
+
+| Item | Result | Decision |
+| --- | --- | --- |
+| **B2 latency gate** (Phase 1.3 churn workload, 5 alternating warm reps) | Candidate p95 per rep: 10.57, 9.57, 9.92, 9.64, 9.85 ms. **Rep 1 exceeds 10 ms → gate FAIL.** Baseline (the Phase 1.3 code) on the same host: 11.57, 10.48, 9.86, 9.97, 9.99 ms. Medians: candidate 9.85, baseline 9.99. Peak RSS 221–234 MiB (gate 256: pass). Hit lists identical across all 10 runs, with 0 differences against cache 64. | **Reported as FAIL. No rerun replaces it.** No regression is measured: the candidate is at or below the baseline in 4 of 5 pairs. The host is slower than in the Phase 1.3 session, where the same workload gave 8.98 ms. |
+| B2 under a cold page cache (`DROP_CACHES=1`, not the Phase 1.3 method) | Candidate p95 10.98–13.85 ms, baseline 10.21–15.50 ms (medians 11.72 and 12.18). The cgroup peak is about 1.2 GiB, because the page-cache refill is charged to the server's cgroup. In the warm run only base rep 1, which came right after the cold runs, shows this (1,150 MiB). | Supplementary (plan amendment M1) |
+| Strict admission without waiting (exploratory sweep, `b3-exploratory-nowait`) | 0 samples over budget, but **7–83 % of requests answered 503** with 4 concurrent clients, because in-flight searches pin partitions. | **Replaced** by a bounded admission wait (default 100 ms). In the same cell (b64/k4/uniform, 4 clients) 503s fell from 50 % to 12 % (`b3-diag.tar.gz`). |
+| Search on a namespace with no visible fragment | The candidate loop widens until exhaustion: p50 8.2 ms against 0.6 ms (`source__r1` replica against `source`). | Not fixed. Risk R-P1 (AUDIT O1). It also invalidates replica-cell latency in B3 (amendment M3). |
+| SIGKILL harness v1 | Reported 2–5 "lost acknowledged writes" per point from `store.commit.after_manifest` on. These were later, unacknowledged PUTs that became durable, which is a correct ambiguous outcome. | **Harness defect, fixed** (per-key ambiguity sets). Corrected run: 0 lost. |
+| SIGKILL store growth | One full manifest per commit and no GC gave 8.1 GiB of manifests after about 30 runs, and the disk filled. | The harness now runs `gc` plus a second `verify` after every point. This also tests GC on post-crash state. |
+| First 10,000-seed model run | All 4 shards died at 827 s with `ENOSPC`. The disk was filled by the SIGKILL store and the Miri target directory, not by a model divergence. | Rerun (PHASE1.4.md §C1) |
+| Miri on `chunker`/`hash` tests | More than 9 minutes on one multi-MB streaming test. | Scoped out. Miri runs on record, manifest, segment, fault, budget, cache and side (gate C3 lists the excluded modules). |
+| Windows execution | Wine 9.0 (Ubuntu) aborts with `free(): invalid pointer` on a mingw hello-world, as in Phase 1.2. | Compile-only (PORTABILITY.md) |
+| `store.rs` decomposition | Not done | Deferred: no independently testable boundary (ENGINEERING.md §5) |
+
+---
+
 # Phase 1.3 — Regressions, Rejected Experiments and Negative Findings
 
 Host: 4-vCPU Xeon @ 2.3 GHz (AVX-512), 15 GiB, Linux 6.18, rustc 1.99.0. Baseline = `ae04bd3`
