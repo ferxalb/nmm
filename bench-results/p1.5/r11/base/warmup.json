@@ -1,0 +1,27 @@
+{
+ "mode": "capacity",
+ "rate": null,
+ "duration_s": 10.0,
+ "concurrency": 8,
+ "put_frac": 0.0,
+ "scheduled": 13564,
+ "wall_s": 10.005,
+ "ok": 13556,
+ "ok_per_s": 1354.96,
+ "status": {
+  "200": 13556
+ },
+ "rejected_503": 0,
+ "errors": 0,
+ "max_send_lag_ms": 0.0,
+ "slow_requests": [],
+ "search": {
+  "n": 13556,
+  "p50": 4.758,
+  "p90": 10.954,
+  "p95": 14.23,
+  "p99": 22.948,
+  "p99.9": 40.727,
+  "max": 264.784
+ }
+}
