@@ -1352,7 +1352,6 @@ impl Store {
             return Ok(plan.report());
         }
         let prepared = self.prepare_merge(plan)?;
-        crate::fault::hit("store.merge.before_manifest")?;
         self.publish_merge(prepared)
     }
 
@@ -1499,6 +1498,7 @@ impl Store {
         segs.extend_from_slice(&cur.segments[next..]);
         let new_seq = cur.seq + 1;
         let mut m = Manifest { format: manifest::FORMAT, seq: new_seq, ts_ms: now_ms(), writer: self.writer_id.clone(), segments: segs, op: String::new() };
+        crate::fault::hit("store.merge.before_manifest")?;
         crate::iostat::time(Phase::MergePublish, || self.publish(&mut m, first_upload))?;
         rep.groups = valid.len() as u64;
         rep.segments_after = m.segments.len() as u64;

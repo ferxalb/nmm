@@ -385,3 +385,155 @@ by status (503, 507, 413), closed by timeout, or shed. The bounds table is in RE
 
 **Unchanged.** The one-writer `LOCK` file, immutable manifests and checkpoints, RAII budgets,
 deterministic retrieval and byte-exact reads. One executable, no new crates.
+
+## 16. Phase 1.6 changes (see PHASE1.6.md, PHASE1.6_PLAN.md, INVARIANTS.md)
+
+No persistent format changes. Manifests, segments, checkpoints and index files are written
+exactly as in Phase 1.5; `bench/p15/compat.py` still applies.
+
+### 16.1 Split-phase merge
+
+`Store::merge_segments` is now three steps, usable separately (`serve` uses them separately):
+
+1. **`plan_merge(o)`.** Pure, no I/O. Takes the in-memory manifest and returns an immutable
+   `MergePlan`, whose groups list their input segments by identity (`SegRef`: id, seq, bytes),
+   not by position. It refuses options whose work bound cannot hold (§16.4).
+2. **`prepare_merge(plan)`.** Builds one output segment per group from the members' immutable
+   files and uploads it. It changes no store state, so it runs concurrently with commits. Its
+   outputs are not referenced by any manifest until publication.
+3. **`publish_merge(prepared)`.** Must be serialized with commits; in `serve` it runs on the
+   writer thread. It reconciles any pending publication, enforces the writer lease (the first
+   output upload must be younger than the lease, which keeps it younger than the GC grace
+   period), validates and rebases every group against the **current** manifest, publishes the
+   result through the same `publish` as a commit (R-5 outcomes unchanged), and installs it in
+   memory (§16.2).
+
+**Validation and rebase, and why they are correct.** A group is valid iff its members still
+appear in the current manifest as one contiguous run, in the same order and with the same
+`(id, seq, bytes)`. A valid run is replaced in place by the group's output; invalid groups are
+dropped (`MergeReport::stale_groups`) and their outputs are left for GC.
+
+- *Ordering.* The catalog is defined by applying a manifest's segments in order: records in
+  segment order, and each chunk id resolving to its first occurrence. A commit only appends
+  segments, and a merge only replaces a contiguous run with one segment that holds the run's
+  frames and records in the same order. So between planning and publication, the run's
+  position relative to every other segment is unchanged. Segments appended after planning come
+  after the run, and segments before it are untouched. Replacing the run therefore yields the
+  same catalog as merging on the current manifest would have. A compaction or another merge can
+  replace a member. The run check then fails and the group is dropped, so no rebase happens
+  across a non-append change.
+- *Sequence numbers.* Output records carry explicit `orig_seq` values, as in Phase 1.5, so
+  the output's own `SegRef.seq` (the members' maximum) affects nothing visible.
+- *Reachability.* Before publication the inputs are referenced by the current manifest. After
+  it, they are referenced by the superseded manifest for the GC grace period (P-2, unchanged).
+  Outputs are unreferenced until publication and protected by lease < grace (S-G1). An input
+  deleted under a stale plan (for example by GC after a compaction superseded it) makes
+  `prepare_merge` fail with a read error. Nothing is published, and the plan is never trusted
+  over the current manifest.
+
+**Tests.** `model.rs` (split-phase case): plan, then sometimes a commit, sometimes a
+compaction, then prepare, sometimes another commit, then publish. After every publication the
+model observables and a deep `verify` are checked. 256 seeds: 111 groups published, 26 stale
+groups dropped. The 10,000-seed campaign ran on the frozen candidate.
+
+### 16.2 Installing a merge without a catalog rebuild
+
+Phase 1.5 installed a merge with `refresh()`. Because the segment list was no longer a prefix
+extension, this did a full catalog rebuild (checkpoint load, footer reads, every object
+re-applied). Diagnostic a1 measured that rebuild at 85 % of the writer thread's merge pause
+(10.0 s of 11.8 s over 47 merges, maximum 313 ms).
+
+`State` now keeps an append-only **segment slot table**: `segs` holds keys, `Loc::seg` indexes
+it, and `slots` maps each manifest position to its slot. `install_merge` performs these steps:
+- it appends one slot per output;
+- it rewrites `slots` for the replaced runs;
+- it moves only the chunks whose current location is in a member slot to their first
+  occurrence in the output (taken from the output footer kept by `prepare_merge`).
+
+Objects and snapshots are unchanged by construction. Every other chunk location is untouched,
+because slots are never renumbered. The result equals a full rebuild from the new manifest.
+Stale slots are dropped by a full rebuild once they exceed `max(4096, 2 × live segments)`.
+Installation took 0.16 ms at most in diagnostic b1 (49 merges, 8 ms in total).
+
+### 16.3 Maintenance scheduling in `serve`
+
+The writer thread no longer builds segments. The maintenance thread runs a **merge step**:
+1. plan;
+2. check that free space minus other reservations minus `--min-free-bytes` covers the planned
+   input bytes, otherwise skip and count the skip;
+3. reserve those bytes against write admission's free-space check (the logical
+   `--max-store-bytes` budget still counts committed bytes, as in Phase 1.5);
+4. prepare;
+5. send `Job::Publish` to the writer and wait for the result;
+6. release the reservation.
+
+Steps run:
+- every `--maintenance-secs`;
+- after `--merge-every-commits` commits (polled every 100 ms);
+- again within 10 ms while merge debt remains and the last step made progress.
+
+Foreground writes wait only for publication (validation, one manifest create, in-memory
+install). Each step's input is bounded (§16.4), so maintenance progress is bounded and cannot
+starve. Diagnostic b1, under the same load as a1: the writer's maintenance maximum was 3.7 ms
+(down from 313 ms), the write-queue wait maximum 18 ms (down from 312 ms), and PUT p99 11.5 ms
+(down from 300.6 ms).
+
+### 16.4 Planner bound
+
+The bound is `min(segment_target, max_input_bytes)`. `MergeOptions::validate` requires it to
+be ≥ 2 × `small_bytes`. Any two small segments total less than that, so `split` never needs to
+exceed the bound to form a group of two. Every group therefore fits, and the per-call budget
+holds with no "first group may exceed it" exception: the first group always fits. Property
+test `every_group_and_every_call_respects_the_bound_without_exception` (2,000 random layouts)
+checks the bound, the budget, and progress whenever an unbounded plan has work. `serve` refuses
+invalid options at start.
+
+### 16.5 Catalog checkpoints
+
+- `load_checkpoint` uses the longest prefix of the newest checkpoint that matches the
+  manifest, instead of failing on any divergence. A merge replaces a run near the tail, so the
+  large old head stays covered (R-21: every reopen after a merge used to scan every footer).
+- In `serve`, a checkpoint is written once `--checkpoint-every` (256) manifest segments are not
+  covered by the newest checkpoint's valid prefix (`Store::checkpoint_uncovered`). Phase 1.5
+  wrote one every 256 commits. That rule bounded reopen at ≤ 256 footer reads only because one
+  commit added one segment; with merges, it rewrote all footers (≈ 30 MB on the scale store)
+  every 256 commits. That was 77 % of all attributed write bytes in a1. The new rule keeps the
+  same reopen bound. `NMM_CKPT_POLICY=commits` restores the old rule (arm control).
+
+### 16.6 Indexing cost
+
+- **Batching (C2).** The `serve` indexer runs `Index::update` at most once per 1 s window
+  (`NMM_INDEX_BATCH_MS`, capped at 1000). Each update keeps its order: side log, fsync, then
+  Tantivy commit. Measured freshness under the M1 mix: p99 1.10 s, max 1.11 s.
+- **Update-sized writers (C1).** Tantivy writes one segment (about 7 files) per indexing thread
+  that receives documents. Updates under 8 MiB of input now use one indexing thread (and one
+  arena reservation); bulk updates keep `threads`.
+
+Syscall attribution (`bench/p16/strace_attrib.py`) showed that, after C4 and C2, the remaining
+write bytes were dominated by file churn (page-granular writes of small files and the metadata
+blocks they dirty), not payload.
+
+### 16.7 Deterministic ranking
+
+Hits are ordered by **score descending, then the fragment's 128-bit BLAKE3 hash ascending**; for
+cross-namespace queries: score, namespace, then hash. A partition holds one Tantivy document
+per distinct fragment hash, so this order depends on no document numbering, segment layout,
+merge history, thread count or namespace order (`nmm-index/src/rank.rs`).
+
+- **Block-Max WAND is kept.** The pruning threshold handed to Tantivy is the running
+  `limit`-th score minus a relative slack of 2^-12, so a document whose score could reach the
+  boundary is always delivered.
+- **Rescoring.** WAND adds per-term contributions in a data-dependent order. The exhaustive
+  union scorer adds them in clause order. On 3-term queries the two differed by 1 ULP. Kept
+  candidates are therefore rescored with the weight's plain scorer, and scores are the same
+  whether or not pruning ran.
+- **Reference collector.** `collector=reference` is exhaustive, sorts canonically and
+  truncates. It is the specification. `collector=legacy` is Phase 1.5 `TopDocs`, kept for
+  diagnostics only. `debug=1` adds per-partition BM25 statistics (segments, docs, tokens,
+  per-term document frequencies) to a response.
+- **Cause of V5.** Diagnostic d1 on the Phase 1.5 binary: all 73 of 280 differing lists were
+  equal-score ties, including between two fresh rebuilds of the same store. There were no
+  population, statistics or score differences. The default BM25 statistics are therefore kept.
+- **Compatibility.** No index or schema change. The only visible change is the order among
+  equal scores, and which equal-score hits fill the last slots. The relative order of distinct
+  scores is unchanged.

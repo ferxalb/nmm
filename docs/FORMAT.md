@@ -77,6 +77,7 @@ deleted.
 
 | Phase | Object | Change | Migration | Downgrade |
 |---|---|---|---|---|
+| 1.6 | none | No object format changes. Readers changed: a catalog checkpoint is used for its longest prefix matching the manifest (was all-or-nothing); hit order among equal scores is by fragment hash (no index or schema change; ranking contract in ARCHITECTURE §16.7) | none | Phase 1.5 binaries read Phase 1.6 stores unchanged (same objects; `bench/p15/compat.py`) |
 | 1.5 | manifest | optional `op` field | none (additive) | earlier binaries ignore it (tested) |
 | 1.5 | segment | merged segments: records with `orig_seq`, `SegRef.seq` = max input seq | none (existing record tags) | earlier binaries read merged stores (tested, `bench/p15/compat.py`) |
 | 1.3 | index | side-table checkpoint `frags.ckpt` v1 | derived; rebuilt on mismatch | earlier binaries rebuild the index |
