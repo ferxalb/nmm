@@ -373,6 +373,9 @@ impl Query {
 #[derive(Debug, Serialize, Clone)]
 pub struct Hit {
     pub score: f32,
+    /// Namespace of the hit; set only by cross-namespace queries (`ns = "a,b,c"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ns: Option<String>,
     pub key: String,
     pub version: u64,
     /// Stable, verifiable reference: `nmm://ns/key?v=N#bytes=a-b&root=…`.
@@ -705,6 +708,9 @@ impl Index {
         let t0 = Instant::now();
         let store_seq = store.seq();
         let index_seq = self.indexed_seq();
+        if q.ns.contains(',') {
+            return self.search_multi(store, q, t0, store_seq, index_seq);
+        }
 
         let Some(part) = self.get_or_open_ns(&q.ns, false)? else {
             return Ok(SearchResponse {
@@ -797,6 +803,7 @@ impl Index {
                 delivered += o.len as u64;
                 hits.push(Hit {
                     score,
+                    ns: None,
                     key: info.key.clone(),
                     version: o.version,
                     reference: format!(
@@ -965,4 +972,177 @@ fn resolve_latest_cached(store: &Store, ns: &str, side: &NsSide, fno: u32, epoch
         return None; // raced with a commit: let the slow path decide
     }
     Some((Some((o, info)), also))
+}
+
+/// BM25 statistics summed over several partitions: scoring every partition with these makes each
+/// document's score equal to its score in one index holding all the partitions' documents.
+struct GlobalStats<'a>(&'a [tantivy::Searcher]);
+
+impl tantivy::query::Bm25StatisticsProvider for GlobalStats<'_> {
+    fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::total_num_tokens(s, field)).sum()
+    }
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::total_num_docs(s)).sum()
+    }
+    fn doc_freq(&self, term: &tantivy::Term) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| tantivy::query::Bm25StatisticsProvider::doc_freq(s, term)).sum()
+    }
+}
+
+impl Index {
+    /// Cross-namespace search (`q.ns = "a,b,c"`), Phase 1.2.
+    ///
+    /// Ranking semantics (defined): **global BM25 over the union** of the selected namespaces'
+    /// fragment documents, where each (namespace, unique fragment) is one document. N, average
+    /// document length and per-term document frequency are summed over the partitions
+    /// ([`GlobalStats`]), so every score equals the score that document would get in a single index
+    /// holding all selected partitions. Candidates are consumed in (score desc, namespace asc,
+    /// per-partition Tantivy order) order. Exactness of the merge: a candidate is consumed only
+    /// once its score is strictly above the lowest score returned by every partition that may
+    /// still hold unseen documents (the watermark); otherwise all partitions are re-queried with a
+    /// 4x larger limit (as the single-namespace path grows its limit). Visibility, dedup within a
+    /// namespace, budget packing and verified fetch are exactly the single-namespace rules.
+    fn search_multi(&self, store: &Store, q: &Query, t0: Instant, store_seq: u64, index_seq: u64) -> Result<SearchResponse> {
+        let mut names: Vec<&str> = q.ns.split(',').filter(|x| !x.is_empty()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut parts: Vec<(String, Arc<NsPartition>)> = Vec::new();
+        for n in names {
+            nmm_core::keys::validate_ns(n)?;
+            if let Some(p) = self.get_or_open_ns(n, false)? {
+                parts.push((n.to_string(), p));
+            }
+        }
+        let searchers: Vec<tantivy::Searcher> = parts.iter().map(|(_, p)| p.reader.searcher()).collect();
+        let stats = GlobalStats(&searchers);
+        let queries: Vec<Box<dyn tantivy::query::Query>> = parts
+            .iter()
+            .map(|(_, p)| {
+                let mut parser = QueryParser::for_index(&p.index, vec![p.f_body]);
+                if q.exact {
+                    parser.set_conjunction_by_default();
+                }
+                parser.parse_query_lenient(&q.text).0
+            })
+            .collect();
+        let sides: Vec<_> = parts.iter().map(|(_, p)| p.side.read().unwrap()).collect();
+        let fast = matches!(q.sel, Selector::Latest) && q.since_ms.is_none() && q.until_ms.is_none();
+        let epochs: Vec<u32> = parts.iter().zip(&sides).map(|((_, p), side)| if fast { p.epoch_for(store_seq, side) } else { 0 }).collect();
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut delivered = 0u64;
+        let mut truncated = false;
+        let mut examined = 0u64;
+        let mut timings = Timings::default();
+        let mut seen: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
+        let mut limit = (q.k * 4).max(16);
+        let mut budget_skips = 0usize;
+        'outer: loop {
+            let ti = Instant::now();
+            let mut cands: Vec<(f32, usize, u32)> = Vec::new(); // (score, partition, fno)
+            let mut watermark = f32::NEG_INFINITY;
+            for (pi, ((searcher, query), (_, part))) in searchers.iter().zip(&queries).zip(&parts).enumerate() {
+                let top = searcher.search_with_statistics_provider(query.as_ref(), &TopDocs::with_limit(limit).order_by_score(), &stats)?;
+                if top.len() == limit {
+                    // this partition may hold more documents scoring up to its last returned score
+                    watermark = watermark.max(top.last().map(|t| t.0).unwrap_or(f32::NEG_INFINITY));
+                }
+                let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
+                for (score, addr) in top {
+                    let col = match cols.get(&addr.segment_ord) {
+                        Some(c) => c,
+                        None => {
+                            let c = searcher.segment_reader(addr.segment_ord).fast_fields().u64("fno")?;
+                            cols.entry(addr.segment_ord).or_insert(c)
+                        }
+                    };
+                    let fno = col.first(addr.doc_id).ok_or_else(|| Error::Corrupt("doc without fno".into()))? as u32;
+                    let _ = part;
+                    cands.push((score, pi, fno));
+                }
+            }
+            timings.index_us += ti.elapsed().as_micros() as u64;
+            // stable: equal scores keep (partition asc = namespace asc, then Tantivy order)
+            cands.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let capped = limit >= 65_536;
+            let mut stopped_at_watermark = false;
+            for (score, pi, fno) in cands {
+                if !(score > watermark) && !capped {
+                    stopped_at_watermark = true;
+                    break;
+                }
+                if !seen.insert((pi, fno)) {
+                    continue;
+                }
+                examined += 1;
+                let (ns, _) = &parts[pi];
+                let side = &sides[pi];
+                let tr = Instant::now();
+                let mut qq = q.clone();
+                qq.ns = ns.clone();
+                let cached = if fast { resolve_latest_cached(store, ns, side, fno, epochs[pi], q.prefix.as_deref()) } else { None };
+                let (first, also) = match cached {
+                    Some(r) => r,
+                    None => resolve_slow(store, &qq, side, fno),
+                };
+                timings.resolve_us += tr.elapsed().as_micros() as u64;
+                let Some((o, info)) = first else { continue };
+                if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
+                    truncated = true;
+                    budget_skips += 1;
+                    if q.budget_bytes as u64 - delivered < 256 || budget_skips >= 2 * q.k.max(4) {
+                        break 'outer;
+                    }
+                    continue;
+                }
+                let tf = Instant::now();
+                let text = if q.fetch || q.exact {
+                    let b = store.read_fragment(&info, o.off, o.len as u64, &side.frag_hash[fno as usize])?;
+                    Some(String::from_utf8_lossy(&b).into_owned())
+                } else {
+                    None
+                };
+                timings.fetch_us += tf.elapsed().as_micros() as u64;
+                if q.exact && !text.as_deref().is_some_and(|t| t.contains(q.text.as_str())) {
+                    continue;
+                }
+                delivered += o.len as u64;
+                hits.push(Hit {
+                    score,
+                    ns: Some(ns.clone()),
+                    key: info.key.clone(),
+                    version: o.version,
+                    reference: format!("nmm://{}/{}?v={}#bytes={}-{}&root={}", ns, info.key, o.version, o.off, o.off + o.len as u64, info.root.short()),
+                    offset: o.off,
+                    len: o.len,
+                    line: o.line,
+                    object_root: info.root.to_hex(),
+                    fragment: side.frag_hash[fno as usize].iter().map(|b| format!("{b:02x}")).collect(),
+                    also_in: also,
+                    text: if q.fetch { text } else { None },
+                });
+                if hits.len() >= q.k {
+                    break 'outer;
+                }
+            }
+            if (!stopped_at_watermark && watermark == f32::NEG_INFINITY) || capped {
+                break; // every partition exhausted (or the cap was reached and everything consumed)
+            }
+            limit *= 4;
+        }
+        timings.total_us = t0.elapsed().as_micros() as u64;
+        Ok(SearchResponse {
+            query: q.text.clone(),
+            ns: q.ns.clone(),
+            store_seq,
+            index_seq,
+            stale: index_seq < store_seq,
+            hits,
+            delivered_bytes: delivered,
+            budget_bytes: q.budget_bytes as u64,
+            truncated_by_budget: truncated,
+            candidates_examined: examined,
+            timings,
+        })
+    }
 }
