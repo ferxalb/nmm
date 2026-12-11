@@ -1019,7 +1019,10 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "memchr",
+ "memmap2",
  "nmm-core",
+ "rand 0.9.5",
+ "rand_chacha",
  "rayon",
  "serde",
  "serde_json",
