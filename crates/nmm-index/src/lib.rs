@@ -1039,27 +1039,40 @@ impl Index {
         let mut budget_skips = 0usize;
         'outer: loop {
             let ti = Instant::now();
+            // Partitions are searched in parallel (Phase 1.2 H-C1); results are concatenated in
+            // partition order, so the merge below sees exactly the sequential candidate order.
+            let per: Vec<Result<(Vec<(f32, usize, u32)>, Option<f32>)>> = searchers
+                .par_iter()
+                .zip(queries.par_iter())
+                .enumerate()
+                .map(|(pi, (searcher, query))| {
+                    let top = searcher.search_with_statistics_provider(query.as_ref(), &TopDocs::with_limit(limit).order_by_score(), &stats)?;
+                    // a full page: this partition may hold more documents scoring up to its last score
+                    let full = if top.len() == limit { Some(top.last().map(|t| t.0).unwrap_or(f32::NEG_INFINITY)) } else { None };
+                    let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
+                    let mut out = Vec::with_capacity(top.len());
+                    for (score, addr) in top {
+                        let col = match cols.get(&addr.segment_ord) {
+                            Some(c) => c,
+                            None => {
+                                let c = searcher.segment_reader(addr.segment_ord).fast_fields().u64("fno")?;
+                                cols.entry(addr.segment_ord).or_insert(c)
+                            }
+                        };
+                        let fno = col.first(addr.doc_id).ok_or_else(|| Error::Corrupt("doc without fno".into()))? as u32;
+                        out.push((score, pi, fno));
+                    }
+                    Ok((out, full))
+                })
+                .collect();
             let mut cands: Vec<(f32, usize, u32)> = Vec::new(); // (score, partition, fno)
             let mut watermark = f32::NEG_INFINITY;
-            for (pi, ((searcher, query), (_, part))) in searchers.iter().zip(&queries).zip(&parts).enumerate() {
-                let top = searcher.search_with_statistics_provider(query.as_ref(), &TopDocs::with_limit(limit).order_by_score(), &stats)?;
-                if top.len() == limit {
-                    // this partition may hold more documents scoring up to its last returned score
-                    watermark = watermark.max(top.last().map(|t| t.0).unwrap_or(f32::NEG_INFINITY));
+            for r in per {
+                let (c, full) = r?;
+                if let Some(last) = full {
+                    watermark = watermark.max(last);
                 }
-                let mut cols: HashMap<u32, tantivy::columnar::Column<u64>> = HashMap::new();
-                for (score, addr) in top {
-                    let col = match cols.get(&addr.segment_ord) {
-                        Some(c) => c,
-                        None => {
-                            let c = searcher.segment_reader(addr.segment_ord).fast_fields().u64("fno")?;
-                            cols.entry(addr.segment_ord).or_insert(c)
-                        }
-                    };
-                    let fno = col.first(addr.doc_id).ok_or_else(|| Error::Corrupt("doc without fno".into()))? as u32;
-                    let _ = part;
-                    cands.push((score, pi, fno));
-                }
+                cands.extend(c);
             }
             timings.index_us += ti.elapsed().as_micros() as u64;
             // stable: equal scores keep (partition asc = namespace asc, then Tantivy order)

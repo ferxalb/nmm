@@ -3,9 +3,10 @@
 ratio of medians, and whether ranges are disjoint (gain beyond run-to-run variance).
 Also checks every repetition's hit lists are identical between A and B and across reps.
 Usage: summarize_reps.py DIR > summary.json"""
-import glob, json, os, statistics, sys
+import glob, gzip, json, os, statistics, sys
 d = sys.argv[1]
-runs = {w: [json.load(open(p)) for p in sorted(glob.glob(os.path.join(d, f"{w}-r*.json")))] for w in "AB"}
+load = lambda p: json.load(gzip.open(p) if p.endswith(".gz") else open(p))
+runs = {w: [load(p) for p in sorted(glob.glob(os.path.join(d, f"{w}-r*.json*")))] for w in "AB"}
 out = {"dir": d, "reps": {w: len(v) for w, v in runs.items()},
        "bin": {w: v[0]["bin_sha256"] for w, v in runs.items()}, "rows": [], "hit_lists": {}}
 for ns in runs["A"][0]["ns"]:

@@ -1,0 +1,256 @@
+{
+  "experiment": "crash",
+  "seed": 12,
+  "A_serve_sigkill": {
+    "rounds": [
+      {
+        "round": 0,
+        "previously_acked_checked": 156,
+        "lost_acked": 0,
+        "requests_sent": 164,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 1,
+        "previously_acked_checked": 234,
+        "lost_acked": 0,
+        "requests_sent": 84,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 2,
+        "previously_acked_checked": 390,
+        "lost_acked": 0,
+        "requests_sent": 159,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 3,
+        "previously_acked_checked": 591,
+        "lost_acked": 0,
+        "requests_sent": 209,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 4,
+        "previously_acked_checked": 689,
+        "lost_acked": 0,
+        "requests_sent": 105,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 5,
+        "previously_acked_checked": 837,
+        "lost_acked": 0,
+        "requests_sent": 152,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 6,
+        "previously_acked_checked": 984,
+        "lost_acked": 0,
+        "requests_sent": 156,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 7,
+        "previously_acked_checked": 1080,
+        "lost_acked": 0,
+        "requests_sent": 105,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 8,
+        "previously_acked_checked": 1109,
+        "lost_acked": 0,
+        "requests_sent": 33,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 9,
+        "previously_acked_checked": 1171,
+        "lost_acked": 0,
+        "requests_sent": 74,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 10,
+        "previously_acked_checked": 1284,
+        "lost_acked": 0,
+        "requests_sent": 121,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 11,
+        "previously_acked_checked": 1468,
+        "lost_acked": 0,
+        "requests_sent": 189,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 12,
+        "previously_acked_checked": 1630,
+        "lost_acked": 0,
+        "requests_sent": 168,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 13,
+        "previously_acked_checked": 1700,
+        "lost_acked": 0,
+        "requests_sent": 80,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 14,
+        "previously_acked_checked": 1774,
+        "lost_acked": 0,
+        "requests_sent": 78,
+        "verify_errors": 0,
+        "orphans": 0
+      }
+    ],
+    "final_acked": 1774,
+    "final_lost_acked": 0
+  },
+  "B_put_sigkill": {
+    "rounds": [
+      {
+        "round": 0,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 1,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 2,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 3,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 4,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 5,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 6,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 7,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 8,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 9,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 10,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 11,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 12,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 13,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      },
+      {
+        "round": 14,
+        "killed": true,
+        "visible_files": 0,
+        "atomic": true,
+        "verify_errors": 0,
+        "orphans": 0
+      }
+    ],
+    "all_atomic": true,
+    "all_verified": true
+  }
+}

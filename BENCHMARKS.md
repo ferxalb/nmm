@@ -1,3 +1,257 @@
+# NMM — Phase 1.2 Benchmarks
+
+Host: 4-vCPU Intel Xeon @ 2.30 GHz (AVX-512, no hardware performance counters exposed), 15 GiB
+RAM, Linux 6.18, single virtio disk, rustc 1.97.0, zstd 1.6.0. All binaries built here.
+**Baseline (A)** = `0632def` (Phase 1.1) + the A6 arena fix (without it the baseline cannot
+index on this host), sha256 `2179a6bd…`. **Candidate (B)** = Phase 1.2 branch (sha256 per JSON).
+Phase 1.1 numbers were measured on a 2-vCPU host and are not directly comparable.
+
+Principal claims use 5 independent repetitions with alternating A/B order; a gain is only
+claimed when the min–max ranges do not overlap ("beyond variance"). Raw JSON for every run is
+under `bench-results/p1.2/` (large per-query dumps as `.json.gz`).
+
+## 1. Retrieval (Workstream C)
+
+Held-out query set (seed 2, 500 queries per namespace, generated from the raw corpus files, never
+used for tuning), k = 10, `nmm serve` over one keep-alive HTTP connection, warm (one full pass
+first). "HTTP e2e" is client-measured; "engine" is the server's own `timings.total_us`. Text mode
+delivers fragment text within an 8 KiB budget. Script: `bench/p12/reps.sh`, summaries by
+`bench/p12/summarize_reps.py`.
+
+**Phase 1.1 corpus store (4 ns, default policy)** — `bench-results/p1.2/heldout-p11/summary.json`
+
+| ns | mode | metric | baseline median [min–max] | Phase 1.2 median [min–max] | speedup | beyond variance |
+|---|---|---|---:|---:|---:|---|
+| source | refs_only | HTTP e2e p50 | 43.918 [43.918–43.930] | 0.478 [0.472–0.501] | 91.78× | yes |
+| source | refs_only | HTTP e2e p95 | 44.053 [44.019–44.086] | 0.906 [0.870–0.941] | 48.63× | yes |
+| source | refs_only | HTTP e2e p99 | 47.929 [45.844–47.955] | 1.050 [0.976–1.156] | 45.67× | yes |
+| source | refs_only | engine p50 | 0.450 [0.408–0.463] | 0.299 [0.291–0.300] | 1.51× | yes |
+| source | refs_only | engine p95 | 0.863 [0.821–0.892] | 0.679 [0.650–0.729] | 1.27× | yes |
+| source | refs_only | engine p99 | 1.081 [0.994–1.185] | 0.798 [0.785–0.908] | 1.35× | yes |
+| source | text | HTTP e2e p50 | 43.873 [43.847–43.888] | 0.822 [0.795–0.842] | 53.38× | yes |
+| source | text | HTTP e2e p95 | 44.017 [43.998–44.102] | 1.267 [1.221–1.488] | 34.74× | yes |
+| source | text | HTTP e2e p99 | 47.874 [47.836–47.893] | 1.577 [1.425–2.071] | 30.37× | yes |
+| source | text | engine p50 | 0.807 [0.783–0.872] | 0.586 [0.578–0.598] | 1.38× | yes |
+| source | text | engine p95 | 1.428 [1.313–1.578] | 1.021 [0.995–1.096] | 1.4× | yes |
+| source | text | engine p99 | 1.782 [1.634–2.208] | 1.256 [1.187–1.495] | 1.42× | yes |
+| trajs | refs_only | HTTP e2e p50 | 43.914 [43.898–43.924] | 0.686 [0.633–0.718] | 64.02× | yes |
+| trajs | refs_only | HTTP e2e p95 | 47.861 [45.014–47.872] | 2.125 [1.913–2.504] | 22.52× | yes |
+| trajs | refs_only | HTTP e2e p99 | 47.991 [47.950–48.025] | 3.201 [2.918–3.755] | 14.99× | yes |
+| trajs | refs_only | engine p50 | 0.624 [0.594–0.658] | 0.472 [0.437–0.509] | 1.32× | yes |
+| trajs | refs_only | engine p95 | 3.078 [2.548–3.155] | 1.901 [1.661–2.076] | 1.62× | yes |
+| trajs | refs_only | engine p99 | 5.001 [4.904–5.040] | 2.908 [2.706–2.978] | 1.72× | yes |
+| trajs | text | HTTP e2e p50 | 43.888 [43.871–43.901] | 0.888 [0.858–0.987] | 49.44× | yes |
+| trajs | text | HTTP e2e p95 | 47.849 [47.804–47.854] | 2.253 [2.083–2.429] | 21.23× | yes |
+| trajs | text | HTTP e2e p99 | 47.975 [47.920–48.060] | 3.266 [3.139–3.492] | 14.69× | yes |
+| trajs | text | engine p50 | 1.034 [0.962–1.068] | 0.684 [0.642–0.711] | 1.51× | yes |
+| trajs | text | engine p95 | 3.821 [3.425–4.802] | 1.974 [1.788–2.111] | 1.94× | yes |
+| trajs | text | engine p99 | 5.802 [5.350–6.456] | 3.053 [2.912–3.207] | 1.9× | yes |
+| swesmith | refs_only | HTTP e2e p50 | 43.921 [43.897–43.931] | 0.679 [0.641–0.731] | 64.69× | yes |
+| swesmith | refs_only | HTTP e2e p95 | 44.041 [44.031–44.130] | 1.834 [1.771–1.944] | 24.01× | yes |
+| swesmith | refs_only | HTTP e2e p99 | 47.863 [44.158–47.940] | 2.538 [2.256–2.983] | 18.86× | yes |
+| swesmith | refs_only | engine p50 | 0.606 [0.572–0.666] | 0.489 [0.473–0.512] | 1.24× | yes |
+| swesmith | refs_only | engine p95 | 1.829 [1.762–1.884] | 1.650 [1.569–1.687] | 1.11× | yes |
+| swesmith | refs_only | engine p99 | 2.466 [2.225–3.279] | 2.255 [2.048–2.525] | 1.09× | no (ranges overlap) |
+| swesmith | text | HTTP e2e p50 | 43.884 [43.877–43.899] | 0.957 [0.933–1.112] | 45.88× | yes |
+| swesmith | text | HTTP e2e p95 | 44.039 [44.007–44.070] | 2.243 [2.062–2.490] | 19.63× | yes |
+| swesmith | text | HTTP e2e p99 | 47.902 [44.233–47.931] | 2.938 [2.583–4.077] | 16.31× | yes |
+| swesmith | text | engine p50 | 0.977 [0.931–1.065] | 0.742 [0.728–0.790] | 1.32× | yes |
+| swesmith | text | engine p95 | 2.239 [2.124–2.433] | 2.037 [1.764–2.070] | 1.1× | yes |
+| swesmith | text | engine p99 | 2.960 [2.648–3.035] | 2.600 [2.339–2.623] | 1.14× | yes |
+| trajs_extra | refs_only | HTTP e2e p50 | 43.923 [43.907–43.930] | 0.699 [0.661–0.740] | 62.81× | yes |
+| trajs_extra | refs_only | HTTP e2e p95 | 47.890 [47.861–47.910] | 3.053 [2.648–3.455] | 15.69× | yes |
+| trajs_extra | refs_only | HTTP e2e p99 | 48.826 [47.984–51.932] | 4.423 [4.091–4.577] | 11.04× | yes |
+| trajs_extra | refs_only | engine p50 | 0.581 [0.555–0.616] | 0.466 [0.436–0.493] | 1.25× | yes |
+| trajs_extra | refs_only | engine p95 | 3.589 [3.404–3.963] | 2.707 [2.458–3.142] | 1.33× | yes |
+| trajs_extra | refs_only | engine p99 | 7.327 [7.061–7.643] | 3.859 [3.808–4.211] | 1.9× | yes |
+| trajs_extra | text | HTTP e2e p50 | 43.896 [43.875–43.905] | 0.910 [0.870–0.958] | 48.23× | yes |
+| trajs_extra | text | HTTP e2e p95 | 47.904 [47.855–47.923] | 3.415 [3.086–3.775] | 14.03× | yes |
+| trajs_extra | text | HTTP e2e p99 | 51.914 [48.164–51.975] | 4.327 [4.285–7.036] | 12.0× | yes |
+| trajs_extra | text | engine p50 | 0.899 [0.834–1.258] | 0.675 [0.662–0.694] | 1.33× | yes |
+| trajs_extra | text | engine p95 | 4.489 [4.156–5.433] | 3.185 [2.793–3.478] | 1.41× | yes |
+| trajs_extra | text | engine p99 | 8.542 [7.428–8.966] | 4.129 [3.917–6.056] | 2.07× | yes |
+
+Hit-list equivalence: 0 differing of 40000 hit lists (every run of both binaries compared with baseline run 1).
+
+**grouped trajs store (zstd-9, 4 MiB groups, 24.86×)** — `bench-results/p1.2/heldout-g4m/summary.json`
+
+| ns | mode | metric | baseline median [min–max] | Phase 1.2 median [min–max] | speedup | beyond variance |
+|---|---|---|---:|---:|---:|---|
+| trajs | refs_only | HTTP e2e p50 | 43.917 [43.911–43.936] | 0.695 [0.607–0.710] | 63.17× | yes |
+| trajs | refs_only | HTTP e2e p95 | 47.866 [47.860–47.891] | 2.542 [2.409–2.914] | 18.83× | yes |
+| trajs | refs_only | HTTP e2e p99 | 51.755 [48.112–51.846] | 3.375 [3.270–3.836] | 15.33× | yes |
+| trajs | refs_only | engine p50 | 0.552 [0.539–0.583] | 0.469 [0.430–0.477] | 1.18× | yes |
+| trajs | refs_only | engine p95 | 3.707 [3.318–4.260] | 2.283 [2.201–2.567] | 1.62× | yes |
+| trajs | refs_only | engine p99 | 6.598 [5.510–7.787] | 3.135 [3.080–3.455] | 2.1× | yes |
+| trajs | text | HTTP e2e p50 | 43.978 [43.944–43.988] | 2.235 [2.162–2.462] | 19.68× | yes |
+| trajs | text | HTTP e2e p95 | 51.839 [51.699–51.859] | 4.990 [4.972–5.403] | 10.39× | yes |
+| trajs | text | HTTP e2e p99 | 51.983 [51.960–52.054] | 6.341 [5.823–7.391] | 8.2× | yes |
+| trajs | text | engine p50 | 3.077 [3.041–3.129] | 1.973 [1.896–2.119] | 1.56× | yes |
+| trajs | text | engine p95 | 7.813 [7.418–7.910] | 4.716 [4.660–5.028] | 1.66× | yes |
+| trajs | text | engine p99 | 11.044 [10.823–11.330] | 6.024 [5.563–6.894] | 1.83× | yes |
+
+Hit-list equivalence: 0 differing of 10000 hit lists (every run of both binaries compared with baseline run 1).
+
+
+The HTTP e2e gain is dominated by the TCP_NODELAY fix (AUDIT N1: every baseline keep-alive
+response waited ~40 ms for a delayed ACK). Engine gains come from the prefix-decoded verified
+fetch, the cached visibility resolve and serial single-run reads.
+
+**Targets.** ≤ 3 ms warm p95 on the Phase 1.1 corpus: met by engine and HTTP p95 for source,
+trajs and swesmith; **not met** for trajs_extra (HTTP text p95 3.42 ms, engine 3.19 ms) or for the
+grouped 24.86× store (text 4.99 ms HTTP), where the fetch must decode inside 4 MiB frames.
+≤ 1 ms on a favorable small namespace: engine refs-only p95 0.68 ms on source (met); text
+1.02 ms engine / 1.27 ms HTTP (not met).
+
+### 1.1 NMM vs standalone Tantivy (in-process, 1,000 queries, seed 7)
+
+Standalone Tantivy indexes the same fragments of the latest versions with stored text and no
+fragment dedup, CAS, versions or verification (`bench search --standalone-tantivy`). Index disk
+for NMM is the whole 4-namespace index; Tantivy's is one namespace.
+
+| ns | unique fragments | occurrences | NMM text p50 / p95 / p99 (ms) | standalone Tantivy text p50 / p95 / p99 (ms) | p95 overhead (ms) | known-item NMM / Tantivy | index disk NMM / Tantivy (MB) |
+|---|---:|---:|---|---|---:|---|---|
+| source | 278,966 | 1,833,589 | 0.53 / 0.97 / 1.21 | 0.21 / 0.43 / 0.65 | 0.54 | 0.373 / 0.396 | 521.9 / 194.6 |
+| swesmith | 172,930 | 1,833,589 | 0.66 / 1.77 / 2.26 | 0.34 / 1.29 / 1.86 | 0.49 | 0.334 / 0.437 | 521.9 / 239.0 |
+| trajs | 266,989 | 1,833,589 | 0.62 / 2.20 / 3.03 | 0.46 / 2.10 / 3.19 | 0.10 | 0.117 / 0.163 | 521.9 / 539.8 |
+| trajs_extra | 410,907 | 1,833,589 | 0.64 / 2.75 / 3.99 | 0.66 / 3.37 / 5.25 | -0.62 | 0.115 / 0.167 | 521.9 / 830.4 |
+
+**Known-item quality with equal rules.** The Phase 1.1 metric counted a hit only if its primary
+key was the query's source. Fragment dedup reports a shared fragment once, so the source may
+hold it only as one of `also_in`, while Tantivy (one doc per key and fragment) can match through
+any duplicate. With the same rule for both engines (a hit counts if the source object contains the
+hit's bytes), refs-only k = 10:
+
+| ns | NMM | standalone Tantivy |
+|---|---:|---:|
+| source | 0.434 | 0.423 |
+| swesmith | 0.469 | 0.459 |
+| trajs | 0.269 | 0.239 |
+| trajs_extra | 0.265 | 0.247 |
+
+With text under an 8 KiB budget NMM delivers fewer hits than the unbudgeted Tantivy baseline,
+which explains the lower text-mode numbers (`bench-results/p1.2/search-occ-*.json`).
+
+### 1.2 Concurrency (in-process, closed loop, candidate)
+
+| ns | c=1 qps / p95 | c=4 qps / p95 | c=16 qps / p95 | c=64 qps / p95 |
+|---|---|---|---|---|
+| source | 1,793 / 1.02 ms | 5,871 / 0.92 ms | 6,507 / 9.05 ms | 6,043 / 12.8 ms |
+| swesmith | 1,293 / 1.59 ms | 4,458 / 1.58 ms | 5,013 / 13.1 ms | 4,590 / 25.4 ms |
+| trajs | 1,181 / 1.90 ms | 4,179 / 1.99 ms | 4,602 / 9.82 ms | 4,702 / 51.5 ms |
+| trajs_extra | 1,230 / 2.19 ms | 3,823 / 2.60 ms | 4,462 / 14.6 ms | 4,401 / 48.4 ms |
+
+Throughput saturates at 4 workers (= cores); beyond that, latency is queueing.
+
+### 1.3 Cross-namespace search
+
+`ns = "a,b,c"` ranks the union with BM25 statistics summed over the partitions (equivalent to one
+index over the union) with an exact top-k merge; tested against a reference namespace holding
+the union (`cross_namespace_search_is_global_bm25_over_the_union`).
+
+### 1.4 LongMemEval (fragment-level BM25, no LLM)
+
+Byte-exact citations: **2,914 / 2,914** (baseline and candidate). Evidence coverage at
+1k/2k/4k/8k-token budgets 0.571 / 0.719 / 0.815 / 0.874 (identical to Phase 1.1). Index-build time
+varied 10.8–18.7 s between runs of the *same* binary (writeback of ~540 MB per run); no
+difference between binaries beyond that drift (`longmemeval-index-reps.txt`).
+
+### 1.5 Scale: 5,529,677 unique real fragments
+
+Store and lineage: PHASE1.2.md §4, `datasets.json`, `scale-build.jsonl`.
+
+Single-namespace held-out evaluation on the 5.5M-fragment store (seed 2, 500 queries per
+namespace, 5 alternating reps, `heldout-scale/`): **0 of 80,000 hit lists differ**.
+
+| ns | baseline engine text p95 | Phase 1.2 engine text p95 | Phase 1.2 HTTP text p95 | Phase 1.2 HTTP text p99 | beyond variance (engine p95) |
+|---|---:|---:|---:|---:|---|
+| source | 1.27 | 0.88 | 1.16 | 1.39 | yes |
+| trajs | 4.83 | 2.00 | 2.30 | 3.31 | yes |
+| swesmith | 2.21 | 1.87 | 2.17 | 2.77 | yes |
+| trajs_extra | 5.50 | 3.87 | 4.16 | 5.58 | yes |
+| nebius5_11 | 7.74 | 7.09 | 7.29 | 10.94 | no |
+| swesmith1_7 | 6.49 | 5.67 | 5.93 | 8.61 | no |
+| swezero | 7.69 | 6.70 | 7.00 | 10.15 | yes |
+| swezero4_9 | 12.15 | 9.48 | 9.79 | 16.67 | yes |
+
+Cross-namespace query over all 8 namespaces (5,529,677 fragments, global BM25), 800 held-out
+queries (100 per corpus), 3 alternating reps (`union-hc1/`):
+
+| | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| sequential partitions (before H-C1), HTTP text | 7.24 ms | 24.62 ms | 36.92 ms |
+| parallel partitions (H-C1), HTTP text | 3.32 ms | **10.69 ms** | 16.32 ms |
+
+Hit lists identical between the two (0 differing, every rep).
+
+Targets: ≤ 20 ms p95 at scale is met at 5.5M fragments, single-namespace (largest namespace, 1.45M
+fragments: 9.8 ms HTTP p95) and cross-namespace (10.7 ms HTTP p95). 10M fragments not measured.
+
+## 2. Ingest and reconstruction (Workstream A)
+
+`nmm bench ingest` (fresh store, **cold input**: input page cache dropped before timing; MB/s =
+input bytes / (put + commit with fsync)); every run deep-verifies every frame and reconstructs
+byte-for-byte. 5 alternating reps (`ingest-reps.json`).
+
+| workload | A MB/s median [range] | B MB/s median [range] | B/A | beyond variance | ratio | RSS MiB A / B | verify / mismatches |
+|---|---:|---:|---:|---|---:|---|---|
+| `source_default` | 478 [458–493] | 470 [459–478] | 0.983 | no | 6.46× | 183 / 185 | 0 / 0 |
+| `traj_default` | 621 [615–661] | 632 [615–686] | 1.018 | no | 6.15× | 157 / 158 | 0 / 0 |
+| `traj_g4m_l9` | 511 [485–533] | 518 [501–531] | 1.013 | no | 24.86× | 183 / 187 | 0 / 0 |
+| `swesmith_g4m_l9` | 284 [275–290] | 281 [274–298] | 0.990 | no | 7.23× | 177 / 183 | 0 / 0 |
+| `history_versions` | 770 [712–817] | 795 [723–810] | 1.032 | no | 141.20× | 73 / 74 | 0 / 0 |
+| `history_g4m_l9` | 748 [740–768] | 728 [716–770] | 0.973 | no | 166.53× | 80 / 81 | 0 / 0 |
+
+No ingest change was accepted in Phase 1.2; the table is the regression check for the
+correctness fixes (A3 adds a per-commit validation pass): none is measurable.
+
+- Warm-input `nmm put` (source, 448.6 MB): 0.661 s wall → ~680 MB/s; 1.65 s CPU (2.5 of 4 cores).
+  Phase profile: read 96 ms, chunk+hash 105, dedup 2, compress 245, append 57, records 23.
+  `perf` (cpu-clock): zstd ~35 %, FastCDC 9 %, BLAKE3 4.5 %, entropy probe 2.4 %, kernel copy/IO ~12 %.
+- **Small-file target ≥ 500 MB/s:** met with warm input (~680 MB/s), not met cold (470 MB/s).
+- **Favorable target ≥ 1 GB/s:** fully deduplicated re-ingest under new keys, warm input:
+  trajs 871.7 MB in 0.354 s = **2.46 GB/s**; source ~1.0 GB/s (`put-redundant.jsonl`).
+- H-A1 (prefetch the next window while processing): rejected (`put-ha1.jsonl`).
+- Cold reconstruction with verification (source): 3.7 GB/s; warm 4.1 GB/s.
+
+## 3. Storage efficiency (Workstream B)
+
+| corpus | Phase 1.1 claim | Phase 1.2 measured | note |
+|---|---:|---:|---|
+| trajs grouped 4 MiB zstd-9 | 24.86× | 24.86× | exact |
+| trajs default | 6.15× | 6.15× | exact |
+| history, 65 snapshots, default | 141.20× | 141.20× | exact |
+| history grouped 4 MiB zstd-9 | 166.5× | 166.53× | exact |
+| incremental prefix checkpoints | 36.06× | 36.06× | exact (`traj-incremental-*.json`) |
+| swesmith grouped | 11.90× | 7.23× | layout-dependent; Phase 1.1 layout unrecorded (flat 11.76×, per-repo 11.96×) |
+
+Experiments: H-B1 trained dictionaries (rejected, `dict-vs-group.json`); H-B2 cross-directory
+grouping (rejected as default: +42 % ratio on swesmith but +180 % random-read p95,
+`h-b2-cross-dir-groups.json`); B-C1 compaction level fix (accepted: compacted store 16.76 →
+14.27 MiB vs 13.93 MiB fresh, `compaction-level.json`).
+
+## 4. Durability and correctness (Workstream D)
+
+- SIGKILL of `nmm serve` under concurrent PUTs, 15 rounds: **1,774 acknowledged writes, 0 lost**,
+  0 verify errors. SIGKILL of bulk `nmm put`, 15 rounds: 15/15 atomic, 0 verify errors — every
+  kill landed before commit (0 files visible), so this scenario only shows "no partial
+  visibility"; commit-boundary interruption is covered by the fault-injection test.
+- Randomized reference-model test: 400 seeds × 60 steps clean (baseline fails at seed 0).
+- Compaction/GC interrupted at each of the first 64 mutating I/O operations and by ENOSPC: exact
+  state and convergence on retry.
+- Workspace tests: 57 passed, 0 failed (x86_64 Linux).
+
+## 5. Footprint
+
+| | baseline | candidate |
+|---|---:|---:|
+| stripped binary | 11.11 MB | 11.23 MB |
+| idle `nmm serve` RSS | 7.2 MiB | 7.1 MiB |
+
+Phase 1.1 reported 5.23 MiB idle RSS on its host; not reproduced here for either binary.
+
+---
+
 # NMM — Phase 1.1 Reproducible Benchmarks (`BENCHMARKS.md`)
 
 > **Auto-generated** from raw JSON artifacts in `bench-results/p1.1/` by `python3 bench/report_p11.py`.

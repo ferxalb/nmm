@@ -201,3 +201,51 @@ I/O failure, simulated ENOSPC). The S3/R2 backend is designed but **not implemen
 - **S3/R2 spec hardening (`s3.rs`):** Adds `x-amz-meta-write-id` on conditional `PUT`s, distinguishes R2 `409 ObjectLockedByBucketPolicy` (retryable) from AWS S3 `409 ConditionalRequestConflict` (precondition failure), streams multipart uploads from disk in `part_size` buffers, and reconciles `404 NoSuchUpload` on ambiguous `CompleteMultipartUpload`. Real-service R2/S3 testing remains **UNVERIFIED** pending dedicated credentials/bucket.
 - **Simulated power-loss testing (`PowerLossBackend`, `tests/power_loss.rs`):** Records every write/sync/link/delete barrier and replays crash images with unsynced drops, torn writes, and reordered manifests (distinguishing SIGKILL, simulated power loss, physical power loss, and remote durability).
 
+
+## 12. Phase 1.2 changes (see PHASE1.2.md, AUDIT.md)
+
+No on-disk format change. Stores written by Phase 1.1 open unchanged; stores written by
+Phase 1.2 are readable by Phase 1.1 binaries (same segment, manifest, index layout).
+
+**Write path.** `Txn::commit` validates, under the same state snapshot that supplies its base
+manifest, that every chunk referenced by its Put records is committed or staged in this
+transaction; otherwise it fails with `Conflict` before publishing (A3). Callers retry.
+
+**Compaction.** A key whose newest version is a tombstone keeps that tombstone forever;
+`prune_deleted` drops the unprotected versions *before* it (A1, A2: no resurrection, version
+numbers stay monotonic, so a published `nmm://ns/key?v=N` always denotes the same bytes).
+When compaction must re-encode live members of a partially-live group frame, it uses the highest
+zstd level among the namespace policies of the retained objects that reference each chunk
+(chunk ids are tenant-keyed, not namespace-scoped) instead of the store default (B-C1).
+
+**GC.** Segments are live if referenced by the newest manifest, by any pinned/snapshot
+manifest, or by any manifest that was current within the grace window (age counted from the
+moment it was superseded, i.e. the successor's timestamp, not from segment mtime) (A4). Only
+manifests contributing segments not otherwise live are retained for this purpose, so the
+stale-writer fence (`gc/boundary`) still advances. Candidate age is re-checked right before
+each delete.
+
+**Read path.** `Store::read_fragment(o, off, len, expected_blake3_128)` decodes each overlapping
+frame only up to the last needed byte (`codec::decompress_prefix`; in a grouped frame up to
+`inner + end`), then verifies the delivered bytes against the fragment hash the index recorded
+from chunk-verified bytes. On mismatch it falls back to `read_range`, which verifies every
+touched chunk against its content id — returned bytes are always verified. A read whose
+coalesced I/O is a single run executes on the calling thread.
+
+**Search.**
+- Visibility resolve for `Selector::Latest` without time filters is cached per key, tagged with a
+  per-partition epoch tied to the store sequence; any store change invalidates it.
+- `ns = "a,b,c"`: global BM25 over the union. Corpus statistics (`total_num_docs`,
+  `total_num_tokens`, `doc_freq`) are summed over the partitions through Tantivy's
+  `Bm25StatisticsProvider`, so scores equal those of one index over the union. Top-k is merged
+  exactly: each partition returns its top `limit`; candidates scoring above the watermark (the
+  highest last-score among partitions that returned a full page) are final; otherwise the page
+  grows ×4. Partitions are searched in parallel and their pages concatenated in partition order
+  before the merge, so results do not depend on scheduling. Ties order by score, then partition
+  (sorted namespace name). Hits carry `ns`.
+  Single-namespace queries are unchanged.
+- Partition cache: an evicted partition still referenced elsewhere is revived (weak handle), never
+  opened twice; cache misses are serialized (A5).
+- Tantivy writer arena: 16 MiB per indexing thread (A6).
+
+**HTTP.** The listener sets `TCP_NODELAY` (N1).

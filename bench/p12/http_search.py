@@ -73,9 +73,15 @@ def main():
     ap.add_argument("--port", type=int, default=7791)
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--union", action="store_true", help="instead of per-namespace runs, search ns=<all corpora joined by ','> "
+                    "(cross-namespace global BM25) with the union of the per-corpus query sets; candidate binaries only")
     a = ap.parse_args()
     corp = [c.split("=", 1) for c in a.corpus]
     qsets = {ns: gen_queries(d, a.queries, a.seed * 1000 + j) for j, (ns, d) in enumerate(corp)}
+    if a.union:
+        joined = ",".join(ns for ns, _ in corp)
+        qsets = {joined: [dict(q, ns=ns) for ns, _ in corp for q in qsets[ns]]}
+        corp = [(joined, None)]
     env = dict(os.environ)
     srv = subprocess.Popen([a.bin, "serve", "--store", a.store, "--listen", f"127.0.0.1:{a.port}", "--threads", str(a.threads)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
@@ -125,7 +131,10 @@ def main():
                     hl = [[h["key"], h["version"], h["offset"], h["len"], round(h["score"], 4),
                            hashlib.sha256(h["text"].encode()).hexdigest()[:16] if h.get("text") is not None else None, h["also_in"], h["ref"]] for h in r["hits"]]
                     hits.append(hl)
-                    succ += any(h[0] == item["key"] for h in hl)
+                    succ += any(h["key"] == item["key"] and h.get("ns", item.get("ns")) == item.get("ns", h.get("ns")) for h in r["hits"])
+                    if a.union:
+                        for h, row in zip(r["hits"], hl):
+                            row.append(h.get("ns"))
                 res[mode] = {"http_latency": summ(lat), "engine_latency": summ(eng), "known_item_success_at_k": succ / len(qs), "hits": hits}
             res["queries"] = [x["q"] for x in qs]
             result["ns"][ns] = res

@@ -2,8 +2,9 @@
 """Hit-for-hit comparison of two http_search.py outputs (same store, same seed).
 Reports, per namespace and mode, queries whose hit lists differ in any field
 (key, version, offset, len, score, text sha256, also_in, ref). Exit 1 on any difference."""
-import json, sys
-a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+import gzip, json, sys
+load = lambda p: json.load(gzip.open(p) if p.endswith(".gz") else open(p))
+a, b = load(sys.argv[1]), load(sys.argv[2])
 bad = 0
 rep = {}
 for ns in a["ns"]:

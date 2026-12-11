@@ -11,6 +11,11 @@ comparisons are in `BENCHMARKS.md` §Phase 1.2.
 | Trained zstd dictionaries per 64 KiB chunk (H-B1) | Held-out: 0.45× (trajs_extra) and 0.90× (swesmith) of grouped 4 MiB frames' ratio | **Rejected** |
 | Prefix-decoded fetch, cached visibility resolve, serial single-run reads | Hit lists identical to baseline (4000/4000 tuning) | Accepted (see BENCHMARKS for held-out reps) |
 | Cross-namespace search | New capability; single-namespace hit lists unchanged (4000/4000) | Accepted |
+| H-C1 parallel partition search (cross-namespace) | 8 ns / 5.5M fragments: HTTP text p95 24.6 → 10.7 ms; hit lists identical | Accepted |
+| H-A1 prefetch next ingest window | source 0.935×, trajs 1.00×, +60–100 MiB RSS | **Rejected** |
+| H-B2 cross-directory group packing | swesmith ratio 7.23× → 10.30× but random-read p95 +180 % | **Rejected** (Pareto point recorded) |
+| Compaction re-encode level (B-C1) | compacted 16.76 → 14.27 MiB (fresh 13.93) | Fixed |
+| Phase 1.1 claims not reproduced | swesmith 11.90× (layout unrecorded → 7.23×), 45/45 tests (fails on > 2 cores), 5.23 MiB idle RSS (7.1–7.2 MiB here) | Documented in AUDIT.md / PHASE1.2.md |
 
 ---
 

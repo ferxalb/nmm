@@ -1,0 +1,130 @@
+{
+ "manifest_definition": "sha256 over sorted lines '<relpath>\\t<size>\\t<sha256(file)>\\n' (bench/p12/dataset_manifest.py)",
+ "sources": {
+  "nebius/SWE-agent-trajectories": {
+   "revision": "68195a1450865274106246d0d0296a1d6807b88e",
+   "license": "CC-BY-4.0",
+   "kind": "execution traces",
+   "shards": "train-00000..00011; 0-1 -> trajectories, 2-4 -> trajs_extra, 5-11 -> scale/nebius5_11",
+   "extractor": "bench/extract-trajectories.py"
+  },
+  "SWE-bench/SWE-smith-trajectories": {
+   "revision": "08e109b4a59eaeebf80e4675cd125d42e7ac99a4",
+   "license": "MIT",
+   "kind": "execution traces",
+   "shards": "tool-00000 -> swesmith_trajs, tool-00001..00007 -> scale/swesmith1_7",
+   "extractor": "bench/p12/extract_swesmith.py"
+  },
+  "nvidia SWE-Zero (OpenHands)": {
+   "revision": "7b3cd106d00f60918e722d33a1d74bc67072a7ea",
+   "license": "CC-BY-4.0 (rows: Apache-2.0 9071, BSD-3-Clause 4946, MIT 4636, BSD-2-Clause 1323, MIT-0 24)",
+   "kind": "execution traces",
+   "shards": "train-00000..00003 -> scale/swezero, train-00004..00009 -> scale/swezero4_9 (rows 4-9: Apache-2.0 11680, MIT 9560, BSD-3-Clause 7598, BSD-2-Clause 1039, MIT-0 123)",
+   "extractor": "bench/p12/extract_swezero.py"
+  },
+  "tantivy git history": {
+   "kind": "human-authored source history",
+   "note": "65 snapshots of 516 commits, Phase 1.1 bench/fetch-datasets.sh; files/bytes identical to Phase 1.1"
+  },
+  "source": {
+   "kind": "human-authored source",
+   "note": "Phase 1.1 corpus, files/bytes identical"
+  },
+  "longmemeval_s_cleaned.json": {
+   "kind": "benchmark (conversational memory)",
+   "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  }
+ },
+ "corpora": {
+  "source": {
+   "dir": "bench-data/source",
+   "files": 17579,
+   "bytes": 448581263,
+   "manifest_sha256": "7b7eafb277dea7e69e1b128c79bb5cad5b0ce1424713742fff5d3cbf3c20c868"
+  },
+  "trajectories": {
+   "dir": "bench-data/trajectories",
+   "files": 13340,
+   "bytes": 871666461,
+   "manifest_sha256": "266b31e4726378557737ee5b438ef1a31d3192fb6ed47797f5098cf2b597ab97"
+  },
+  "swesmith_trajs": {
+   "dir": "bench-data/swesmith_trajs",
+   "files": 3013,
+   "bytes": 369834847,
+   "manifest_sha256": "035ac6703518d1bb868f5b70f81ee547876dcb4bba575ef9c85fea32dc52bd8a"
+  },
+  "trajs_extra": {
+   "dir": "bench-data/trajs_extra",
+   "files": 20010,
+   "bytes": 1345200064,
+   "manifest_sha256": "fd9e1929377fe29f96c55d7370f7c25a2820dcf109329f1d8b7b52a110800c06"
+  },
+  "history": {
+   "dir": "bench-data/history",
+   "files": 33649,
+   "bytes": 2063365202,
+   "manifest_sha256": "cd19efa6e619d66874b6f1a2349fc3248bd82f74f222ae1f8a14f3fc8890dbe9"
+  },
+  "scale/nebius5_11": {
+   "dir": "bench-data/scale/nebius5_11",
+   "files": 46686,
+   "bytes": 3126568357,
+   "manifest_sha256": "e0c6c8313260a9f960c63a776fd00948c2c483126ac956ac9add16168c3053ae"
+  },
+  "scale/swesmith1_7": {
+   "dir": "bench-data/scale/swesmith1_7",
+   "files": 21087,
+   "bytes": 2564437420,
+   "manifest_sha256": "30884100ed0dd5fe88a9bec2cc2f1ea91feb5cbd32affad9b13a3200b34c80ba"
+  },
+  "scale/swezero": {
+   "dir": "bench-data/scale/swezero",
+   "files": 20000,
+   "bytes": 2094582996,
+   "manifest_sha256": "28d7b27a74ef60e16f2f2d451316557b59e3e98d4a278941e656380438b1e3f6"
+  },
+  "scale/swezero4_9": {
+   "dir": "bench-data/scale/swezero4_9",
+   "files": 30000,
+   "bytes": 3143439382,
+   "manifest_sha256": "439d18b6e3d37d11fc7bb01a996d1322b92b49e81b7f43fa35ab0d92d837b08c"
+  }
+ },
+ "downloads_sha256": {
+  "bench-data/swesmith/tool-00000.parquet": "ac76e9efe75978f83d4daec98a55604587dd58b0f1509364893b8778cbf5b487",
+  "bench-data/swesmith/tool-00001.parquet": "2d3a4fcdb89bf4ec4485a1abc41d92645a446d115705cbe882dd5fe148afec3a",
+  "bench-data/swesmith/tool-00002.parquet": "13a95587cfc2fac8e2d6130b25167c02362add1cf969888574328a49dc8ad319",
+  "bench-data/swesmith/tool-00003.parquet": "677831f640fb14e5b7bc02fd2aa729c05cd2068750777eaf877084de03157594",
+  "bench-data/swesmith/tool-00004.parquet": "e41ffbd3f9d1571917ac5b9f4d0108ded4799d9776f597a054203467135a5715",
+  "bench-data/swesmith/tool-00005.parquet": "487a3a6bc8d00c4d2e6ace23da10a82c03349ada8b0f6758d5abf8c7f7fa61d4",
+  "bench-data/swesmith/tool-00006.parquet": "c20d2fc45e67af5d5c6d4c91ca7dfeac69cbaf40442bc2bfe7bac528a99e4b59",
+  "bench-data/swesmith/tool-00007.parquet": "29b684a990ec25345e9c7ade1b8287a6e41fa7fbabd4734f45420ed29280c868",
+  "bench-data/traj/train-00002.parquet": "fc28c2ab014c6c90d72026dda9cf8753e37b4b7b128c05c4232980cdcc99f3f7",
+  "bench-data/traj/train-00003.parquet": "b6a4e13118de1792b383c077bf6023881a9ff5d4c171a75e767ffb5ad7c037c5",
+  "bench-data/traj/train-00004.parquet": "d1a8d8d3bafbfd589d32a42d4b0a321f107d9aab170e3dc2f749b0f252a958c5",
+  "bench-data/traj/train-00005.parquet": "c507212cd721512240a1bb87a8554bb7b429a9c03649c1473eb3d9e4673e6aca",
+  "bench-data/traj/train-00006.parquet": "fcad81ec5704cb2dc8502a70a1a6cd86a7032227d8de7a613d904636ee53337c",
+  "bench-data/traj/train-00007.parquet": "65547ce464ae1bbff550eacfcfec251ee1cb9b439744389a66bb97a8d5aa1cdb",
+  "bench-data/traj/train-00008.parquet": "bfbd9a58fc9494b49ebd73d5f5e6836a72ae557cbc7ee59d2b2e3f91e3d44027",
+  "bench-data/traj/train-00009.parquet": "8b4c45d8811f0fbbbc5fc46157312ddccb010c439d9e18289ae3ca3e5387ff09",
+  "bench-data/traj/train-00010.parquet": "419e02daa099343e73d45d298b64e574ee012398ebbe19e5798526e5f1336b12",
+  "bench-data/traj/train-00011.parquet": "7c3ccb843bab5457e29a82d9a36a3d59b8e1778c1d97324643c5f85a0d3f9492",
+  "bench-data/swezero/train-00000.parquet": "034344131e87b1d23733909c743abade0f851721c60d6102d30d44ff2e140e44",
+  "bench-data/swezero/train-00001.parquet": "fab3a26c7ab8f17378c0d34f3bf91e1b49776428d470dd47fa1d3e914e37ca5f",
+  "bench-data/swezero/train-00002.parquet": "b6cba9e300e33174b6b8c1b1b2d7b5718813d2a9a9b998521aaa40dded6d9395",
+  "bench-data/swezero/train-00003.parquet": "4e7107971485f45cc18e510c08bb8e6ef9b8fe2b52d5d5879f96d26db6f4fd04",
+  "bench-data/swezero/train-00004.parquet": "a8cdf81ed5fc6c9bd93252e31077982ddc4e4532324bae61f420d114dd14f7cf",
+  "bench-data/swezero/train-00005.parquet": "f0c0d29f33d1122cfe1b304353c6f1880b7a32d1cd754af4efcecf22ba96bd96",
+  "bench-data/swezero/train-00006.parquet": "6ead96749d9a6749b304b3141704c6f6b1f76ee66910505d70659668d6c9a277",
+  "bench-data/swezero/train-00007.parquet": "b9b4f810aedd69ff2aac231a07e2bd5d087dfb6c9e5c8388e86cb52d346344d2",
+  "bench-data/swezero/train-00008.parquet": "f747e63928a66a2475289d7dd5a378b2d630d5935cdecb101a583e7fda4893a6",
+  "bench-data/swezero/train-00009.parquet": "03598fbf8922306bbb78dae9c899051f75ea9244e5b8084578e97aa77672d789"
+ },
+ "lineage_notes": [
+  "Phase 1.1 parquet URLs used resolve/main (unpinned); Phase 1.2 pins revisions (bench/p12/fetch_p12.sh).",
+  "Phase 1.1 manifest hashes had no recorded definition and could not be reproduced; file counts and byte totals match for all Phase 1.1 corpora.",
+  "Phase 1.1 bench-data/swesmith-trajs directory layout is unrecorded; with the per-instance layout of extract_swesmith.py the grouped ratio is 7.23x (Phase 1.1: 11.90x); flat 11.76x, per-repo 11.96x.",
+  "Tuning/held-out: query seed 1 = tuning, seed 2 = held-out; compression thresholds tuned on trajectories only, evaluated on trajs_extra and swesmith."
+ ]
+}
