@@ -11,7 +11,6 @@ Usage: v6_hits.py --bin BIN --store STORE --out OUT.json [--collector reference]
 import argparse, hashlib, http.client, json, os, subprocess, sys, time, urllib.parse
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "bench", "p12"))
-sys.path.insert(0, os.path.join(ROOT, "bench", "p14"))
 from http_search import gen_queries  # noqa: E402
 
 CORP = [("source", "bench-data/source"), ("trajs", "bench-data/trajectories"), ("swesmith", "bench-data/swesmith_trajs"),
@@ -26,8 +25,9 @@ def main():
     ap.add_argument("--collector", default=""); ap.add_argument("--port", type=int, default=7797)
     a = ap.parse_args()
     sets = [[(ns, x["q"]) for x in gen_queries(os.path.join(ROOT, d), 150, 3000 + j)] for j, (ns, d) in enumerate(CORP)]
-    from churn import order  # noqa: E402
-    qs = order(sets, "roundrobin", 0, 14)
+    # churn.py's "roundrobin" order (query i of every namespace, in namespace order); churn.py
+    # runs main() at import, so the order is reproduced here.
+    qs = [sets[j][i] for i in range(max(len(x) for x in sets)) for j in range(len(sets)) if i < len(sets[j])]
     env = dict(os.environ, NMM_INDEX_CACHE_NS="64")
     srv = subprocess.Popen([a.bin, "serve", "--store", a.store, "--listen", f"127.0.0.1:{a.port}", "--threads", "4",
                             "--maintenance-secs", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
