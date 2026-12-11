@@ -267,8 +267,10 @@ fn side_checkpoints_preserve_hits_across_reopen_eviction_and_corruption() {
         assert!(ix2.verify_checkpoints().unwrap().is_empty());
         snapshots.push(live);
     }
-    let ck = ixd.join("ns/a/frags.ckpt");
-    assert!(ck.exists(), "no checkpoint was written for a multi-MiB side log");
+    // Phase 1.4: generations have unique names; after GC exactly one remains per partition.
+    let gens = checkpoint_generations(&ixd.join("ns/a"));
+    assert_eq!(gens.len(), 1, "expected exactly one live generation, found {gens:?}");
+    let ck = gens[0].clone();
     let ix = Index::open_or_create(&ixd).unwrap();
     let _ = hit_list(&ix, &s, "a", "alpha");
     let st = ix.cache_stats();
@@ -277,7 +279,7 @@ fn side_checkpoints_preserve_hits_across_reopen_eviction_and_corruption() {
     // a corrupt checkpoint is rejected and the full log is replayed: same hits
     let mut b = std::fs::read(&ck).unwrap();
     b[20] ^= 0xff; // header (log_len field): caught by the header checksum
-    std::fs::write(&ck, &b).unwrap();
+    overwrite(&ck, &b);
     let ix3 = Index::open_or_create(&ixd).unwrap();
     let after: Vec<_> = queries.iter().map(|q| hit_list(&ix3, &s, "a", q)).collect();
     assert_eq!(&after, snapshots.last().unwrap());
@@ -359,4 +361,22 @@ fn update_after_crash_before_meta_save_does_not_duplicate_occurrences() {
     assert_eq!(ix.indexed_seq(), s.seq());
     assert_eq!(ix.occurrences(), occ, "occurrences were indexed twice");
     assert_eq!(hit_list(&ix, &s, "n", "gamma request 7"), hits, "also_in / hits changed by the retried update");
+}
+
+/// Checkpoint generation files of a partition directory (Phase 1.4 naming), sorted.
+fn checkpoint_generations(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("frags.") && n.ends_with(".ckpt")))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Replace a (read-only) file's contents, as an external corruption would.
+fn overwrite(p: &std::path::Path, b: &[u8]) {
+    let _ = std::fs::remove_file(p);
+    std::fs::write(p, b).unwrap();
 }

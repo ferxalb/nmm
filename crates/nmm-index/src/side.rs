@@ -23,14 +23,22 @@ use nmm_core::enc::{Dec, Enc};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
 pub(crate) const T_KEY: u8 = 2;
 pub(crate) const T_FRAG: u8 = 3;
 pub(crate) const T_OCC: u8 = 4;
 
+/// Phase 1.3 checkpoint name (one file, replaced by rename). Phase 1.4 still reads it (backward
+/// compatibility) but publishes generations under unique names, see [`gen_name`].
 pub(crate) const CKPT_FILE: &str = "frags.ckpt";
+/// At most this many checkpoint files are validated per open (newest first), so a directory
+/// with many corrupt generations cannot multiply open cost (INVARIANTS I-IX5).
+pub(crate) const MAX_CANDIDATES: usize = 3;
+/// Side-log replay reads the log in pieces of at most this many bytes (bounded transient
+/// memory, independent of log size; RESOURCE_MODEL.md).
+pub(crate) const REPLAY_CHUNK: usize = 4 << 20;
 const MAGIC: &[u8; 8] = b"NMMSIDE\x01";
 const CKPT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 128;
@@ -145,17 +153,24 @@ impl Base {
         if len < HEADER_LEN as u64 {
             return Err(CkptError::Invalid("checkpoint shorter than its header"));
         }
-        let b = if std::env::var_os("NMM_INDEX_NO_MMAP").is_some() {
+        let b = if cfg!(miri) || std::env::var_os("NMM_INDEX_NO_MMAP").is_some() {
             let mut v = Vec::with_capacity(len as usize);
             f.read_to_end(&mut v)?;
             Bytes::Heap(v)
         } else {
-            // SAFETY: checkpoints are written to a temporary file and published by rename; NMM
-            // never writes to, truncates or extends a published checkpoint (INVARIANTS I-IX2), so
-            // the mapped bytes do not change while mapped. A replacement is a new inode; the old
-            // mapping stays valid until dropped. All reads go through bounds-checked slices of the
-            // validated length below, so a file changed by a third party can yield wrong data or
-            // a validation error, but never an out-of-bounds access.
+            // SAFETY (memmap2 contract: UB if the file is modified, in or out of process, while
+            // mapped). Preconditions and how each is enforced (docs/CONCURRENCY.md U1):
+            // 1. NMM never writes, truncates or extends a published checkpoint: generations are
+            //    written under a temporary name, fsynced, made read-only and renamed to a name
+            //    that no other generation uses (I-IX2). NMM never renames over a generation.
+            // 2. Generations are deleted only by the index writer (WRITER.lock holder). Deletion
+            //    unlinks the name; on Unix the mapped inode lives until the last mapping drops.
+            //    On Windows deletion of a mapped file fails and is retried later.
+            // 3. Every access is a bounds-checked slice of the length validated below.
+            // NOT enforced: a third party (another program, or a user with write permission
+            // despite the read-only mode bits) truncating or rewriting the file in place. That
+            // can raise SIGBUS or change bytes under the reader. It is outside the guarantee,
+            // and `NMM_INDEX_NO_MMAP=1` (heap copy) is the mitigation for untrusted directories.
             match unsafe { Mmap::map(&f) } {
                 Ok(m) => Bytes::Map(m),
                 Err(_) => {
@@ -171,6 +186,20 @@ impl Base {
                 "checkpoint length changed while opening",
             ));
         }
+        Base::parse(b)
+    }
+
+    /// Validate checkpoint bytes from a heap buffer. The fuzz targets and the Miri tests use
+    /// this; it runs the same checks as a mapped open.
+    #[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
+    pub(crate) fn parse_heap(v: Vec<u8>) -> Result<Base, CkptError> {
+        if v.len() < HEADER_LEN {
+            return Err(CkptError::Invalid("checkpoint shorter than its header"));
+        }
+        Base::parse(Bytes::Heap(v))
+    }
+
+    fn parse(b: Bytes) -> Result<Base, CkptError> {
         let h = &b[..HEADER_LEN];
         if &h[0..8] != MAGIC {
             return Err(CkptError::Invalid("bad checkpoint magic"));
@@ -360,13 +389,17 @@ impl Iterator for OccIter<'_> {
 }
 
 /// Where a partition's side table came from when it was opened (accounting and tests).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LoadInfo {
     pub from_checkpoint: bool,
     pub checkpoint_log_len: u64,
     pub replayed_bytes: u64,
-    /// The checkpoint present on disk was rejected (corrupt, stale or not bound to this log).
+    /// A checkpoint present on disk was rejected (corrupt, stale or not bound to this log).
     pub rejected_checkpoint: bool,
+    /// The generation that was loaded.
+    pub generation: Option<PathBuf>,
+    /// Files that were tried and rejected (the writer deletes them: I-IX5).
+    pub rejected: Vec<PathBuf>,
 }
 
 impl NsSide {
@@ -440,14 +473,24 @@ impl NsSide {
     /// Bytes of anonymous (heap) memory held by this side table, approximately (entries, not
     /// allocator overhead). A heap-loaded base counts here; a mapped base counts in [`mapped_bytes`].
     pub fn heap_bytes(&self) -> u64 {
-        let keys: usize = self.d_keys.iter().map(|k| 2 * k.len() + 2 * 24 + 4).sum();
-        let delta = keys
-            + self.d_frag_hash.len() * (16 + 16 + 4 + 4)
-            + self.d_occs.len() * std::mem::size_of::<DeltaOcc>()
-            + self.d_head_base.len() * 8
-            + self.vis.len() * 8;
+        // Capacity-based (Phase 1.4): what is allocated, not what is used. A hash table with
+        // capacity c holds about c * 8/7 buckets of (key, value) plus one control byte each.
+        fn map<K, V>(m: &HashMap<K, V>) -> usize {
+            let buckets = m.capacity() * 8 / 7 + 16;
+            buckets * (std::mem::size_of::<(K, V)>() + 1)
+        }
+        let key_heap: usize = self.d_keys.iter().map(|k| 2 * k.capacity()).sum();
+        let delta = key_heap
+            + self.d_keys.capacity() * std::mem::size_of::<String>()
+            + map(&self.d_key_ids)
+            + self.d_frag_hash.capacity() * 16
+            + map(&self.d_by_hash)
+            + self.d_occs.capacity() * std::mem::size_of::<DeltaOcc>()
+            + self.d_head_new.capacity() * 4
+            + map(&self.d_head_base)
+            + self.vis.capacity() * 8;
         let base = match self.base.as_ref().map(|b| &b.b) {
-            Some(Bytes::Heap(v)) => v.len(),
+            Some(Bytes::Heap(v)) => v.capacity(),
             _ => 0,
         };
         (delta + base) as u64
@@ -497,75 +540,120 @@ impl NsSide {
         self.d_occs.push(DeltaOcc { occ: o, next });
     }
 
-    /// Apply side-log records (the Phase 1.1 log format, unchanged).
+    /// Apply side-log records (the Phase 1.1 log format, unchanged). All of `b` must be complete
+    /// records.
+    #[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
     pub fn replay(&mut self, b: &[u8]) -> std::result::Result<(), nmm_core::Error> {
+        let used = self.replay_prefix(b, true)?;
+        debug_assert_eq!(used, b.len());
+        Ok(())
+    }
+
+    /// Apply the complete records at the start of `b` and return how many bytes they used.
+    /// When `last` is false, a record cut off by the end of `b` is left for the next call.
+    /// When `last` is true, an incomplete record is corruption. Each record is applied only
+    /// after it has been fully decoded, so a partial record never changes the table.
+    pub fn replay_prefix(&mut self, b: &[u8], last: bool) -> std::result::Result<usize, nmm_core::Error> {
         let mut d = Dec::new(b);
-        while !d.is_empty() {
-            match d.u8()? {
-                T_KEY => {
-                    let s = d.string()?;
-                    self.push_key(s);
-                }
-                T_FRAG => {
-                    let h: [u8; 16] = d.take(16)?.try_into().unwrap();
-                    self.add_frag(h);
-                }
-                T_OCC => {
-                    let fno = d.varint()?;
-                    let key = d.varint()?;
-                    let version = d.varint()?;
-                    let off = d.varint()?;
-                    let len = d.varint()?;
-                    let line = d.varint()?;
-                    if fno >= self.n_frags() as u64
-                        || key >= self.n_keys() as u64
-                        || len > u32::MAX as u64
-                        || line > u32::MAX as u64
-                    {
-                        return Err(nmm_core::Error::corrupt("side log reference out of range"));
-                    }
-                    self.add_occ(
-                        fno as u32,
-                        Occ {
-                            key: key as u32,
-                            version,
-                            off,
-                            len: len as u32,
-                            line: line as u32,
-                        },
-                    );
-                }
-                t => return Err(nmm_core::Error::corrupt(format!("side log tag {t}"))),
+        loop {
+            let at = b.len() - d.remaining();
+            if d.is_empty() {
+                return Ok(at);
             }
+            match self.replay_one(&mut d) {
+                Ok(()) => {}
+                Err(e) if !last && is_truncation(&e) => return Ok(at),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn replay_one(&mut self, d: &mut Dec<'_>) -> std::result::Result<(), nmm_core::Error> {
+        match d.u8()? {
+            T_KEY => {
+                let s = d.string()?;
+                self.push_key(s);
+            }
+            T_FRAG => {
+                let h: [u8; 16] = d.take(16)?.try_into().unwrap();
+                self.add_frag(h);
+            }
+            T_OCC => {
+                let fno = d.varint()?;
+                let key = d.varint()?;
+                let version = d.varint()?;
+                let off = d.varint()?;
+                let len = d.varint()?;
+                let line = d.varint()?;
+                if fno >= self.n_frags() as u64 || key >= self.n_keys() as u64 || len > u32::MAX as u64 || line > u32::MAX as u64 {
+                    return Err(nmm_core::Error::corrupt("side log reference out of range"));
+                }
+                self.add_occ(fno as u32, Occ { key: key as u32, version, off, len: len as u32, line: line as u32 });
+            }
+            t => return Err(nmm_core::Error::corrupt(format!("side log tag {t}"))),
         }
         Ok(())
     }
 
-    /// Load the side table of a partition whose committed side log is `log_len` bytes of `log`:
-    /// the checkpoint at `ckpt` if it is valid and bound to this log, then the log tail.
-    pub fn load(ckpt: &Path, log: &mut File, log_len: u64) -> crate::Result<(NsSide, LoadInfo)> {
+    /// Replay `log[from..to]` in pieces of at most [`REPLAY_CHUNK`] bytes plus one carried
+    /// partial record. A record longer than 64 KiB cannot occur, because keys are at most 1 KiB,
+    /// so any longer carry is reported as corruption. This also bounds memory on corrupt input.
+    fn replay_stream(&mut self, log: &mut File, from: u64, to: u64) -> crate::Result<()> {
+        const MAX_RECORD: usize = 64 << 10;
+        log.seek(SeekFrom::Start(from))?;
+        let mut buf: Vec<u8> = Vec::with_capacity(REPLAY_CHUNK.min((to - from) as usize) + MAX_RECORD);
+        let mut pos = from;
+        while pos < to {
+            let n = (REPLAY_CHUNK as u64).min(to - pos) as usize;
+            let start = buf.len();
+            buf.resize(start + n, 0);
+            log.read_exact(&mut buf[start..])?;
+            pos += n as u64;
+            let last = pos == to;
+            let used = self.replay_prefix(&buf, last)?;
+            buf.drain(..used);
+            if buf.len() > MAX_RECORD {
+                return Err(crate::Error::Corrupt("side log record exceeds the maximum record size".into()));
+            }
+        }
+        if !buf.is_empty() {
+            return Err(crate::Error::Corrupt("side log ends inside a record".into()));
+        }
+        Ok(())
+    }
+
+    /// Load the side table of a partition whose committed side log is the first `log_len` bytes
+    /// of `log`. It uses the newest checkpoint generation in `dir` that validates and is bound to
+    /// this log, trying at most [`MAX_CANDIDATES`] files, and then replays the log tail.
+    /// It never modifies `dir`. Cleanup of rejected or superseded files is
+    /// [`gc_generations`], which only the index writer calls.
+    pub fn load(dir: &Path, log: &mut File, log_len: u64) -> crate::Result<(NsSide, LoadInfo)> {
         let mut info = LoadInfo::default();
         let mut side = NsSide::default();
-        match Base::open(ckpt) {
-            Ok(b)
-                if b.log_len <= log_len
-                    && b.header_log_tail_hash() == log_tail_hash(log, b.log_len)?.as_slice() =>
-            {
-                info.from_checkpoint = true;
-                info.checkpoint_log_len = b.log_len;
-                side.vis = (0..b.n_keys).map(|_| AtomicU64::new(0)).collect();
-                side.base = Some(b);
+        for (named_len, path) in candidates(dir, log_len).into_iter().take(MAX_CANDIDATES) {
+            match Base::open(&path) {
+                Ok(b)
+                    if named_len.is_none_or(|n| n == b.log_len)
+                        && b.log_len <= log_len
+                        && b.header_log_tail_hash() == log_tail_hash(log, b.log_len)?.as_slice() =>
+                {
+                    info.from_checkpoint = true;
+                    info.checkpoint_log_len = b.log_len;
+                    side.vis = (0..b.n_keys).map(|_| AtomicU64::new(0)).collect();
+                    side.base = Some(b);
+                    info.generation = Some(path);
+                    break;
+                }
+                Err(CkptError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {} // deleted meanwhile
+                _ => {
+                    info.rejected_checkpoint = true;
+                    info.rejected.push(path);
+                }
             }
-            Ok(_) => info.rejected_checkpoint = true,
-            Err(CkptError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => info.rejected_checkpoint = true,
         }
         let from = side.covered_log_len();
         if log_len > from {
-            let mut buf = vec![0u8; (log_len - from) as usize];
-            log.seek(SeekFrom::Start(from))?;
-            log.read_exact(&mut buf)?;
-            side.replay(&buf)?;
+            side.replay_stream(log, from, log_len)?;
             info.replayed_bytes = log_len - from;
         }
         Ok((side, info))
@@ -576,9 +664,19 @@ impl NsSide {
         self.base.as_ref().is_none_or(Base::verify_body)
     }
 
-    /// Write a checkpoint of this side table, which must describe exactly the first `log_len`
-    /// bytes of `log`, to `dir/frags.ckpt` (temporary file, fsync, rename, directory fsync).
-    pub fn write_checkpoint(&self, dir: &Path, log: &mut File, log_len: u64) -> crate::Result<()> {
+    /// Write a checkpoint of this side table as a new generation in `dir` and return its path.
+    /// The table must describe exactly the first `log_len` bytes of `log`.
+    ///
+    /// Publication protocol (I-IX2):
+    /// 1. Write a unique temporary file and fsync it.
+    /// 2. Make it read-only.
+    /// 3. Rename it to a generation name that no other file has (`frags.<log_len>.<nonce>.ckpt`).
+    /// 4. Fsync the directory.
+    ///
+    /// No published file is ever replaced or modified, which also avoids the Windows failure of
+    /// renaming over a file that is mapped (I-IX6). A crash leaves at most a temporary file. It
+    /// is never read, and the writer removes it on the next open.
+    pub fn write_checkpoint(&self, dir: &Path, log: &mut File, log_len: u64) -> crate::Result<PathBuf> {
         static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let corrupt = |m: &str| crate::Error::Corrupt(format!("side checkpoint: {m}"));
         let n_keys = self.n_keys();
@@ -603,8 +701,10 @@ impl NsSide {
 
         let n = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = dir.join(format!("{CKPT_FILE}.{}.{n}.tmp", std::process::id()));
+        let fin = dir.join(gen_name(log_len, n));
         let res = (|| -> crate::Result<()> {
-            let f = File::create(&tmp)?;
+            nmm_core::fault::hit("index.ckpt.create")?;
+            let f = File::options().write(true).create_new(true).open(&tmp)?;
             let mut w = HashingWriter {
                 w: BufWriter::with_capacity(1 << 20, f),
                 h: blake3::Hasher::new(),
@@ -690,15 +790,28 @@ impl NsSide {
             h[112..128].copy_from_slice(&hh.as_bytes()[..16]);
             f.seek(SeekFrom::Start(0))?;
             f.write_all(&h)?;
+            nmm_core::fault::hit("index.ckpt.before_sync")?;
             f.sync_all()?;
-            fs::rename(&tmp, dir.join(CKPT_FILE))?;
+            drop(f);
+            let mut perm = fs::metadata(&tmp)?.permissions();
+            perm.set_readonly(true);
+            fs::set_permissions(&tmp, perm)?;
+            nmm_core::fault::hit("index.ckpt.before_rename")?;
+            if fin.exists() {
+                return Err(corrupt("generation name already exists"));
+            }
+            fs::rename(&tmp, &fin)?;
+            nmm_core::fault::hit("index.ckpt.after_rename")?;
             sync_dir(dir);
             Ok(())
         })();
-        if res.is_err() {
-            let _ = fs::remove_file(&tmp);
+        match res {
+            Ok(()) => Ok(fin),
+            Err(e) => {
+                let _ = remove_file_any(&tmp);
+                Err(e)
+            }
         }
-        res
     }
 
     /// Replace this table by `base` (a checkpoint of exactly this table's current contents),
@@ -747,6 +860,116 @@ impl CheckpointPolicy {
     }
 }
 
+/// Name of a checkpoint generation covering `log_len` log bytes. The nonce mixes the process id,
+/// a per-process counter and the clock, so two writers, or one writer twice, never produce the
+/// same name.
+fn gen_name(log_len: u64, n: u64) -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut h = blake3::Hasher::new();
+    h.update(&std::process::id().to_le_bytes());
+    h.update(&n.to_le_bytes());
+    h.update(&t.to_le_bytes());
+    let nonce = u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+    format!("frags.{log_len:016x}.{nonce:016x}.ckpt")
+}
+
+/// Parse a generation name into the log length it covers.
+fn parse_gen_name(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix("frags.")?.strip_suffix(".ckpt")?;
+    let (len, nonce) = rest.split_once('.')?;
+    if len.len() != 16 || nonce.len() != 16 || !nonce.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(len, 16).ok()
+}
+
+/// Checkpoint candidates for a committed log of `log_len` bytes, best first:
+/// 1. generations whose named length is at most `log_len`, newest first;
+/// 2. then the Phase 1.3 `frags.ckpt`, whose length is known only after it is opened.
+///
+/// Generations named beyond `log_len` cannot belong to this log and are not candidates.
+fn candidates(dir: &Path, log_len: u64) -> Vec<(Option<u64>, PathBuf)> {
+    let mut v: Vec<(Option<u64>, PathBuf)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(l) = parse_gen_name(name) {
+                if l <= log_len {
+                    v.push((Some(l), e.path()));
+                }
+            }
+        }
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let legacy = dir.join(CKPT_FILE);
+    if legacy.exists() {
+        v.push((None, legacy));
+    }
+    v
+}
+
+/// `(log_len, file size)` of the newest generation in `dir` by name (`(0, 0)` without one).
+/// Used only for admission estimates, so nothing here is validated.
+pub(crate) fn newest_generation(dir: &Path) -> (u64, u64) {
+    match candidates(dir, u64::MAX).into_iter().next() {
+        Some((l, p)) => (l.unwrap_or(0), fs::metadata(p).map(|m| m.len()).unwrap_or(0)),
+        None => (0, 0),
+    }
+}
+
+/// What [`gc_generations`] removed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GcInfo {
+    pub removed: u32,
+    pub failed: u32,
+}
+
+/// Writer-only cleanup of a partition directory (I-IX5). It removes every checkpoint
+/// generation except `keep`: superseded, rejected and future-named generations, the legacy
+/// `frags.ckpt` unless it is `keep`, and leftover temporary files. Readers in other processes
+/// that still map a removed generation keep a valid mapping on Unix, because unlink does not
+/// free a mapped inode. On Windows the removal fails while the file is mapped, is counted in
+/// `failed`, and is retried on the next call.
+pub(crate) fn gc_generations(dir: &Path, keep: Option<&Path>) -> GcInfo {
+    let mut g = GcInfo::default();
+    let Ok(rd) = fs::read_dir(dir) else { return g };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let is_gen = parse_gen_name(name).is_some() || name == CKPT_FILE;
+        let is_tmp = name.starts_with("frags.ckpt.") && name.ends_with(".tmp");
+        if !(is_gen || is_tmp) || keep.is_some_and(|k| k == e.path()) {
+            continue;
+        }
+        match remove_file_any(&e.path()) {
+            Ok(()) => g.removed += 1,
+            Err(_) => g.failed += 1,
+        }
+    }
+    if g.removed > 0 {
+        sync_dir(dir);
+    }
+    g
+}
+
+/// Remove a file even when it is read-only. Windows refuses to delete files with the
+/// read-only attribute, which every published generation has.
+fn remove_file_any(p: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if let Ok(m) = fs::metadata(p) {
+        let mut perm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = fs::set_permissions(p, perm);
+    }
+    fs::remove_file(p)
+}
+
+fn is_truncation(e: &nmm_core::Error) -> bool {
+    matches!(e, nmm_core::Error::Corrupt(m) if m.starts_with("truncated") || m == "length prefix exceeds input")
+}
+
 fn log_tail_hash(log: &mut File, log_len: u64) -> std::io::Result<[u8; 16]> {
     let from = log_len.saturating_sub(TAIL_BIND);
     let mut buf = vec![0u8; (log_len - from) as usize];
@@ -786,6 +1009,56 @@ impl<W: Write> HashingWriter<W> {
     }
 }
 
+/// Entry points for the cargo-fuzz targets in `fuzz/` and the Miri tests. They drive the same
+/// parser and replay code that production uses, on heap bytes.
+#[doc(hidden)]
+pub mod fuzz_api {
+    use super::*;
+
+    /// Parse `b` as a checkpoint. If it validates, call every accessor over the whole table, as
+    /// a search or a checkpoint rewrite would. Returns whether it validated.
+    pub fn checkpoint(b: &[u8]) -> bool {
+        let Ok(base) = Base::parse_heap(b.to_vec()) else { return false };
+        let side = NsSide { vis: (0..base.n_keys).map(|_| AtomicU64::new(0)).collect(), base: Some(base), ..NsSide::default() };
+        for f in 0..side.n_frags() as u32 {
+            let _ = side.frag_hash(f);
+            for o in side.occs(f) {
+                let _ = side.key_name(o.key);
+            }
+        }
+        for k in 0..side.n_keys() as u32 {
+            let _ = side.key_name(k);
+        }
+        let _ = side.find_frag(&[7u8; 16]);
+        let _ = side.base.as_ref().unwrap().find_key("k/3");
+        let _ = side.verify_base();
+        let _ = side.heap_bytes();
+        true
+    }
+
+    /// Replay `b` as a side log, both whole and split at `split`. The streaming path must
+    /// agree with the one-shot path: the same table, or an error in both.
+    pub fn side_log(b: &[u8], split: usize) -> bool {
+        let mut a = NsSide::default();
+        let ra = a.replay(b);
+        let mut s = NsSide::default();
+        let cut = split.min(b.len());
+        let rs = s.replay_prefix(&b[..cut], false).and_then(|used| {
+            let mut rest = b[used..cut].to_vec();
+            rest.extend_from_slice(&b[cut..]);
+            s.replay_prefix(&rest, true).map(|_| ())
+        });
+        assert_eq!(ra.is_ok(), rs.is_ok(), "streaming and one-shot replay disagree on validity");
+        if ra.is_ok() {
+            assert_eq!((a.n_keys(), a.n_frags(), a.n_occs()), (s.n_keys(), s.n_frags(), s.n_occs()));
+            for f in 0..a.n_frags() as u32 {
+                assert!(a.occs(f).eq(s.occs(f)));
+            }
+        }
+        ra.is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -797,6 +1070,12 @@ mod tests {
         keys: Vec<String>,
         frags: Vec<[u8; 16]>,
         occs: Vec<Vec<Occ>>,
+    }
+
+    /// Overwrite a (read-only) checkpoint file in a test.
+    fn put(p: &Path, b: &[u8]) {
+        let _ = remove_file_any(p);
+        fs::write(p, b).unwrap();
     }
 
     fn snapshot(s: &NsSide) -> (Vec<String>, Vec<[u8; 16]>, Vec<Vec<Occ>>) {
@@ -880,7 +1159,6 @@ mod tests {
                 .truncate(false)
                 .open(&logp)
                 .unwrap();
-            let ck = d.path().join(CKPT_FILE);
             for _round in 0..6 {
                 let mut log = Enc::new();
                 let n = rng.random_range(0..200);
@@ -889,7 +1167,7 @@ mod tests {
                 logf.write_all(&log.buf).unwrap();
                 let len = logf.stream_position().unwrap();
                 if rng.random_bool(0.5) {
-                    s.write_checkpoint(d.path(), &mut logf, len).unwrap();
+                    let ck = s.write_checkpoint(d.path(), &mut logf, len).unwrap();
                     if rng.random_bool(0.5) {
                         s.rebase(&ck).unwrap();
                         assert!(s.verify_base());
@@ -900,7 +1178,7 @@ mod tests {
                     (m.keys.clone(), m.frags.clone(), m.occs.clone()),
                     "seed {seed}"
                 );
-                let (r, info) = NsSide::load(&ck, &mut logf, len).unwrap();
+                let (r, info) = NsSide::load(d.path(), &mut logf, len).unwrap();
                 assert!(!info.rejected_checkpoint);
                 assert_eq!(info.checkpoint_log_len + info.replayed_bytes, len);
                 assert_eq!(snapshot(&r), snapshot(&s), "seed {seed}: reopen differs");
@@ -926,8 +1204,7 @@ mod tests {
         fs::write(&logp, &log.buf).unwrap();
         let mut logf = File::options().read(true).write(true).open(&logp).unwrap();
         let len = log.buf.len() as u64;
-        s.write_checkpoint(d.path(), &mut logf, len).unwrap();
-        let ck = d.path().join(CKPT_FILE);
+        let ck = s.write_checkpoint(d.path(), &mut logf, len).unwrap();
         let good = fs::read(&ck).unwrap();
         let want = snapshot(&s);
 
@@ -936,8 +1213,8 @@ mod tests {
         for i in (0..good.len()).step_by(7) {
             let mut b = good.clone();
             b[i] ^= 0x41;
-            fs::write(&ck, &b).unwrap();
-            match NsSide::load(&ck, &mut logf, len) {
+            put(&ck, &b);
+            match NsSide::load(d.path(), &mut logf, len) {
                 Ok((r, info)) => {
                     if info.from_checkpoint {
                         assert!(i >= HEADER_LEN, "header flip at {i} accepted");
@@ -954,19 +1231,19 @@ mod tests {
             }
         }
         // truncated checkpoint
-        fs::write(&ck, &good[..good.len() - 3]).unwrap();
-        let (r, info) = NsSide::load(&ck, &mut logf, len).unwrap();
+        put(&ck, &good[..good.len() - 3]);
+        let (r, info) = NsSide::load(d.path(), &mut logf, len).unwrap();
         assert!(info.rejected_checkpoint && !info.from_checkpoint);
         assert_eq!(snapshot(&r), want);
         // checkpoint of another log of the same length (not bound to this log)
-        fs::write(&ck, &good).unwrap();
+        put(&ck, &good);
         let mut other = fs::read(&logp).unwrap();
         let last = other.len() - 1;
         other[last] ^= 1;
         let op = d.path().join("other.log");
         fs::write(&op, &other).unwrap();
         let mut of = File::options().read(true).write(true).open(&op).unwrap();
-        let (_, info) = NsSide::load(&ck, &mut of, len).unwrap_or_else(|_| {
+        let (_, info) = NsSide::load(d.path(), &mut of, len).unwrap_or_else(|_| {
             (
                 NsSide::default(),
                 LoadInfo {
@@ -980,7 +1257,7 @@ mod tests {
             "checkpoint accepted for a different log"
         );
         // checkpoint covering more than the committed log
-        let (r, info) = NsSide::load(&ck, &mut logf, len - 1).unwrap_or_else(|_| {
+        let (r, info) = NsSide::load(d.path(), &mut logf, len - 1).unwrap_or_else(|_| {
             (
                 NsSide::default(),
                 LoadInfo {
@@ -989,7 +1266,8 @@ mod tests {
                 },
             )
         });
-        assert!(info.rejected_checkpoint && !info.from_checkpoint);
+        // a generation named beyond the committed log is not even a candidate
+        assert!(!info.from_checkpoint);
         let _ = r;
     }
 
@@ -1012,9 +1290,10 @@ mod tests {
         let logp = d.path().join("frags.log");
         fs::write(&logp, &log.buf).unwrap();
         let mut logf = File::options().read(true).write(true).open(&logp).unwrap();
-        s.write_checkpoint(d.path(), &mut logf, log.buf.len() as u64)
+        let ck = s
+            .write_checkpoint(d.path(), &mut logf, log.buf.len() as u64)
             .unwrap();
-        let good = fs::read(d.path().join(CKPT_FILE)).unwrap();
+        let good = fs::read(ck).unwrap();
         let p = d.path().join("fuzz.ckpt");
         let (mut opened, mut rejected) = (0usize, 0usize);
         for _ in 0..iters {

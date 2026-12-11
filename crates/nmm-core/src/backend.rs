@@ -128,7 +128,9 @@ impl Backend for LocalBackend {
     fn put_file(&self, key: &str, staged: &Path) -> Result<()> {
         let dst = self.path(key)?;
         let len = fs::metadata(staged)?.len();
+        crate::fault::hit("backend.put_file.before_rename")?;
         fs::rename(staged, &dst)?;
+        crate::fault::hit("backend.put_file.after_rename")?;
         fsync_dir(dst.parent().unwrap())?;
         self.c.write_ops.fetch_add(1, Ordering::Relaxed);
         self.c.write_bytes.fetch_add(len, Ordering::Relaxed);
@@ -140,13 +142,16 @@ impl Backend for LocalBackend {
         {
             let mut f = File::options().write(true).create_new(true).open(&tmp)?;
             f.write_all(data)?;
+            crate::fault::hit("backend.create_if_absent.before_sync")?;
             f.sync_all()?;
         }
         fsync_dir(&self.staging_dir())?;
+        crate::fault::hit("backend.create_if_absent.before_link")?;
         let r = fs::hard_link(&tmp, &dst);
         let _ = fs::remove_file(&tmp);
         match r {
             Ok(()) => {
+                crate::fault::hit("backend.create_if_absent.after_link")?;
                 fsync_dir(dst.parent().unwrap())?;
                 self.c.write_ops.fetch_add(1, Ordering::Relaxed);
                 self.c.write_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);

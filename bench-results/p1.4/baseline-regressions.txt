@@ -1,0 +1,16 @@
+# baseline: 435526823b5110e519b3a9b4382c73771324f505
+test non_writer_instance_never_truncates_an_in_flight_side_log ... FAILED
+test non_writer_instance_never_writes_checkpoints ... FAILED
+test writer_removes_temporary_checkpoint_leftovers_after_a_crash ... FAILED
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+# candidate: 435526823b5110e519b3a9b4382c73771324f505 (+ working tree)
+test non_writer_instance_never_truncates_an_in_flight_side_log ... ok
+test non_writer_instance_never_writes_checkpoints ... ok
+test writer_removes_temporary_checkpoint_leftovers_after_a_crash ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+thread 'non_writer_instance_never_truncates_an_in_flight_side_log' (18709) panicked at crates/nmm-index/tests/regressions_p14.rs:81:5:
+assertion `left == right` failed: a non-writer instance truncated the writer's side log
+thread 'non_writer_instance_never_writes_checkpoints' (18748) panicked at crates/nmm-index/tests/regressions_p14.rs:99:5:
+assertion `left == right` failed: a non-writer instance wrote a checkpoint
+thread 'writer_removes_temporary_checkpoint_leftovers_after_a_crash' (18783) panicked at crates/nmm-index/tests/regressions_p14.rs:118:5:
+temporary checkpoint leftover was not cleaned up
