@@ -147,3 +147,23 @@ The final report gives five separate verdicts:
 **A2 (2026-12-12).** The diagnostic knob for the side-checkpoint policy is named
 `NMM_INDEX_CKPT_TAIL=min,max` (bytes). The fault facility gains the `delay<ms>` action and the
 point `store.txn.stage_chunk`, raised before each new chunk frame is staged.
+
+**A3 (2026-12-12, written after the G-WP99 guard and the group benchmark, before any
+scale-store result).**
+- The §3 guard compares against `87ecf72`. ACCEPTANCE_CONTRACT.md §3 defines G-WP99 against the
+  Phase 1.4 baseline `nmm-base16`. `e8eeafa` was rebuilt at `/home/user/nmm-base` and
+  reproduces `f5ef4b1f…45ae` bit for bit, so the **official** G-WP99 is also run with the
+  contract command. Both results are reported; the official one decides the gate.
+- `crates/` changed in the Txn and in the write path of `serve`, which G-FRESH, G-MAINT, R9-3,
+  R11-3, V5 and V6′ can reach. Instead of carrying their Phase 1.6 results over, they are rerun on
+  the frozen candidate with the Phase 1.6 procedures (`bench/closure/campaign.sh`, a copy of
+  `bench/p16/campaign.sh` with closure output paths). The denominators are:
+  - R9-3, G-FRESH and G-MAINT: `nmm-base16` on a fresh copy of a scale store it built;
+  - V6′ clause 2.3, R11-3 reference and LongMemEval: the previous accepted candidate `87ecf72`.
+- **Dataset deviation.** The pinned `source` corpus (`7b7eafb2…`, 17,579 files) could not be
+  reproduced:
+  - `cargo vendor` of the `4355268` lockfile with cargo 1.99 gives 17,459 files (`33604ce6…`);
+  - the `e8eeafa` lockfile gives 18,038.
+  The closure uses the current-lockfile tree, `24bffcf6…` (18,163 files, 461,348,149 B), for
+  both arms of every paired comparison. The other seven corpora match their pins exactly. Absolute
+  numbers that include `source` are therefore not comparable to Phase 1.6.
