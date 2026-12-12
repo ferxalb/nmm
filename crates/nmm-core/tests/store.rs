@@ -643,3 +643,52 @@ fn concurrent_refresh_never_rewinds_or_corrupts_the_writer_state() {
         assert_eq!(s.get_bytes("ns", &k, Selector::Latest).unwrap(), fresh.get_bytes("ns", &k, Selector::Latest).unwrap(), "{k}");
     }
 }
+
+/// Phase 1 closure (defect D1): a put that fails after it staged chunks (here: the segment it
+/// filled could not be published) must not leave those chunks visible to later puts of the same
+/// transaction. Before the fix, a later put deduplicated against the failed put's staged chunks,
+/// the commit succeeded, and the acknowledged object referenced chunks no durable segment holds.
+#[test]
+fn a_failed_put_poisons_its_transaction_instead_of_publishing_dangling_chunks() {
+    use nmm_core::fault::{self, Action, Rule};
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), small_cfg()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let mut r = ChaCha8Rng::seed_from_u64(77);
+    let mut big = vec![0u8; 700_000]; // incompressible: fills the 256 KiB segment target mid-put
+    r.fill_bytes(&mut big);
+    let mut t = s.begin().unwrap();
+    let failed = fault::scoped(vec![Rule { point: "backend.put_file.before_rename".into(), nth: 1, action: Action::Eio }], || {
+        t.put_bytes("ns", "a", &big, vec![])
+    });
+    assert!(failed.is_err(), "the injected publication fault must fail the put");
+    // A later put of the same bytes in the same transaction, then commit.
+    let later = t.put_bytes("ns", "b", &big, vec![]);
+    let committed = match later {
+        Ok(_) => t.commit().is_ok(),
+        Err(_) => {
+            drop(t);
+            false
+        }
+    };
+    if committed {
+        // Whatever was acknowledged must read back byte-exact, now and after a reopen.
+        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big, "acknowledged object unreadable in memory");
+        drop(s);
+        let s = Store::open_local(d.path()).expect("store must reopen after an acknowledged commit");
+        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big, "acknowledged object unreadable after reopen");
+        let rep = s.verify(true).unwrap();
+        assert!(rep.errors.is_empty(), "{rep:?}");
+    } else {
+        // Poisoned: nothing was published and the store still accepts and verifies writes.
+        assert_eq!(s.seq(), 0);
+        let mut t = s.begin().unwrap();
+        t.put_bytes("ns", "b", &big, vec![]).unwrap();
+        t.commit().unwrap();
+        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big);
+        drop(s);
+        let s = Store::open_local(d.path()).unwrap();
+        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big);
+        assert!(s.verify(true).unwrap().errors.is_empty());
+    }
+}
