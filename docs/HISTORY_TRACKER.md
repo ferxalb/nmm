@@ -36,6 +36,26 @@
 
 ---
 
+## Session 12 — 2026-12-12 — Storage follow-up to closure
+
+- **Branch** main. **Start** 2fe4771. **Goal** identify lower-cost writes with identical semantics.
+- **S12-E01 · RESEARCH [read]** [Review §5](CORE_PERFORMANCE_REVIEW.md#5-storage-follow-up-on-2026-12-12) traces the 16 MiB transaction window, pinned FastCDC minimum and manifest copy. The [closure report](PHASE1_CLOSURE_REPORT.md) still leaves A4 open.
+- **S12-E02 · RESULT [measured]** [Archived A4 rows](../bench-results/phase1-closure/perf/gwp99-guard15.jsonl) show zero checkpoint counts across both arms. Local store and filtered library tests passed 20 and 10 respectively. Commands in §5.
+- **S12-E03 · EXPERIMENT [modelled]** [Planner replay](../bench/closure/merge_model.rs) at cadence 128 vs 32 adds 272,355 manifest references for 19,922,944 fewer rewrite bytes. Avoid tuning cadence from merge bytes alone.
+- **Handoff** No runtime edits. Attribute A4 first. Independently test borrowed small PUTs and single-buffer encoding against byte and fault oracles. RSS and latency effects remain unmeasured. External gates remain open.
+
+---
+
+## Session 11 — 2026-12-12 — Core speed and accuracy review
+
+- **Branch** main. **Start** 2fe4771. **Goal** assess closure and identify safe speed and memory experiments.
+- **S11-E01 · RESEARCH [read]** [Closure report](PHASE1_CLOSURE_REPORT.md) confirms D1–D3 fixes. A4 still blocks readiness. The [review](CORE_PERFORMANCE_REVIEW.md) splits archived pairs by order without regrading them.
+- **S11-E02 · RESULT [measured]** The [probe](../bench/closure/tie_probe.rs) at 40,000 ties visited 799,963,720 entries in retain versus 115,234 with adaptive spacing. Conditions and timings are in the review. Full-query impact remains unknown.
+- **S11-E03 · DECISION [untested]** Prefer testing delayed compaction and bounded exhaustive fallback. Cutting boundary ties risks changing canonical results. Keep relevance experiments opt-in.
+- **Handoff** Documentation and standalone diagnostic only. Start with A/A attribution on the closure host class. Measure tie prevalence before changing rank::top. B2 and other external checks remain open.
+
+---
+
 ## Session 10 — 2026-12-12 — Phase 1 closure: final local hardening and verification
 
 - **Branch:** `claude/gallant-mendel-mw99ku`, PR #8. **Start:** `07b6cc9`, which reproduces
@@ -62,6 +82,7 @@ changes for demonstrated defects only; every ADR-0001 decision stands.
 transaction. A PUT failing after staging left `pending` chunks, a half frame or a lost sealed
 segment behind; later PUTs deduplicated against them and were acknowledged with dangling
 references.
+
 - Detection: a new store test failed on `07b6cc9` with `content hash mismatch` after an
   acknowledged commit.
 - Measured on the old tree: the damage spreads to later transactions, in-process deep verify
@@ -73,6 +94,7 @@ references.
 **S10-E03 · FIX.** Poisoned transactions plus `Store::commit_group`. The failed operation is
 excluded, the rest are restaged in a fresh transaction, and nothing is cloned (invariant S-T1,
 ARCHITECTURE.md §17.1). Tests:
+
 - the store enumeration of every staging-fault position;
 - a permanent group-commit step in the model;
 - an HTTP test with restart.
@@ -90,6 +112,7 @@ D3: timed-out writes stayed queued without bound; now at most `--threads` queued
 Both have tests that fail on `07b6cc9`.
 
 **S10-E06 · RESULT [measured].** Performance on the final binary:
+
 - official G-WP99 vs `nmm-base16` (rebuilt bit for bit): 0.898 [0.794, 0.994], PASS;
 - group commit vs `87ecf72`: PUT/s 1.053 [1.015, 1.114], p99 1.034 [0.889, 1.078];
 - ingest 1.046 [0.964, 1.057]; stored bytes +0.00003 %; compression 6.20× identical;
@@ -102,6 +125,7 @@ A4 was written first and extends it to 15 reps, with the verdict computed on all
 
 **S10-E07b · RESULT [measured] → OPEN.** The A4 guard over 15 reps gave p99 1.060
 [0.923, 1.113]: **FAIL**. Also p50 1.026 and commits/s 0.975, with bytes written unchanged.
+
 - Code reading finds no mechanism: the same store calls per request, plus small vectors, two
   atomics and an inert fault check.
 - Code layout and host drift are untested hypotheses (`perf/gwp99-guard15-analysis.md`).
@@ -109,6 +133,7 @@ A4 was written first and extends it to 15 reps, with the verdict computed on all
   (risk R-29).
 
 **S10-E08 · RESULT [measured].** Failure coverage on the final binary:
+
 - standard SIGKILL: 53/57 reached, 0 lost acknowledged writes;
 - closure SIGKILL: 39/39 kill phases, including the four `index.ckpt.*@40` cases (via
   `NMM_INDEX_CKPT_TAIL`), 12 kills during recovery and 9 compound fault-then-kill runs; 0 lost;
@@ -117,12 +142,14 @@ A4 was written first and extends it to 15 reps, with the verdict computed on all
 
 **S10-E09 · RESULT [measured].** Scale-store campaign. The three scale stores were rebuilt from
 corpora that match their pins, except `source` (S10-E12).
+
 - V6′: one capture hash across candidate, `87ecf72` and the reference collector on both stores;
 - LongMemEval: recall and coverage identical; 2,914/2,914 citations exact;
 - V5: 0/280;
 - R11-3 PASS; G-FRESH p99 1.101 s / max 1.402 s; G-MAINT 3.1 s; R9-2 PASS.
 
 **S10-E10 · RESULT [measured].** 20-minute stability run:
+
 - 42,093/42,093 acknowledged versions byte-exact;
 - 1,725,683 citations exact;
 - rebuilt = stressed = reference (`53f5ca80…`); verify clean.
@@ -132,6 +159,7 @@ data shows no upward trend. RSS was still rising at 1.7 MiB/min at the end (new 
 must show a plateau).
 
 **S10-E11 · HYPOTHESIS → RESULT [measured].** R-23, no B2 rerun:
+
 - maintenance on the first serve does nothing (refuted as a cause);
 - across 2 fresh builds, the tail appears only on a first run that reads from storage
   (824 MB, p95 12.4 ms vs 6.5–6.9 ms); build 2 showed no tail.
@@ -156,6 +184,7 @@ tree (`24bffcf6…`) is used for both arms of every comparison (A3, R-28).
 ### Handoff
 
 Final:
+
 - 10,000-seed model: **pass** (48,012 group commits, 17,095 isolated failures);
 - A4 guard: **FAIL**;
 - `acceptance.json` verdicts: local engineering closure **INCOMPLETE**; local core acceptance
@@ -169,6 +198,7 @@ find and remove it, then rerun the guard with a fresh preregistration.
 External items, each with a procedure in EXTERNAL_VALIDATION_HANDOFF.md, which now includes a
 minimal macOS and R2 runbook in §0. Any external run must use the closure binary, not
 `87ecf72`:
+
 - B2, with a declared warm or cold protocol;
 - V1;
 - real R2/S3;
@@ -176,6 +206,7 @@ minimal macOS and R2 runbook in §0. Any external run must use the closure binar
 - macOS and Windows.
 
 Open items:
+
 - a salvage tool for D1-damaged legacy stores;
 - the R-27 RSS plateau;
 - the −6.5 % single-run capacity difference in R11-3;
@@ -218,6 +249,7 @@ conditions are both preregistered, the margin stays 1.10, and no observation is 
 rerun selectively (EXTERNAL_VALIDATION_HANDOFF.md §5).
 
 **S9-E05 · RESULT [read].** The score tolerance is documented as the owner requested:
+
 - Relative 1e-6 (`bench/p16/v6_compare.py`). It is used only to classify differences against
   older binaries as equal-score reorderings.
 - Canonical correctness is exact: score bit patterns in `determinism.rs`, and equal capture
@@ -227,12 +259,14 @@ rerun selectively (EXTERNAL_VALIDATION_HANDOFF.md §5).
 
 **S9-E06 · RESULT [measured from existing evidence].** `bench/p16/prospective.py` applies the
 new contract to the Phase 1.6 evidence and writes `bench-results/p1.6/acceptance-prospective.json`.
+
 - Every required gate passes, including V6′ and the three engineering gates.
 - B2 is pending, so the verdict is **NOT GO — PENDING EXTERNAL VALIDATION (B2)**.
 - The result is informative: V6′ was preregistered before any Phase 1.6 measurement but was
   approved after its results were seen.
 
 **S9-E07 · DECISION (verdicts).**
+
 - Historical local core stability: **FAIL**, unchanged.
 - Prospective local core stability: **NOT GO**, pending B2.
 - Remote durability: BLOCKED.
@@ -286,6 +320,7 @@ ACCEPTANCE_CONTRACT.md.
 ### Timeline of events
 
 **S8-E01 · DECISION.** Hypotheses HA1, HB1, HB2, HC1, HD1 and HD2, the arms, the thresholds and the stopping rules were frozen in PHASE1.6_PLAN.md before any production change (`e913de2`). Three amendments followed:
+
 - A1: the C4 trigger.
 - A2: the C2 time window only.
 - A3: C1 as update-sized writers.
@@ -305,6 +340,7 @@ Each amendment was written before the first measurement of its arm, and none cha
 **S8-E07 · RESULT [measured] (HB2 confirmed).** Arm B, split-phase merges with slot-table installation: writer maximum pause 3.7 ms and PUT p99 11.5 ms, against 313 ms and 300.6 ms before. Bytes per PUT were 172 KB, about unchanged.
 
 **S8-E08 · RESULT [measured] (C arms).**
+
 - **C4**, checkpoint by uncovered segments: 79.7 and 91.8 KB per PUT in two reps.
 - **C2**, 1 s index batching: 47.8 KB per PUT, freshness p99 1.10 s.
 - **C1**, update-sized writers: 30.6 KB per PUT.
@@ -318,6 +354,7 @@ Each amendment was written before the first measurement of its arm, and none cha
 **S8-E11 · ERROR → FIX.** `store.merge.before_manifest` was not reached on the serve split-phase path. The hook was moved into `publish_merge`, the candidate was re-frozen as `dea6414`, and R9-3 was restarted from scratch.
 
 **S8-E12 · RESULT [measured] (acceptance on `dea6414`).**
+
 - **R9-3 PASS:** 0.1492 [0.1402, 0.1570]; drained check 0.1493.
 - **G-FRESH PASS:** p99 ≤ 1.101 s.
 - **G-MAINT PASS:** at most 3.5 s with debt and no merge.
@@ -335,6 +372,7 @@ Each amendment was written before the first measurement of its arm, and none cha
 **S8-E14 · RESULT [measured] — FAIL (V6 as written); V6′ PASS (proposed).** Hit lists differ from the baseline in 576/1,200 lists on the base store and 561/1,200 on the candidate store. Every difference is an equal-score reordering: 0 differences of any other kind. The candidate equals the reference collector 1,200/1,200 on both stores and is identical across two builds. The baseline's own two builds differ in 455 lists. Storage is within ±0.1 % (`accept/v6/`).
 
 **S8-E15 · ERROR → FIX (own, harness).** These were harness errors, not product defects:
+
 - `v6_hits.py` imported `churn.py`, which ran its `main` at import.
 - The baseline rejected `--maintenance-secs`.
 - `v6_compare.py` rounded scores to 5 decimals, which split 1-ULP pairs into 84 false "other" differences; it now compares with a relative tolerance of 1e-6.
@@ -342,6 +380,7 @@ Each amendment was written before the first measurement of its arm, and none cha
 All three were fixed before the reported V6 numbers.
 
 **S8-E16 · ERROR → FIX (product, found by the campaign).** The disk-pressure harness passes a 2 MiB merge budget, and `dea6414` refused to start with it (`small-budget-on-dea6414.txt`). Candidate 2, `87ecf72`, clamps `small_bytes` to bound/2 instead, with the regression test `a_small_merge_budget_starts_and_merges_within_it`. The following gates were rerun on `87ecf72`:
+
 - disk pressure: 9/9 PASS;
 - overload tests: 10/10;
 - workspace tests: 110/110 pass;
@@ -350,6 +389,7 @@ All three were fixed before the reported V6 numbers.
 The change reaches no code path with default options, so the other gates carry over.
 
 **S8-E17 · DECISION (verdicts).**
+
 - **Local core stability: FAIL.** V6 as written and B2 fail. The three Phase 1.5 blockers pass.
 - **Remote durability: BLOCKED.**
 - **Portability: PARTIAL.**
@@ -416,6 +456,7 @@ after operation ids in manifests and in-place reconciliation (`36e4696`): every 
 failures (`model/gate-e7cc51a.txt`).
 
 **S7-E03 · RESULT [measured] (R-12).** Both third-party reports were reproduced and minimized.
+
 - crossbeam-epoch 0.9.21 Stacked Borrows: fixed on upstream `main`, not on `v0.8-next`.
 - oneshot TSan: replacing the fences with acquire loads gives 0 reports, and Miri's race
   detector is clean, so it is classified as a fence-modelling false positive with that evidence.
@@ -438,11 +479,13 @@ smaller and fitted under the budget. It now retries with the same size. Likewise
 R9-2 growth check was tautological; it now compares the total against live bytes (±10 %).
 
 **S7-E07 · RESULT [measured] (R9-1, R9-2).**
+
 - Model with merges, GC and GC faults, 10,000 seeds: 0 failures (`model/gate-d4bc066.txt`).
 - Bounded run: obsolete bytes peaked at 49.5 MB against a 105.3 MB bound (`r9/bounded.json`).
 
 **S7-E08 · RESULT [measured] (R9-3 secondary).** Sequential 4 KiB PUTs into an empty store,
 5 ABBA reps (`r9/sustained.jsonl`):
+
 - bytes written: 0.106× the baseline;
 - **p99 PUT latency 2.00× [1.85, 2.12]**, caused by merges inline on the writer thread (R-16).
 
@@ -456,6 +499,7 @@ about 630 MB **[modelled]** and most of the rest is the per-commit index update.
 
 **S7-E11 · RESULT [measured] (R11-3).** Capacity was 1,238.7 req/s for the candidate and
 1,367.6 req/s for the baseline (one calibration run each). At 200 %:
+
 - every request accounted for, every 503 with `Retry-After`;
 - goodput 0.927 (candidate) vs 0.987 (baseline).
 
@@ -463,6 +507,7 @@ about 630 MB **[modelled]** and most of the rest is the per-commit index update.
 11 commit-count merges in the same window. The baseline passes (`r11/`).
 
 **S7-E11b · RESULT [measured] (R11-3 on `nmm-final`) — FAIL.** Capacity 1,224.7 req/s.
+
 - Every request accounted for; at 200 %: 35,919 × 503, all with `Retry-After`; 147 client
   connection errors = 147 server sheds; goodput 1.013.
 - Recovery fails again: 7 late seconds, up to 100.7 ms, with 12 merges in the 30 s phase.
@@ -483,6 +528,7 @@ and S7-E13 being a pre-existing build-dependence of the index (risk R-20). The m
 isolated.
 
 **S7-E15 · RESULT [measured] (V6).** V6 is PARTIAL:
+
 - passing parts: ingest P-NI 1.054 [0.936, 1.054]; B2 p95 0.983 [0.953, 1.077]; recall identical;
   citations byte-exact;
 - clause not met: "stored bytes identical". The baseline varies by 2.2 KB between its own runs,
@@ -493,12 +539,14 @@ infrastructure. No soak was run, and `soak.py` reports `NOT-A-V1-RESULT` below 2
 
 **S7-E17 · RESULT [measured] (final candidate).** The outcome-header change (F15-8) was applied
 after the timing campaign and frozen as `90e446c`. On `nmm-final`:
+
 - workspace tests pass (`workspace-tests-final-candidate.txt`), including the 9 overload tests;
 - disk pressure 9/9 (`disk-final/`);
 - SIGKILL: 49 of 57 point/hit pairs, all invariants hold (`crash/sigkill-final.json`);
 - R11-3 rerun: see S7-E11.
 
 **S7-E18 · LIMITATION.** Not done:
+
 - V1 (deferred);
 - real R2/S3 (no credentials);
 - power loss;
@@ -508,6 +556,7 @@ after the timing campaign and frozen as `90e446c`. On `nmm-final`:
 - R-21 (verify's checkpoint fallback after merges) not investigated.
 
 ### Decisions and rejected approaches
+
 - **Kept despite FAIL:** every pre-registered threshold. No threshold was changed after a
   result.
   - R9-3, V5 and the R11-3 recovery are reported as FAIL.
@@ -523,6 +572,7 @@ after the timing campaign and frozen as `90e446c`. On `nmm-final`:
 ### Handoff
 
 **State:** final candidate `90e446c` / `32671442…`.
+
 - Local core stability: **FAIL**. R9-3, R11-3 and V5 fail; V6 is partial.
 - Remote durability: **BLOCKED**.
 - Portability: **PARTIAL**.
@@ -532,6 +582,7 @@ No lost acknowledged write, corruption or memory-safety defect is open. Everythi
 `claude/zen-einstein-rb9162`.
 
 **Next session, first:**
+
 1. Run V1 externally per V1_ENDURANCE_HANDOFF.md.
 2. Run the real S3/R2 tests (R-18).
 3. Merge latency (R-16): bound the merge work done inline, or design merges off the writer
@@ -540,7 +591,6 @@ No lost acknowledged write, corruption or memory-safety defect is open. Everythi
    decide whether index updates should batch across commits.
 5. Decide whether cross-build retrieval determinism is required (R-20), and redefine V5's
    criterion only before a new run.
-
 
 ## Session 6 — 2026-12-11 — Phase 1.4: Core Consolidation & Deterministic Stability
 
@@ -626,6 +676,7 @@ fresh store per point: 12/12 landed, 42,701 PUTs, 0 lost (`sigkill-main.json.gz`
 `sigkill-ckpt.json.gz`).
 
 **S6-E13 · RESULT [measured] (C4, C5).**
+
 - Fuzzing: 7 targets × 30 min with ASan, about 286M executions, 0 crashes. `range` and `codec`
   plateau within seconds (R-6). An LSan report on `range` was the target's own intentional
   fixture leak.
@@ -640,6 +691,7 @@ manifest, segment and fault tests 5/5; `nmm-index` budget, cache and side-table 
 7/7.
 
 Unsupported under Miri, and the `cfg(miri)` changes made for each:
+
 - the zstd FFI test (excluded);
 - directory fsync (a no-op under Miri);
 - rayon hashing: Miri hashes on one thread, with the same digest. Under rayon, Stacked
@@ -672,6 +724,7 @@ exercised (AUDIT O5, R-11). Hypothesis H4 ("unbounded write queue") was only hal
 committer channel was already bounded structurally.
 
 **S6-E18 · RESULT [measured] (P1-B).** fio (5 reps) plus a commit-path probe:
+
 - fdatasync ≈ 90 µs, which suggests a host write cache;
 - link or rename publication 0.2–0.3 ms;
 - cold 4 KiB read ≈ 45 µs against ≈ 1.2 µs warm.
@@ -693,6 +746,7 @@ regress (`b2-confirm-final.tar.gz`).
 boundary, ENGINEERING.md §5), counter-based profiling (no PMU).
 
 ### Decisions and rejected approaches
+
 - **Rejected:** strict admission without a wait (7–83 % 503s) and renaming checkpoints in place
   (unsafe on Windows with mapped readers). A full rustfmt of `lib.rs` and `lifecycle.rs`
   was also rejected, to keep the diffs scoped (AGENTS.md).
@@ -708,6 +762,7 @@ and no corruption, lost write or memory-safety defect is open. Everything is pus
 `claude/gifted-einstein-hze4ul`.
 
 **Next session, first:**
+
 1. B2 margin: keep hot partitions resident under count pressure, or make reader open cheaper.
    Then re-run B2 with a fresh 5-rep set.
 2. Automatic manifest GC in `serve`, or an incremental manifest (R-9).
@@ -744,12 +799,14 @@ Conclusion: the churn cost is NMM's derived side table, not Tantivy. Phase 1.2's
 
 **S5-E03 · DECISION.** Chose an immutable, mmapped checkpoint generation plus an in-memory delta
 over the alternatives below ([RESEARCH.md](RESEARCH.md) R13-1…R13-3).
+
 - Faster replay: still O(log).
 - Heap-loading a snapshot: copies 85 MB and adds the RSS.
 - Bigger cache: forbidden by the brief.
 - Admission policy: does not lower the cost of a miss.
 
 Design points:
+
 - The layout lets search read straight from the mapped bytes (CSR occurrences, sorted
   hash/key indexes for writer dedup).
 - The checkpoint is bound to the side log by its length and a tail hash, and the log stays
@@ -769,6 +826,7 @@ which fails on `ae04bd3` (0 of 10 hits). **FIX:** discard the failed instance ([
 (25 vs 13 occurrences). **FIX:** the partition payload seq is authoritative.
 
 **S5-E06 · RESULT [measured].** Exact Phase 1.2 churn workload, 5 alternating reps:
+
 - p95 395.9 → **8.98 ms** (44×, disjoint ranges).
 - Peak RSS 1,007 → 241 MiB.
 - 0 differing hit lists.
@@ -795,6 +853,7 @@ candidate binary rebuilt and re-hashed (`nmm-c3`), so the hashes in BENCHMARKS.m
 measured. **Lesson:** build experiment variants from a copy, never by reverting the working tree.
 
 **S5-E10 · RESULT [measured].** Portability:
+
 - Native x86_64: 64/64.
 - aarch64 under qemu-user: 64/64.
 - Pre-AVX Westmere (emulated): init/put/search/verify all OK.
@@ -804,6 +863,7 @@ measured. **Lesson:** build experiment variants from a copy, never by reverting 
 Fuzz: 100k checkpoint mutations, 0 panics. Storage model: 400 seeds pass.
 
 **S5-E11 · LIMITATION.** Not done this session:
+
 - Workstream D, ingest/reconstruction work.
 - 10M fragments and the external corpora/engines.
 - Open-loop overload tests.
