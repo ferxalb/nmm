@@ -215,6 +215,7 @@ struct Metrics {
     rejected_overload: AtomicU64,
     rejected_deadline: AtomicU64,
     rejected_busy: AtomicU64,
+    rejected_write_queue: AtomicU64,
     write_timeouts: AtomicU64,
     queue_depth: AtomicU64,
     queue_peak: AtomicU64,
@@ -234,6 +235,12 @@ struct Ctx {
     max_body: u64,
     write_timeout: Duration,
     started: Instant,
+    /// Write jobs handed to the writer and not yet taken into a batch (Phase 1 closure, D3).
+    write_queued: Arc<AtomicU64>,
+    /// Most write jobs that may wait for the writer: the HTTP worker count. A PUT that timed out
+    /// leaves its job queued, so without this bound a stalled writer would accumulate one body
+    /// per retry.
+    write_queue_max: u64,
 }
 
 fn pct_decode(s: &str) -> String {
@@ -257,6 +264,53 @@ fn pct_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A `Range` request header resolved against an object of known size (RFC 9110 §14.1.2).
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    /// Serve the whole object with 200: no usable single byte range (multiple ranges, another
+    /// unit, malformed syntax; RFC 9110 lets a server ignore such a header).
+    Full,
+    /// Serve `len` > 0 bytes at `off` with 206.
+    Part(u64, u64),
+    /// 416: a well-formed range that selects no byte of the object.
+    Unsatisfiable,
+}
+
+/// Phase 1 closure (D2). Before it, `bytes=-N` (the last N bytes) returned the *first* N bytes
+/// with 206, and a range starting at or past the end returned an empty 206.
+fn parse_range(h: &str, size: u64) -> ByteRange {
+    let Some(spec) = h.trim().strip_prefix("bytes=") else { return ByteRange::Full };
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return ByteRange::Full;
+    }
+    let Some((a, b)) = spec.split_once('-') else { return ByteRange::Full };
+    let (a, b) = (a.trim(), b.trim());
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit());
+    if a.is_empty() {
+        // Suffix range: the last `n` bytes.
+        let Some(n) = digits(b).then(|| b.parse::<u64>().ok()).flatten() else { return ByteRange::Full };
+        if n == 0 || size == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        let n = n.min(size);
+        return ByteRange::Part(size - n, n);
+    }
+    let Some(first) = digits(a).then(|| a.parse::<u64>().ok()).flatten() else { return ByteRange::Full };
+    let last = if b.is_empty() {
+        u64::MAX
+    } else {
+        match digits(b).then(|| b.parse::<u64>().ok()).flatten() {
+            Some(l) if l >= first => l,
+            _ => return ByteRange::Full,
+        }
+    };
+    if first >= size {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Part(first, last.min(size - 1) - first + 1)
 }
 
 fn parse_url(url: &str) -> (String, Vec<(String, String)>) {
@@ -339,6 +393,7 @@ fn bind_nodelay(listen: &str, conn: tiny_http::ConnLimits) -> Result<Server> {
 }
 
 struct WriterCtx {
+    write_queued: Arc<AtomicU64>,
     commits: Arc<AtomicU64>,
     commit_us: Arc<AtomicU64>,
     budget: Arc<Budget>,
@@ -434,7 +489,10 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
         let mut next = Some(first);
         while let Some(j) = next.take() {
             match j {
-                Job::Write(w) => batch.push(w),
+                Job::Write(r) => {
+                    w.write_queued.fetch_sub(1, Ordering::Relaxed);
+                    batch.push(r)
+                }
                 Job::Publish(p, t) => publish.push((p, t)),
             }
             if batch.len() < 4096 {
@@ -468,43 +526,53 @@ fn commit_batch(store: &Store, batch: Vec<WriteReq>, m: &AtomicU64, commit_us: &
         return;
     }
     let t0 = Instant::now();
-    let res = (|| -> nmm_core::Result<(Vec<Reply>, nmm_core::store::CommitInfo)> {
-        let mut tx = store.begin()?;
-        let mut per = Vec::with_capacity(batch.len());
-        let op_err = |e: nmm_core::Error| WriteErr { code: err_code(&e), outcome: "rejected", msg: e.to_string() };
-        for r in &batch {
-            per.push(match &r.op {
-                WriteOp::Put { ns, key, body, meta } => tx.put_bytes(ns, key, body, meta.clone())
-                    .map(|st| serde_json::json!({"ns": ns, "key": key, "put": st}))
-                    .map_err(op_err),
-                WriteOp::Delete { ns, key } => match store.head(ns, key, Selector::Latest) {
-                    Ok(_) => tx.delete(ns, key).map(|v| serde_json::json!({"ns": ns, "key": key, "deleted_version": v})).map_err(op_err),
-                    Err(e) => Err(op_err(e)),
-                },
-            });
-        }
-        let c = tx.commit()?;
-        Ok((per, c))
-    })();
+    // Phase 1 closure (D1, S-T1): per-operation isolation. A PUT that fails after staging began
+    // is excluded and the rest of the batch is staged again in a fresh transaction, so no
+    // acknowledged object can reference another request's lost staging. Bounded: each retry
+    // removes at least one request, and at most 4 transactions are started per batch.
+    let ops: Vec<nmm_core::GroupOp> = batch
+        .iter()
+        .map(|r| match &r.op {
+            WriteOp::Put { ns, key, body, meta } => nmm_core::GroupOp::Put { ns, key, data: body, meta: meta.clone() },
+            WriteOp::Delete { ns, key } => nmm_core::GroupOp::Delete { ns, key },
+        })
+        .collect();
+    let g = store.commit_group(&ops, 4);
+    drop(ops);
     commit_us.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-    m.fetch_add(1, Ordering::Relaxed);
-    match res {
-        Ok((per, c)) => {
-            budget.est_total.fetch_add(c.segment_bytes, Ordering::Relaxed);
-            let n = batch.len();
-            for (r, v) in batch.into_iter().zip(per) {
-                let _ = r.reply.send(v.map(|mut j| {
-                    j["seq"] = c.seq.into();
-                    j["group_size"] = n.into();
-                    j
-                }));
+    m.fetch_add(g.attempts as u64, Ordering::Relaxed);
+    let n = batch.len();
+    if let Ok(c) = &g.commit {
+        budget.est_total.fetch_add(c.segment_bytes, Ordering::Relaxed);
+    }
+    for (r, res) in batch.into_iter().zip(g.ops) {
+        let (ns, key) = match &r.op {
+            WriteOp::Put { ns, key, .. } | WriteOp::Delete { ns, key } => (ns.clone(), key.clone()),
+        };
+        let reply = match (res, &g.commit) {
+            (Err(e), _) => Err(op_err(&e)),
+            (Ok(_), Err(e)) => Err(commit_err(e)),
+            (Ok(v), Ok(c)) => {
+                let mut j = match v {
+                    nmm_core::GroupOk::Put(st) => serde_json::json!({"ns": ns, "key": key, "put": st}),
+                    nmm_core::GroupOk::Deleted(v) => serde_json::json!({"ns": ns, "key": key, "deleted_version": v}),
+                };
+                j["seq"] = c.seq.into();
+                j["group_size"] = n.into();
+                Ok(j)
             }
-        }
-        Err(e) => {
-            for r in batch {
-                let _ = r.reply.send(Err(commit_err(&e)));
-            }
-        }
+        };
+        let _ = r.reply.send(reply);
+    }
+}
+
+/// A single operation's error inside a group commit: never published. Refusals before any work
+/// keep their status and the `rejected` label; failures after staging began are `aborted`
+/// (nothing published, safe to retry), with 507 for ENOSPC.
+fn op_err(e: &nmm_core::Error) -> WriteErr {
+    match e {
+        nmm_core::Error::Invalid(_) | nmm_core::Error::NotFound(_) => WriteErr { code: err_code(e), outcome: "rejected", msg: e.to_string() },
+        _ => commit_err(e),
     }
 }
 
@@ -538,8 +606,8 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                 c.cache_budget.limit, c.cache_budget.used, c.cache_budget.peak, c.rejected_opens, c.writer_budget.limit, c.writer_budget.peak
             );
             s += &format!(
-                "nmm_http_queue_depth {}\nnmm_http_queue_peak {}\nnmm_http_rejected_overload_total {}\nnmm_http_rejected_deadline_total {}\nnmm_http_rejected_busy_total {}\n",
-                g(&m.queue_depth), g(&m.queue_peak), g(&m.rejected_overload), g(&m.rejected_deadline), g(&m.rejected_busy)
+                "nmm_http_queue_depth {}\nnmm_http_queue_peak {}\nnmm_http_rejected_overload_total {}\nnmm_http_rejected_deadline_total {}\nnmm_http_rejected_busy_total {}\nnmm_write_queue_depth {}\nnmm_http_rejected_write_queue_total {}\n",
+                g(&m.queue_depth), g(&m.queue_peak), g(&m.rejected_overload), g(&m.rejected_deadline), g(&m.rejected_busy), g(&ctx.write_queued), g(&m.rejected_write_queue)
             );
             let cs = ctx.server.conn_stats();
             s += &format!(
@@ -625,23 +693,31 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                         Err(e) => json_resp(err_code(&e), &serde_json::json!({"error": e.to_string()})).boxed(),
                         Ok(o) => {
                             let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
-                            let (code, off, len) = match range.as_deref().and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-')) {
-                                Some((a, b)) => {
-                                    let a: u64 = a.parse().unwrap_or(0);
-                                    let b: u64 = b.parse::<u64>().map(|b| b + 1).unwrap_or(o.size).min(o.size);
-                                    (206, a, b.saturating_sub(a))
+                            let (code, off, len) = match range.as_deref().map(|r| parse_range(r, o.size)) {
+                                None | Some(ByteRange::Full) => (200, 0, o.size),
+                                Some(ByteRange::Part(off, len)) => (206, off, len),
+                                Some(ByteRange::Unsatisfiable) => {
+                                    ctx.m.errors.fetch_add(1, Ordering::Relaxed);
+                                    return req.respond(
+                                        json_resp(416, &serde_json::json!({"error": "range not satisfiable", "size": o.size}))
+                                            .with_header(Header::from_bytes("Content-Range", format!("bytes */{}", o.size)).unwrap()),
+                                    );
                                 }
-                                None => (200, 0, o.size),
                             };
                             let body = if *m == Method::Head { Ok(Vec::new()) } else { ctx.store.read_range(&o, off, len) };
                             ctx.m.get_us.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                             match body {
                                 Ok(b) => {
                                     ctx.m.bytes_out.fetch_add(b.len() as u64, Ordering::Relaxed);
-                                    Response::from_data(b).with_status_code(code)
+                                    let r = Response::from_data(b).with_status_code(code)
                                         .with_header(Header::from_bytes("ETag", format!("\"{}\"", o.root.to_hex())).unwrap())
                                         .with_header(Header::from_bytes("X-NMM-Version", o.version.to_string()).unwrap())
-                                        .boxed()
+                                        .with_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap());
+                                    if code == 206 {
+                                        r.with_header(Header::from_bytes("Content-Range", format!("bytes {}-{}/{}", off, off + len - 1, o.size)).unwrap()).boxed()
+                                    } else {
+                                        r.boxed()
+                                    }
                                 }
                                 Err(e) => json_resp(err_code(&e), &serde_json::json!({"error": e.to_string()})).boxed(),
                             }
@@ -671,7 +747,15 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                         WriteOp::Delete { .. } => 0,
                     };
                     let (tx, rx) = mpsc::channel();
+                    // D3: at most `write_queue_max` jobs wait for the writer. A job abandoned by a
+                    // write timeout keeps its slot until the writer takes it.
+                    if ctx.write_queued.fetch_add(1, Ordering::Relaxed) >= ctx.write_queue_max {
+                        ctx.write_queued.fetch_sub(1, Ordering::Relaxed);
+                        ctx.m.rejected_write_queue.fetch_add(1, Ordering::Relaxed);
+                        return req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "overloaded: write queue full".into() }));
+                    }
                     if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx, enq: Instant::now() })).is_err() {
+                        ctx.write_queued.fetch_sub(1, Ordering::Relaxed);
                         return req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "shutting down".into() }));
                     }
                     match rx.recv_timeout(ctx.write_timeout) {
@@ -870,8 +954,10 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
     let (wtx, wrx) = mpsc::channel::<Job>();
     let commits = Arc::new(AtomicU64::new(0));
     let commit_us = Arc::new(AtomicU64::new(0));
+    let write_queued = Arc::new(AtomicU64::new(0));
     let writer = {
         let w = WriterCtx {
+            write_queued: write_queued.clone(),
             commits: commits.clone(),
             commit_us: commit_us.clone(),
             budget: budget.clone(),
@@ -895,6 +981,8 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
         max_body,
         write_timeout: limits.write_timeout,
         started: Instant::now(),
+        write_queued,
+        write_queue_max: threads.max(1) as u64,
     });
     let indexer = {
         let (s, ix, stop) = (store.clone(), index.clone(), stop.clone());
@@ -1024,4 +1112,29 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
     }
     elog!("nmm: stopped cleanly at seq {} ({} group commits)", store.seq(), commits.load(Ordering::Relaxed));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_range, ByteRange::*};
+
+    #[test]
+    fn range_header_follows_rfc_9110_single_range_semantics() {
+        assert_eq!(parse_range("bytes=0-9", 100), Part(0, 10));
+        assert_eq!(parse_range("bytes=90-", 100), Part(90, 10));
+        assert_eq!(parse_range("bytes=95-500", 100), Part(95, 5));
+        assert_eq!(parse_range("bytes=-10", 100), Part(90, 10), "suffix range is the last bytes");
+        assert_eq!(parse_range("bytes=-500", 100), Part(0, 100));
+        assert_eq!(parse_range("bytes=100-", 100), Unsatisfiable);
+        assert_eq!(parse_range("bytes=150-160", 100), Unsatisfiable);
+        assert_eq!(parse_range("bytes=-0", 100), Unsatisfiable);
+        assert_eq!(parse_range("bytes=-5", 0), Unsatisfiable);
+        assert_eq!(parse_range("bytes=0-", 0), Unsatisfiable);
+        assert_eq!(parse_range("bytes=9-3", 100), Full, "invalid range is ignored");
+        assert_eq!(parse_range("bytes=0-1,5-6", 100), Full, "multiple ranges served whole");
+        assert_eq!(parse_range("items=0-1", 100), Full);
+        assert_eq!(parse_range("bytes=x-1", 100), Full);
+        assert_eq!(parse_range("bytes=+1-2", 100), Full);
+        assert_eq!(parse_range("bytes=-", 100), Full);
+    }
 }

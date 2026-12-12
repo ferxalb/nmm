@@ -1,0 +1,10 @@
+# C-REG on 07b6cc9 tree + test facilities only (fault 'delay' action, 'store.txn.stage_chunk' point); defects unfixed
+test range_requests_follow_rfc_9110 ... FAILED
+test a_put_failing_inside_a_group_commit_aborts_alone_and_the_others_read_back_exactly ... FAILED
+test timed_out_writes_keep_their_queue_slot_and_further_writes_get_503 ... FAILED
+thread 'range_requests_follow_rfc_9110' (14324) panicked at crates/nmm-cli/tests/write_path.rs:179:5:
+  left: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+thread 'a_put_failing_inside_a_group_commit_aborts_alone_and_the_others_read_back_exactly' (14323) panicked at crates/nmm-cli/tests/write_path.rs:148:17:
+  left: 500
+thread 'timed_out_writes_keep_their_queue_slot_and_further_writes_get_503' (14325) panicked at crates/nmm-cli/tests/write_path.rs:211:5:
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.45s

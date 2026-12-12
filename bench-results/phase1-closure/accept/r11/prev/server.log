@@ -1,0 +1,3 @@
+nmm: serving /home/user/work/camp/ov on http://127.0.0.1:7815 (seq 8, index seq 8)
+nmm: shutting down: draining writes
+nmm: stopped cleanly at seq 5313 (5135 group commits)

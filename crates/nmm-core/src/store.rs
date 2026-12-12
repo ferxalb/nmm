@@ -520,6 +520,13 @@ impl Store {
     }
 
     pub fn open(backend: Arc<dyn Backend>) -> Result<Store> {
+        let s = Self::open_unloaded(backend)?;
+        s.refresh()?;
+        Ok(s)
+    }
+
+    /// Config and keys only; the catalog is not loaded.
+    fn open_unloaded(backend: Arc<dyn Backend>) -> Result<Store> {
         let cfg: StoreConfig = serde_json::from_slice(&backend.get(CONFIG_KEY)?).map_err(|e| Error::corrupt(format!("config: {e}")))?;
         if cfg.format != manifest::FORMAT {
             return Err(Error::corrupt(format!("unsupported store format {}", cfg.format)));
@@ -551,8 +558,43 @@ impl Store {
             recon: ReconcileCounters::default(),
             ckpt_cover: Mutex::new(Vec::new()),
         };
-        s.refresh()?;
         Ok(s)
+    }
+
+    /// Read-only reference scan for a store that may not open (Phase 1 closure, D1).
+    ///
+    /// `open` stops at the first record that references a chunk no earlier or same segment
+    /// holds, so it names only one affected object. This scan applies the newest valid manifest
+    /// segment by segment, exactly as `open` does but without a checkpoint, and reports
+    /// **every** such reference. It writes nothing.
+    pub fn scan_references(backend: Arc<dyn Backend>) -> Result<ReferenceScan> {
+        let s = Self::open_unloaded(backend)?;
+        let (m, _) = manifest::load_latest(&*s.backend)?;
+        let mut known = crate::hash::IdSet::default();
+        let mut out = ReferenceScan { manifest_seq: m.seq, segments: m.segments.len() as u64, ..Default::default() };
+        for r in &m.segments {
+            let key = segment::segment_key(&r.id);
+            let f = match s.read_footer(&key, &r.id) {
+                Ok(f) => f,
+                Err(e) => {
+                    out.unreadable_segments.push(format!("{key}: {e}"));
+                    continue;
+                }
+            };
+            for e in &f.entries {
+                known.insert(e.id);
+            }
+            for rec in record::decode(&f.records)? {
+                if let Record::Put(p) = rec {
+                    out.put_records += 1;
+                    let missing = p.chunks.iter().filter(|c| !known.contains(&c.id)).count() as u64;
+                    if missing > 0 {
+                        out.dangling.push(DanglingRef { ns: p.ns, key: p.key, version: p.version, seq: p.orig_seq.unwrap_or(r.seq), missing_chunks: missing, chunks: p.chunks.len() as u64 });
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Effective (chunking, zstd level, group bytes) for a namespace.
@@ -1987,7 +2029,7 @@ impl Store {
         // publication whose outcome is unknown must be resolved first.
         self.reconcile()?;
         Ok(Txn { store: self, seg: None, seg_index: 0, sealed: Vec::new(), pending: IdMap::default(), records: Vec::new(),
-            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new(), first_upload: None })
+            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new(), first_upload: None, poisoned: None })
     }
 
     // ---------------------------------------------------------------- verify & stats
@@ -1995,7 +2037,12 @@ impl Store {
     pub fn verify(&self, deep: bool) -> Result<VerifyReport> {
         let man_segs = self.state.read().unwrap().manifest.segments.clone();
         let mut rep = VerifyReport { manifest_seq: self.seq(), segments: man_segs.len() as u64, ..Default::default() };
-        let results: Vec<Result<(u64, u64, u64)>> = man_segs
+        // Phase 1 closure (D1): deep verify also checks that the catalog's location of every
+        // chunk a retained object references is an entry, with the same id, of a verified footer
+        // of a live manifest segment. Before, a live process whose in-memory catalog held a
+        // wrong location (left by a failed operation of a committed group) verified clean.
+        type FooterIndex = Vec<(u64, u32, Hash32)>;
+        let results: Vec<Result<(u64, u64, u64, String, FooterIndex)>> = man_segs
             .par_iter()
             .map(|r| {
                 let key = segment::segment_key(&r.id);
@@ -2035,18 +2082,28 @@ impl Store {
                         ub += e.ulen as u64;
                     }
                 }
-                Ok((n, ub, f.file_len))
+                let idx: FooterIndex = if deep {
+                    let mut v: FooterIndex = f.entries.iter().map(|e| (e.off, e.inner, e.id)).collect();
+                    v.sort_unstable_by_key(|x| (x.0, x.1));
+                    v
+                } else {
+                    Vec::new()
+                };
+                Ok((n, ub, f.file_len, key, idx))
             })
             .collect();
+        let mut footers: HashMap<String, FooterIndex> = HashMap::new();
         for r in results {
             match r {
-                Ok((n, ub, _)) => {
+                Ok((n, ub, _, key, idx)) => {
                     rep.chunks_verified += n;
                     rep.bytes_verified += ub;
+                    footers.insert(key, idx);
                 }
                 Err(e) => rep.errors.push(e.to_string()),
             }
         }
+        let mut seen_loc = crate::hash::IdSet::default();
         // Object-level invariants: every referenced chunk exists; roots recompute.
         let st = self.state.read().unwrap();
         for m in st.objects.values() {
@@ -2058,7 +2115,20 @@ impl Store {
                 let mut h = self.keys.object_hasher();
                 for c in o.chunks.iter() {
                     match st.chunks.get(&c.id) {
-                        Some(l) if l.ulen == c.len => {}
+                        Some(l) if l.ulen == c.len => {
+                            if deep && seen_loc.insert(c.id) {
+                                let seg = &st.segs[l.seg as usize];
+                                let ok = footers.get(&**seg).is_some_and(|idx| {
+                                    idx.binary_search_by_key(&(l.off, l.inner), |x| (x.0, x.1)).is_ok_and(|i| idx[i].2 == c.id)
+                                });
+                                // A segment whose footer failed verification is already an error.
+                                if !ok && footers.contains_key(&**seg) {
+                                    rep.errors.push(format!("{}/{} v{}: catalog location of chunk {:?} ({seg}@{}+{}) is not in that segment's footer", o.ns, o.key, o.version, c.id, l.off, l.inner));
+                                } else if !ok && !man_segs.iter().any(|r| segment::segment_key(&r.id) == **seg) {
+                                    rep.errors.push(format!("{}/{} v{}: chunk {:?} is located in {seg}, which is not a live manifest segment", o.ns, o.key, o.version, c.id));
+                                }
+                            }
+                        }
                         _ => rep.errors.push(format!("{}/{} v{}: bad chunk ref {:?}", o.ns, o.key, o.version, c.id)),
                     }
                     h.push(&c.id, c.len);
@@ -2187,6 +2257,27 @@ pub struct VerifyReport {
     pub warnings: Vec<String>,
 }
 
+/// Result of [`Store::scan_references`].
+#[derive(Debug, Default, Serialize)]
+pub struct ReferenceScan {
+    pub manifest_seq: u64,
+    pub segments: u64,
+    pub put_records: u64,
+    pub unreadable_segments: Vec<String>,
+    /// Every object version that references a chunk absent from the segments before it.
+    pub dangling: Vec<DanglingRef>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct DanglingRef {
+    pub ns: String,
+    pub key: String,
+    pub version: u64,
+    pub seq: u64,
+    pub missing_chunks: u64,
+    pub chunks: u64,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct StoreStats {
     pub manifest_seq: u64,
@@ -2224,6 +2315,111 @@ struct PendingLoc {
 }
 
 /// One in-memory object for [`Txn::put_batch`].
+/// One operation of a group commit ([`Store::commit_group`]).
+pub enum GroupOp<'a> {
+    Put { ns: &'a str, key: &'a str, data: &'a [u8], meta: Vec<(String, String)> },
+    /// Delete the latest version; `NotFound` if the key has no live committed version.
+    Delete { ns: &'a str, key: &'a str },
+}
+
+/// A successful operation of a group commit; it is published iff the group's commit is `Ok`.
+#[derive(Debug, Clone)]
+pub enum GroupOk {
+    Put(PutStats),
+    Deleted(u64),
+}
+
+/// Result of [`Store::commit_group`].
+#[derive(Debug)]
+pub struct GroupResult {
+    /// Per operation, in input order. An `Err` is never published (whatever `commit` says).
+    pub ops: Vec<Result<GroupOk>>,
+    /// The group's publication. On `Err`, no `Ok` operation above is published either, except
+    /// that `Indeterminate` leaves them unknown until reconciled.
+    pub commit: Result<CommitInfo>,
+    /// Transactions started: 1 when no operation failed after staging began.
+    pub attempts: u32,
+}
+
+impl Store {
+    /// Group commit with per-operation isolation (Phase 1 closure, invariant S-T1).
+    ///
+    /// All operations are staged into one transaction and published by one manifest. An
+    /// operation that fails before staging (invalid key, missing key for a delete) is reported
+    /// and the transaction continues. An operation that fails *after* staging began (I/O error,
+    /// a segment that could not be published, ENOSPC) poisons the transaction: the open segment
+    /// writer, the sealed segments and the staged-chunk map may all hold state that only that
+    /// operation's failure explains, and earlier operations may have staged chunks into a
+    /// segment that is now lost. The transaction is therefore dropped (nothing published), the
+    /// failed operation is excluded with its error, and the remaining operations are staged
+    /// again from scratch in a fresh transaction. No operation ever sees another operation's
+    /// staged chunks, deduplication entries or versions from a failed attempt.
+    ///
+    /// At most `max_attempts` transactions are started; when they are exhausted the remaining
+    /// operations are answered `Aborted`. The success path stages each operation exactly once
+    /// and copies nothing.
+    pub fn commit_group(&self, ops: &[GroupOp<'_>], max_attempts: u32) -> GroupResult {
+        let n = ops.len();
+        let mut failed: Vec<Option<Error>> = (0..n).map(|_| None).collect();
+        let mut attempts = 0u32;
+        while attempts < max_attempts.max(1) {
+            attempts += 1;
+            let mut tx = match self.begin() {
+                Ok(t) => t,
+                Err(e) => return Self::group_result(failed, Vec::new(), Err(e), attempts),
+            };
+            let mut oks: Vec<Option<GroupOk>> = (0..n).map(|_| None).collect();
+            let mut poisoned = false;
+            for (i, op) in ops.iter().enumerate() {
+                if failed[i].is_some() {
+                    continue;
+                }
+                let r = match op {
+                    GroupOp::Put { ns, key, data, meta } => tx.put_bytes(ns, key, data, meta.clone()).map(GroupOk::Put),
+                    GroupOp::Delete { ns, key } => match self.head(ns, key, Selector::Latest) {
+                        Ok(_) => tx.delete(ns, key).map(GroupOk::Deleted),
+                        Err(e) => Err(e),
+                    },
+                };
+                match r {
+                    Ok(v) => oks[i] = Some(v),
+                    Err(e) => {
+                        failed[i] = Some(e);
+                        if tx.is_poisoned() {
+                            poisoned = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if poisoned {
+                drop(tx); // nothing published; retry the others from scratch
+                continue;
+            }
+            let commit = tx.commit();
+            return Self::group_result(failed, oks, commit, attempts);
+        }
+        for f in failed.iter_mut().filter(|f| f.is_none()) {
+            *f = Some(Error::Aborted("group commit: retry budget exhausted after failed operations; nothing was published".into()));
+        }
+        Self::group_result(failed, Vec::new(), Err(Error::Aborted("group commit: retry budget exhausted".into())), attempts)
+    }
+
+    fn group_result(failed: Vec<Option<Error>>, mut oks: Vec<Option<GroupOk>>, commit: Result<CommitInfo>, attempts: u32) -> GroupResult {
+        oks.resize_with(failed.len(), || None);
+        let ops = failed
+            .into_iter()
+            .zip(oks)
+            .map(|(f, o)| match (f, o) {
+                (Some(e), _) => Err(e),
+                (None, Some(v)) => Ok(v),
+                (None, None) => Err(Error::Aborted("group commit: not staged; nothing was published".into())),
+            })
+            .collect();
+        GroupResult { ops, commit, attempts }
+    }
+}
+
 pub struct BatchItem<'a> {
     pub key: &'a str,
     pub data: &'a [u8],
@@ -2241,6 +2437,11 @@ pub struct Txn<'a> {
     scratch: Vec<(usize, usize)>,
     window: Vec<u8>,
     first_upload: Option<std::time::Instant>,
+    /// Phase 1 closure (D1): set when an operation failed after it began staging data. The
+    /// staged chunk map, the open segment writer and the sealed list may then disagree (a frame
+    /// half-written, a segment that was never published), so every later operation and `commit`
+    /// return `Aborted` and nothing of this transaction is ever published.
+    poisoned: Option<String>,
 }
 
 impl Drop for Txn<'_> {
@@ -2252,6 +2453,23 @@ impl Drop for Txn<'_> {
 }
 
 impl<'a> Txn<'a> {
+    fn check_poisoned(&self) -> Result<()> {
+        match &self.poisoned {
+            Some(why) => Err(Error::Aborted(format!("transaction poisoned by an earlier failed operation ({why}); nothing was published, retry in a new transaction"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Record a failure that happened after staging began (D1).
+    fn poison<T>(&mut self, r: Result<T>) -> Result<T> {
+        if let Err(e) = &r {
+            if self.poisoned.is_none() {
+                self.poisoned = Some(e.to_string());
+            }
+        }
+        r
+    }
+
     fn version_for(&mut self, ns: &str, key: &str) -> u64 {
         let k = (ns.to_string(), key.to_string());
         let v = match self.next_version.get(&k) {
@@ -2290,9 +2508,19 @@ impl<'a> Txn<'a> {
 
     /// Store `src` as the next version of `ns/key`. Memory is bounded by the chunker window
     /// (16 MiB) plus compressed output of one batch, independent of object size.
+    ///
+    /// An invalid namespace or key is refused before any work and leaves the transaction usable.
+    /// Any later failure (I/O, a segment that cannot be published) poisons the transaction: see
+    /// [`Txn::commit`].
     pub fn put(&mut self, ns: &str, key: &str, src: &mut dyn Read, meta: Vec<(String, String)>) -> Result<PutStats> {
         keys::validate_ns(ns)?;
         keys::validate_key(key)?;
+        self.check_poisoned()?;
+        let r = self.put_staged(ns, key, src, meta);
+        self.poison(r)
+    }
+
+    fn put_staged(&mut self, ns: &str, key: &str, src: &mut dyn Read, meta: Vec<(String, String)>) -> Result<PutStats> {
         let store: &'a Store = self.store;
         let (chunk_params, level, _) = store.policy(ns);
         let cfg = &store.cfg;
@@ -2334,6 +2562,7 @@ impl<'a> Txn<'a> {
                 let (s, l) = batch[i];
                 let data: &[u8] = if c == Codec::Raw { &chunker.buf[s..s + l] } else { &payload };
                 let seg_local = self.seg_index;
+                crate::fault::hit("store.txn.stage_chunk")?;
                 let w = self.writer()?;
                 let off = w.append(ids[i], c, data, l as u32)?;
                 let full = w.frame_bytes() >= cfg.segment_target;
@@ -2382,6 +2611,12 @@ impl<'a> Txn<'a> {
         for it in items {
             keys::validate_key(it.key)?;
         }
+        self.check_poisoned()?;
+        let r = self.put_batch_staged(ns, items);
+        self.poison(r)
+    }
+
+    fn put_batch_staged(&mut self, ns: &str, items: &[BatchItem<'_>]) -> Result<Vec<PutStats>> {
         let store: &'a Store = self.store;
         let (params, level, group_bytes) = store.policy(ns);
         let probe = store.cfg.entropy_probe;
@@ -2575,6 +2810,7 @@ impl<'a> Txn<'a> {
     pub fn delete(&mut self, ns: &str, key: &str) -> Result<u64> {
         keys::validate_ns(ns)?;
         keys::validate_key(key)?;
+        self.check_poisoned()?;
         let v = self.version_for(ns, key);
         self.records.push(Record::Delete { ns: ns.into(), key: key.into(), version: v, ts_ms: now_ms(), orig_seq: None });
         Ok(v)
@@ -2583,6 +2819,7 @@ impl<'a> Txn<'a> {
     /// Name the state as of the commit preceding this transaction (O(1), no data copied).
     pub fn snapshot(&mut self, name: &str) -> Result<()> {
         keys::validate_ns(name)?;
+        self.check_poisoned()?;
         self.records.push(Record::Snapshot { name: name.into(), seq: self.store.seq(), ts_ms: now_ms() });
         Ok(())
     }
@@ -2591,8 +2828,18 @@ impl<'a> Txn<'a> {
         self.records.is_empty()
     }
 
+    /// Whether an earlier operation failed after staging began; such a transaction can only be
+    /// dropped (D1).
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.is_some()
+    }
+
     /// Durably commit. Returns only after the manifest is published (see module docs).
+    ///
+    /// A poisoned transaction (an operation failed after staging began) returns `Aborted` and
+    /// publishes nothing (Phase 1 closure, D1).
     pub fn commit(mut self) -> Result<CommitInfo> {
+        self.check_poisoned()?;
         if self.records.is_empty() && self.seg.is_none() && self.sealed.is_empty() {
             return Ok(CommitInfo { seq: self.store.seq(), ..Default::default() });
         }

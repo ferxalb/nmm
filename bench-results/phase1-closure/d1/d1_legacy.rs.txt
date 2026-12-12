@@ -1,0 +1,44 @@
+//! Phase 1 closure diagnostic (not committed to the old tree): what the D1 defect leaves behind.
+use nmm_core::chunker::ChunkParams;
+use nmm_core::fault::{self, Action, Rule};
+use nmm_core::store::{Selector, Store, StoreConfig};
+use rand::{RngCore, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+
+#[test]
+fn d1_legacy_effects() {
+    let keep = std::path::PathBuf::from("/home/user/work/d1-legacy-store");
+    let _ = std::fs::remove_dir_all(&keep);
+    std::fs::create_dir_all(&keep).unwrap();
+    struct D(std::path::PathBuf);
+    impl D { fn path(&self) -> &std::path::Path { &self.0 } }
+    let d = D(keep);
+    let cfg = StoreConfig { chunk: ChunkParams { min: 1024, avg: 4096, max: 16384 }, segment_target: 256 << 10, ..Default::default() };
+    Store::init_local(d.path(), cfg).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let mut big = vec![0u8; 700_000];
+    ChaCha8Rng::seed_from_u64(77).fill_bytes(&mut big);
+    let mut t = s.begin().unwrap();
+    let a = fault::scoped(vec![Rule { point: "backend.put_file.before_rename".into(), nth: 1, action: Action::Eio }], || t.put_bytes("ns", "a", &big, vec![]));
+    println!("STEP1 failed put a: {}", a.is_err());
+    let b = t.put_bytes("ns", "b", &big, vec![]);
+    println!("STEP2 later put b ok: {}", b.is_ok());
+    let c = t.commit();
+    println!("STEP3 commit acknowledged: {:?}", c.as_ref().map(|c| c.seq));
+    println!("STEP4 live read b: {:?}", s.get_bytes("ns", "b", Selector::Latest).map(|x| x == big).map_err(|e| e.to_string()));
+    let v = s.verify(true).unwrap();
+    println!("STEP5 live deep verify errors: {} {:?}", v.errors.len(), v.errors.iter().take(2).collect::<Vec<_>>());
+    // propagation: a later transaction deduplicates against the corrupted in-memory catalog
+    let mut small = big[..200_000].to_vec();
+    small.extend_from_slice(b"tail");
+    let mut t = s.begin().unwrap();
+    let r = t.put_bytes("ns", "c", &small, vec![]).map(|st| (st.new_chunks, st.chunks));
+    let c2 = t.commit();
+    println!("STEP6 later txn put c (new_chunks, chunks) {:?} commit {:?}", r, c2.as_ref().map(|c| c.seq));
+    println!("STEP7 live read c: {:?}", s.get_bytes("ns", "c", Selector::Latest).map(|x| x == small).map_err(|e| e.to_string()));
+    drop(s);
+    match Store::open_local(d.path()) {
+        Ok(s2) => println!("STEP8 reopen OK; read b {:?}", s2.get_bytes("ns", "b", Selector::Latest).map(|x| x == big).map_err(|e| e.to_string())),
+        Err(e) => println!("STEP8 reopen FAILED: {e}"),
+    }
+}

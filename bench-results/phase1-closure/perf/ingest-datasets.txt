@@ -1,0 +1,3 @@
+{"dir": "bench-data/trajs_extra", "files": 20010, "bytes": 1345200064, "manifest_sha256": "fd9e1929377fe29f96c55d7370f7c25a2820dcf109329f1d8b7b52a110800c06"}
+{"dir": "bench-data/scale/nebius5_11", "files": 46686, "bytes": 3126568357, "manifest_sha256": "e0c6c8313260a9f960c63a776fd00948c2c483126ac956ac9add16168c3053ae"}
+{"dir": "bench-data/source", "files": 18163, "bytes": 461348149, "manifest_sha256": "24bffcf6e47e4fe57fc8f9aa6aeba004d46228219d476f5a5606402e7eeef6b4"}

@@ -1,30 +1,84 @@
-# External validation handoff (Phase 1.6)
+# External validation handoff (updated at Phase 1 closure)
 
-Phase 1.6 closes the local work that can be done in this environment. The items below need
-infrastructure, credentials or hardware that this environment does not have. Until each one has
-run and passed, **production readiness stays NO-GO** (PHASE1.6_PLAN.md §6;
-[ACCEPTANCE_CONTRACT.md](ACCEPTANCE_CONTRACT.md) §1). Nothing in this
-document is a result.
+> **Updated 2026-12-12 (Phase 1 closure, [ADR-0002](adr/ADR-0002-phase1-closure-hardening.md)).**
+> The closure fixed an acknowledged-write loss (D1) and two smaller defects. That replaces the
+> frozen candidate, so **every external item below runs on the closure candidate**, not on
+> `87ecf72`. A minimal runbook for macOS and Cloudflare R2 is in §0. The Phase 1.6 text below is
+> otherwise kept, with only the binary references changed.
+
+The items below need infrastructure, credentials or hardware that this environment does not
+have. Until each one has run and passed, **production readiness stays NO-GO**
+([ACCEPTANCE_CONTRACT.md](ACCEPTANCE_CONTRACT.md) §1). Nothing in this document is a result.
 
 ## Inputs common to every item
 
-- **Binary:** final candidate `87ecf72`, `cargo build --release` with rustc 1.99.0
-  (`rust-toolchain.toml`), x86_64-unknown-linux-gnu. Expected sha256 on the Phase 1.6 host:
-  `ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac`. Release builds embed
-  absolute paths, so a build at a different path gives a different hash (Phase 1.6 found that
-  the Phase 1.5 baseline hash did not reproduce for this reason). Build at `/home/user/nmm`, or
-  record the hash you get together with the commit.
-- **Datasets:** `bench/fetch-datasets.sh`, then check them against
-  `bench-results/p1.5/datasets-verify.txt` (Phase 1.6 found 8/8 equal).
+- **Binary:** closure candidate, the `crates/` tree of commit `e588f57` (later closure commits
+  change only docs and bench scripts). Built with `cargo build --release`, rustc 1.99.0
+  (`rust-toolchain.toml`), x86_64-unknown-linux-gnu. Expected sha256 when built at
+  `/home/user/nmm`:
+  `1f0da36638f242dd00d300932e86d419b33ce12a4412a70994ef585b43220428`. Release builds embed
+  absolute paths, so a build at another path gives another hash. Record the hash you get
+  together with the commit. The previous candidate `87ecf72` (`ac1ace25…12ac`) has defect D1
+  (PHASE1_CLOSURE.md §0) and must not be used for new external evidence.
+- **Datasets:** `bench/p12/fetch_p12.sh all 0 11` plus the extractors listed in
+  `bench-results/p1.2/datasets.json`. Check every corpus with `bench/p12/dataset_manifest.py`
+  against `bench-results/p1.6/datasets-verify.txt`. The `source` corpus is the exception: the
+  closure could not reproduce it (PHASE1_CLOSURE_PLAN.md A3). Record its manifest hash, and use
+  the same tree for both arms.
 - **Behaviour that differs from Phase 1.5:** split-phase merges, the uncovered-segment
   checkpoint rule, the 1 s index batching window and the canonical tie order
   (ARCHITECTURE.md §16). Index freshness is ≤ about 1.1 s by design (G-FRESH). A search right
   after a PUT can miss the new document for up to that window.
+- **Behaviour that differs from Phase 1.6 (closure, ARCHITECTURE.md §17):**
+  - a PUT that fails inside a group commit is answered alone (`X-NMM-Outcome: aborted` or
+    `rejected`), and the other PUTs of the group are committed;
+  - writes beyond `--threads` queued jobs get 503 `rejected` with `Retry-After: 1`;
+  - `Range` follows RFC 9110 (suffix ranges, 416);
+  - `nmm verify` exits 2 and lists every object version with missing chunks when a store does
+    not open.
+
+## 0. Minimal external runbook (macOS and Cloudflare R2)
+
+This is the smallest run that turns PORT and REMOTE from NOT-RUN/BLOCKED into a recorded
+result. It does not replace V1, power-loss testing or B2.
+
+**macOS (Apple silicon or x86_64), about 30 min.**
+
+1. Install rustup. `rust-toolchain.toml` selects 1.99.0.
+2. `git checkout <closure commit> && cargo build --release`. Record `shasum -a 256 target/release/nmm`
+   and `uname -a`.
+3. `cargo test --workspace --release 2>&1 | tee macos-tests.txt`. Expected: every test passes.
+   Tests that rely on Linux-only facilities (`/proc`, `fallocate`, tmpfs) must be reported by
+   name if they fail or are skipped. Do not edit them to pass.
+4. `NMM_MODEL_SEEDS=1000 cargo test -p nmm-core --release --test model -- --nocapture | tail -5`.
+5. Smoke test the binary:
+   `NMM_STORE=/tmp/s ./target/release/nmm init && ./target/release/nmm put demo README.md && ./target/release/nmm verify`
+   (verify is deep by default).
+6. Report: the commit, binary hash, OS version, filesystem (APFS case-insensitive by default),
+   `macos-tests.txt`, and every failure with its output.
+
+**Cloudflare R2, about 20 min, one dedicated bucket.**
+
+1. Create a bucket used only for this test, and an API token scoped to that bucket alone
+   (Object Read & Write). Never use a production bucket.
+2. Export the variables listed at the top of `crates/nmm-core/tests/s3_real.rs`:
+   `NMM_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com`, `NMM_S3_BUCKET`,
+   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Every test writes under a random
+   `nmm-test-…/` prefix and deletes it afterwards. Then
+   run `NMM_S3_REAL_TESTS=1 cargo test -p nmm-core --test s3_real --release -- --nocapture 2>&1 | tee r2-tests.txt`.
+3. Expected: every test passes, including the conditional-create and reconcile cases. The
+   ambiguous-outcome cases (P-1) must end Ok, Aborted or Indeterminate, never as a lost
+   acknowledged write.
+4. Optional, needs a remote-backed `serve`: §2 step 2 below (SIGKILL between merge upload and
+   publication).
+5. Report: the bucket region, the run time, `r2-tests.txt`, and the bucket listing after the
+   run, which shows any orphan objects left behind.
+6. Delete the bucket and revoke the token afterwards.
 
 ## 1. V1, 24 h endurance (DEFERRED — EXTERNAL VALIDATION REQUIRED)
 
 Procedure, criteria and the reporting template: [V1_ENDURANCE_HANDOFF.md](V1_ENDURANCE_HANDOFF.md).
-Use the Phase 1.6 binary above in place of the Phase 1.5 one. One expectation changes: Phase 1.5
+Use the closure binary above in place of the Phase 1.5 one. One expectation changes: Phase 1.5
 expected V5 hit-list differences after the soak (71/280). On the Phase 1.6 candidate V5 measured
 **0/280** (`bench-results/p1.6/accept/v5.json`). Any difference after the soak is therefore
 **unexplained** unless it is diagnosed. Run `bench/p16/v5_diag.py`, which classifies each
@@ -70,10 +124,14 @@ observations. Do not rerun individual repetitions.
 The external campaign must freeze its protocol before its first measurement, and must follow
 these constraints:
 
-- **Binaries.** Frozen candidate `87ecf72` against the Phase 1.4 baseline `e8eeafa`. Both are
+- **Binaries.** The closure candidate (inputs above) against the Phase 1.4 baseline `e8eeafa`. Both are
   built on the campaign host, and their hashes are recorded.
 - **Store copies.** Separate copies of the same scale store for each binary, as
-  `bench/p14/churn_reps.sh` requires.
+  `bench/p14/churn_reps.sh` requires. Build both copies before the campaign. Do not measure a
+  store immediately after building it (closure finding M1, PHASE1_CLOSURE.md §0.3).
+- **Reference server.** `churn_reps.sh` by default runs an extra `--reference` server after
+  candidate reps only (M1). The protocol must state, before the first run, whether it uses
+  `REFERENCE=cand` (the historical method) or `REFERENCE=none`/`both` (symmetric).
 - **Two preregistered conditions, each reported:**
   - **warm cache**: `churn_reps.sh` without `DROP_CACHES`. This is the Phase 1.3–1.6 method.
     Whether a warm-up run that is not counted precedes the measured reps must be stated in the

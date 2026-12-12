@@ -1,0 +1,1 @@
+{"bin_sha256": "ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac", "store": "/home/user/work/camp/v6st", "collector": "default", "queries": 1200, "hits_sha256": "55ade10ac637d6475870a7dbfb07485268d374ee3c60d4f6bca0cef159739d99"}

@@ -1,0 +1,4 @@
+1f0da36638f242dd00d300932e86d419b33ce12a4412a70994ef585b43220428  /home/user/bins/nmm-cand
+ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac  /home/user/bins/nmm-87ecf72
+rustc 1.99.0 (b940084d7 2026-09-28)
+candidate commit e588f57 (crates/ frozen), built at /home/user/nmm with cargo build --release

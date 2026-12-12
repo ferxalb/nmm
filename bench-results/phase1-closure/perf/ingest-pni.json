@@ -1,0 +1,1 @@
+{"file": "bench-results/phase1-closure/perf/ingest.jsonl", "path": "total_wall_s", "stat": "median", "reps": 5, "base": [27.5181, 28.5867, 27.0697, 26.9728, 27.1774], "cand": [29.0965, 29.142, 28.4228, 26.0044, 26.7527], "ratio": 1.0458, "ci95": [0.9641, 1.0574], "resamples": 10000, "seed": 15, "margin_upper": 1.1, "verdict": "PASS"}

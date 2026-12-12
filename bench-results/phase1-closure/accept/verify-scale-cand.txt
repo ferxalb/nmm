@@ -1,0 +1,7 @@
+manifest seq 8: 44 segments, 172299 object versions, 251982 chunks (12.97 GiB) decoded and re-hashed in 3.87s
+warning: checkpoint ignored, scanning segment footers: not found: no checkpoint
+OK
+
+real	0m4.138s
+user	0m9.845s
+sys	0m1.054s

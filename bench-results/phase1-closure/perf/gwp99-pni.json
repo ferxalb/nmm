@@ -1,0 +1,1 @@
+{"file": "bench-results/phase1-closure/perf/gwp99.jsonl", "path": "lat_p99_ms", "stat": "median", "reps": 5, "base": [4.381, 3.594, 4.046, 3.392, 4.111], "cand": [3.342, 3.884, 4.063, 3.775, 3.566], "ratio": 0.933, "ci95": [0.7628, 1.1129], "resamples": 10000, "seed": 15, "margin_upper": 1.1, "verdict": "FAIL"}

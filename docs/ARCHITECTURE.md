@@ -561,3 +561,54 @@ Clients must not rely on the pre-1.6 equal-score order. Changing this order agai
 new ADR. The acceptance criterion that enforces this contract is V6′
 ([ACCEPTANCE_CONTRACT.md](ACCEPTANCE_CONTRACT.md) §2, §4).
 
+
+## 17. Phase 1 closure changes (see PHASE1_CLOSURE_PLAN.md, PHASE1_CLOSURE.md §0, INVARIANTS.md)
+
+### 17.1 Group commit with per-operation isolation (D1, P0)
+
+`nmm serve` stages every write of a batch into one transaction. Before the closure, an operation
+that failed partway was reported, and the batch still committed. That is safe only when the
+failure happens before any staging. A failure after staging can leave stale state in three
+places:
+- the transaction's staged-chunk map (`pending`);
+- its open segment writer (a half-written frame);
+- its sealed list (a segment sealed mid-PUT whose upload failed, together with the frames of
+  earlier operations that were already in it).
+
+Later operations deduplicated against `pending`. Their acknowledged objects then referenced
+chunks that no durable segment held.
+
+Now:
+- `Txn` records the first failure after staging began (`poisoned`). It refuses every later
+  operation and its own `commit` with `Aborted`.
+- `Store::commit_group(ops, max_attempts)` is the batch API. A poisoned transaction is dropped,
+  the failed operation is excluded with its error, and the remaining operations are staged again
+  in a fresh transaction, which starts with fresh staging, versions and segment writer. This is a
+  replay of the inputs; no transaction is cloned. The requests' bodies are already held by the
+  batch, so the success path does exactly the work it did before.
+
+Rejected alternatives:
+- **Per-operation savepoints** (undo of `pending` entries and writer truncation). The earlier
+  operations' frames in a segment whose upload failed are lost. A savepoint cannot restore them
+  without rewriting those operations, which is a replay anyway, but with more state to get right.
+- **Poison and fail the whole batch.** Safe, but it turns one bad request into a failure of up to
+  4,096 unrelated ones.
+
+### 17.2 Deep verify and the reference scan
+
+`verify(deep)` now cross-checks catalog locations against footers (S-B2). A store damaged by D1
+does not open. `nmm verify` then falls back to `Store::scan_references`, which applies the newest
+manifest segment by segment, as `open` does, and lists every object version with missing chunks.
+
+### 17.3 HTTP
+
+- Single-range `Range` follows RFC 9110 (H-5).
+- The write queue is bounded by the worker count, including timed-out jobs (H-4).
+
+### 17.4 Test facilities
+
+These change nothing unless configured:
+- the `NMM_FAULT` action `delay<ms>`;
+- the fault point `store.txn.stage_chunk`;
+- `NMM_INDEX_CKPT_TAIL=min,max`, which sets the side-checkpoint policy, so that crash campaigns
+  reach `index.ckpt.*` at high hit counts.

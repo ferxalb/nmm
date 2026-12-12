@@ -1,10 +1,32 @@
 # NMM — Phase 1 closure report
 
-> **Updated after Phase 1.6 (2026-12-11).** Phase 1.6 (Deterministic Core & Bounded
-> Maintenance, [PHASE1.6.md](PHASE1.6.md)) is the current closure state. Section 0 below gives
-> the current verdicts. Sections 1–6 are the Phase 1.5 closure, kept unchanged as history.
+> **Updated at the Phase 1 closure (2026-12-12, [ADR-0002](adr/ADR-0002-phase1-closure-hardening.md)).**
+> Section 0 is the current state. Section 0.H (the former §0 and §0.1, Phase 1.6) and sections
+> 1–6 (Phase 1.5) are kept unchanged as history.
 
-## 0. Current closure state (Phase 1.6)
+## 0. Current closure state (Phase 1 closure)
+
+**Final candidate:** the `crates/` tree of `e588f57`, binary sha256
+`1f0da36638f242dd00d300932e86d419b33ce12a4412a70994ef585b43220428` (rustc 1.99.0, built at
+`/home/user/nmm`). It replaces `87ecf72`, which has defect D1: an acknowledged-write loss when a
+PUT fails inside a group commit. Full report: [PHASE1_CLOSURE_REPORT.md](PHASE1_CLOSURE_REPORT.md).
+Matrix: `bench-results/phase1-closure/acceptance.json`. Plan:
+[PHASE1_CLOSURE_PLAN.md](PHASE1_CLOSURE_PLAN.md).
+
+| Verdict | Status |
+|---|---|
+| Local engineering closure | **INCOMPLETE**: the A4 write-latency guard vs `87ecf72` failed (p99 1.060 [0.923, 1.113]; cause not identified). Everything else passed, including the 10,000-seed model |
+| Local core acceptance (contract §1) | **NOT GO — PENDING EXTERNAL VALIDATION (B2)** |
+| Phase 2 engineering readiness | **NO-GO** until the guard result is attributed or the owner decides |
+| Research Preview readiness | **NOT READY** (same condition) |
+| Production readiness | **NO-GO** |
+
+Fixed: D1 (P0, per-operation isolation in group commits, S-T1), D2 (HTTP `Range`) and D3 (write
+queue bound). Added detection for stores damaged by D1: `nmm verify` reference scan, and the
+catalog/footer check in deep verify (S-B2).
+
+### 0.H Phase 1.6 closure state (history)
+
 
 **Final candidate:** commit `87ecf72`, binary sha256
 `ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac` (rustc 1.99.0,

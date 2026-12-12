@@ -36,6 +36,153 @@
 
 ---
 
+## Session 10 — 2026-12-12 — Phase 1 closure: final local hardening and verification
+
+- **Branch:** `claude/gallant-mendel-mw99ku`, PR #8. **Start:** `07b6cc9`, which reproduces
+  `87ecf72` bit for bit.
+- **Goal:** the owner's brief "Phase 1 Closure — Final Local Hardening & Verification": find and
+  fix demonstrated defects, strengthen failure coverage, run a real-data campaign and a
+  stability run, and give five separate verdicts. The owner later made the reproduced
+  acknowledged-write loss a P0 release blocker with an explicit isolation directive.
+- **Records:**
+  - [PHASE1_CLOSURE_PLAN.md](PHASE1_CLOSURE_PLAN.md) (frozen; amendments A1–A4);
+  - [ADR-0002](adr/ADR-0002-phase1-closure-hardening.md);
+  - [PHASE1_CLOSURE_REPORT.md](PHASE1_CLOSURE_REPORT.md);
+  - [PHASE1_CLOSURE.md](PHASE1_CLOSURE.md) §0;
+  - ARCHITECTURE.md §17; INVARIANTS.md (S-T1, S-B2, H-4, H-5);
+  - `bench-results/phase1-closure/acceptance.json`.
+- **Final candidate:** `crates/` of `e588f57`, sha256 `1f0da366…0428`.
+
+### Timeline of events
+
+**S10-E01 · DECISION.** The plan was frozen before any production change. ADR-0002 reopens code
+changes for demonstrated defects only; every ADR-0001 decision stands.
+
+**S10-E02 · ERROR (pre-existing, P0) [measured].** D1: `serve` stages a whole batch in one
+transaction. A PUT failing after staging left `pending` chunks, a half frame or a lost sealed
+segment behind; later PUTs deduplicated against them and were acknowledged with dangling
+references.
+- Detection: a new store test failed on `07b6cc9` with `content hash mismatch` after an
+  acknowledged commit.
+- Measured on the old tree: the damage spreads to later transactions, in-process deep verify
+  reports 0 errors, and the store no longer opens (`d1/legacy-effects.txt`).
+- Over HTTP, an acknowledged 70 MiB PUT reads back 500 (`d1/creg-write_path-on-07b6cc9.txt`).
+- Why it escaped: no campaign sealed a segment mid-batch, and the model never failed one operation
+  of several in a transaction.
+
+**S10-E03 · FIX.** Poisoned transactions plus `Store::commit_group`. The failed operation is
+excluded, the rest are restaged in a fresh transaction, and nothing is cloned (invariant S-T1,
+ARCHITECTURE.md §17.1). Tests:
+- the store enumeration of every staging-fault position;
+- a permanent group-commit step in the model;
+- an HTTP test with restart.
+
+Mutation check: with poisoning disabled, the store test and the model fail.
+
+**S10-E04 · RESULT [measured].** Detection in existing stores (A1). `nmm verify` falls back to a
+read-only reference scan and lists every affected version (2/2 on the damaged store, exit 2).
+Deep verify cross-checks catalog locations against footers (S-B2), with 0 false positives on
+three healthy 12.97 GiB scale stores. No salvage tool exists (open).
+
+**S10-E05 · ERROR + FIX (pre-existing).** D2: `Range: bytes=-N` returned the first N+1 bytes;
+unsatisfiable ranges returned 206; there was no `Content-Range`. Now RFC 9110 single-range.
+D3: timed-out writes stayed queued without bound; now at most `--threads` queued, then 503.
+Both have tests that fail on `07b6cc9`.
+
+**S10-E06 · RESULT [measured].** Performance on the final binary:
+- official G-WP99 vs `nmm-base16` (rebuilt bit for bit): 0.898 [0.794, 0.994], PASS;
+- group commit vs `87ecf72`: PUT/s 1.053 [1.015, 1.114], p99 1.034 [0.889, 1.078];
+- ingest 1.046 [0.964, 1.057]; stored bytes +0.00003 %; compression 6.20× identical;
+- R9-3 0.148 [0.142, 0.155].
+
+**S10-E07 · ERROR (plan) → DECISION.** The plan §3 guard (G-WP99 workload vs `87ecf72`, 5 reps)
+gave 0.933 [0.763, 1.113]: not passed, because the CI is too wide. It was not rerun selectively.
+A4 was written first and extends it to 15 reps, with the verdict computed on all of them
+(two-stage, decided after stage 1, as the report states).
+
+**S10-E07b · RESULT [measured] → OPEN.** The A4 guard over 15 reps gave p99 1.060
+[0.923, 1.113]: **FAIL**. Also p50 1.026 and commits/s 0.975, with bytes written unchanged.
+- Code reading finds no mechanism: the same store calls per request, plus small vectors, two
+  atomics and an inert fault check.
+- Code layout and host drift are untested hypotheses (`perf/gwp99-guard15-analysis.md`).
+- Local engineering closure is INCOMPLETE; Phase 2 readiness is NO-GO until this is attributed
+  (risk R-29).
+
+**S10-E08 · RESULT [measured].** Failure coverage on the final binary:
+- standard SIGKILL: 53/57 reached, 0 lost acknowledged writes;
+- closure SIGKILL: 39/39 kill phases, including the four `index.ckpt.*@40` cases (via
+  `NMM_INDEX_CKPT_TAIL`), 12 kills during recovery and 9 compound fault-then-kill runs; 0 lost;
+- disk pressure: 9/9;
+- workspace: 117 passed, 0 failed.
+
+**S10-E09 · RESULT [measured].** Scale-store campaign. The three scale stores were rebuilt from
+corpora that match their pins, except `source` (S10-E12).
+- V6′: one capture hash across candidate, `87ecf72` and the reference collector on both stores;
+- LongMemEval: recall and coverage identical; 2,914/2,914 citations exact;
+- V5: 0/280;
+- R11-3 PASS; G-FRESH p99 1.101 s / max 1.402 s; G-MAINT 3.1 s; R9-2 PASS.
+
+**S10-E10 · RESULT [measured].** 20-minute stability run:
+- 42,093/42,093 acknowledged versions byte-exact;
+- 1,725,683 citations exact;
+- rebuilt = stressed = reference (`53f5ca80…`); verify clean.
+
+Trend: the raw half maxima are confounded by the burst. A window rule defined after seeing the
+data shows no upward trend. RSS was still rising at 1.7 MiB/min at the end (new risk R-27; V1
+must show a plateau).
+
+**S10-E11 · HYPOTHESIS → RESULT [measured].** R-23, no B2 rerun:
+- maintenance on the first serve does nothing (refuted as a cause);
+- across 2 fresh builds, the tail appears only on a first run that reads from storage
+  (824 MB, p95 12.4 ms vs 6.5–6.9 ms); build 2 showed no tail.
+
+The page-cache-miss mechanism is supported but not established for the historical run. B2 stays
+FAIL locally and EXTERNAL VALIDATION REQUIRED. The external protocol now has to declare a warm-up
+or cold condition and a `REFERENCE` mode (M1).
+
+**S10-E12 · LIMITATION.** The pinned `source` corpus (`7b7eafb2…`) cannot be rebuilt with
+cargo 1.99: vendoring the `4355268` lockfile gives 17,459 files, against 17,579 pinned. The current
+tree (`24bffcf6…`) is used for both arms of every comparison (A3, R-28).
+
+### Rejected
+
+- **Per-operation savepoints**, because a lost sealed segment also holds earlier operations' frames.
+- **Poisoning and failing the whole batch**, because one bad request would fail up to 4,096
+  others.
+- **Whole-transaction cloning**: replaying inputs costs nothing on the success path, as measured.
+- **Rerunning the 5-rep guard until it passes**: replaced by a preregistered 15-rep extension.
+- **Treating the raw half-maxima rise as a leak**: both peaks are inside the burst.
+
+### Handoff
+
+Final:
+- 10,000-seed model: **pass** (48,012 group commits, 17,095 isolated failures);
+- A4 guard: **FAIL**;
+- `acceptance.json` verdicts: local engineering closure **INCOMPLETE**; local core acceptance
+  **NOT GO — pending B2** (every required gate passes); Phase 2 **NO-GO**; Research Preview
+  **NOT READY**; production **NO-GO**.
+
+**Next session, first:** attribute R-29. Run an A/A of `87ecf72` against itself (layout and
+host variance) and `perf record` on both binaries under the G-WP99 workload. If the cost is real,
+find and remove it, then rerun the guard with a fresh preregistration.
+
+External items, each with a procedure in EXTERNAL_VALIDATION_HANDOFF.md, which now includes a
+minimal macOS and R2 runbook in §0. Any external run must use the closure binary, not
+`87ecf72`:
+- B2, with a declared warm or cold protocol;
+- V1;
+- real R2/S3;
+- power loss;
+- macOS and Windows.
+
+Open items:
+- a salvage tool for D1-damaged legacy stores;
+- the R-27 RSS plateau;
+- the −6.5 % single-run capacity difference in R11-3;
+- the git worktrees `/home/user/nmm-old` and `/home/user/nmm-base` are local diagnostics only.
+
+---
+
 ## Session 9 — 2026-12-12 — Phase 1 closure: owner decisions (documentation only)
 
 - **Branch:** `claude/great-johnson-h7499s`. Not merged, no PR.

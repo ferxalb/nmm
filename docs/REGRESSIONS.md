@@ -1,3 +1,32 @@
+# Phase 1 closure — Regressions, Rejected Approaches and Negative Findings
+
+Host: the Phase 1.6 host class (4 vCPU, 15 GiB, Linux 6.18, ext4), rustc 1.99.0.
+- Frozen Phase 1.6 candidate: `87ecf72`, sha256 `ac1ace25…12ac`, reproduced bit for bit from
+  `07b6cc9`.
+- Closure candidate: `e588f57`, sha256 `1f0da366…0428`.
+- Raw data: `bench-results/phase1-closure/`. Plan: [PHASE1_CLOSURE_PLAN.md](PHASE1_CLOSURE_PLAN.md).
+
+| Item | Result | Decision |
+| --- | --- | --- |
+| **D1 (P0): a PUT failing after staging began, inside a group commit** | `store.rs::a_failed_put_poisons_its_transaction_instead_of_publishing_dangling_chunks` fails on `07b6cc9`: the commit is acknowledged, then the read fails with `content hash mismatch`. Over HTTP, `write_path.rs::a_put_failing_inside_a_group_commit_…` fails on `07b6cc9`: an acknowledged 70 MiB PUT reads back 500. Legacy effects (`d1/legacy-effects.txt`): the damage propagates to a later transaction; in-process deep verify reports 0 errors; the store does not reopen | **Fixed**: poisoned transactions plus `Store::commit_group` (S-T1). The model's group-commit step and a mutation check (poisoning disabled) fail at once with `references missing chunk` |
+| D1 detection in existing stores | an affected store does not open, and the old `nmm verify` names only the first object | `nmm verify` lists every affected version (`Store::scan_references`); deep verify cross-checks catalog locations (S-B2). No salvage tool (open item) |
+| D2: `Range: bytes=-N` | returned the first N+1 bytes with 206 on `07b6cc9` (`write_path.rs::range_requests_follow_rfc_9110`) | **Fixed**: RFC 9110 single-range semantics |
+| D3: write queue unbounded after a write timeout | on `07b6cc9` all 8 PUTs to a stalled writer time out (500) and stay queued; nothing is refused | **Fixed**: at most `--threads` queued jobs; 503 `rejected` beyond |
+| A `stage_chunk` fault (raised before the frame is written) on `07b6cc9` | the old code's data happened to be correct in that case; only the outcome label was wrong (500 instead of an explicit `aborted`). The data-loss path needs a lost segment upload or a half-written frame | The HTTP regression uses the lost-upload path; the store-level enumeration covers both |
+| Savepoint rollback per operation | earlier operations' frames in a segment whose upload failed are lost too; a rollback cannot restore them | **Rejected** for restaging (ARCHITECTURE.md §17.1) |
+| Poison and fail the whole batch | safe, but one bad request fails up to 4,096 others | **Rejected** (owner directive A1) |
+| Maintenance on the first `serve` of a freshly built store, as a cause of the B2 rep-1 tail (R-23) | a 2-segment store built with `put --no-index` + `index`: the first serve merges 0, writes no checkpoint, deletes nothing, writes 8 KiB | **Refuted** for that store shape (`bench-results/phase1-closure/r23/`) |
+| A fresh build alone as the cause of the B2 rep-1 tail (R-23) | 2 fresh builds × (4 warm + 4 cold) churn runs (`r23/fresh/`): only a first run that read from storage (824 MB) had the tail (p95 12.4 ms vs 6.5–6.9 ms). After build 2, run 1 read nothing and was normal. Cold-cache runs: 9.3–11.5 ms | **Not supported**. The tail follows page-cache misses. The B2 FAIL stands; the external protocol must declare a warm-up or cold condition |
+| G-WP99 (official) vs `nmm-base16` | 0.898 [0.794, 0.994] (`perf/gwp99-official-pni.json`) | PASS |
+| Plan §3 guard: G-WP99 workload vs `87ecf72`, 5 reps | 0.933 [0.763, 1.113] (`perf/gwp99-pni.json`) | **Not passed** (CI too wide); extended per amendment A4 to 15 reps |
+| **A4 guard, all 15 reps, vs `87ecf72`** | p99 1.060 [0.923, 1.113]; p50 1.026; commits/s 0.975; bytes written unchanged (`perf/gwp99-guard15*`) | **FAIL**. Root cause not identified: the code path does the same store calls plus negligible work. Local engineering closure INCOMPLETE; risk R-29 |
+| Successful group commits (32 clients, 4 KiB) vs `87ecf72` | PUT/s 1.053 [1.015, 1.114]; p99 1.034 [0.889, 1.078]; p50 0.986 [0.910, 1.007] | PASS: no cost from per-operation isolation on the success path |
+| Ingest wall time vs `87ecf72` | 1.046 [0.964, 1.057]; stored bytes +0.00003 %; compression 6.20× identical | PASS |
+| R11-3 closed-loop capacity | candidate 1,856 req/s on its own scale store vs `87ecf72` 1,985 req/s on its own (one measurement each) | not a gate; R11-3 PASS for both. Recorded so that a future campaign can check whether the −6.5 % is noise |
+| Raw half-maxima trend in the 20-minute stability run | descriptors 2,025 → 3,213 and obsolete bytes 420 → 1,064 MB. Both maxima are inside the burst (t 600–630 s) | Not a leak: outside the burst the ratios are 0.90 and 1.03 (window rule defined after seeing the data). RSS still rising at 1.7 MiB/min at the end → V1 |
+
+---
+
 # Phase 1.6 — Regressions, Rejected Experiments and Negative Findings
 
 Host: 4 vCPU, 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline = Phase 1.4 `e8eeafa`
