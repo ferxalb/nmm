@@ -1,0 +1,312 @@
+{
+ "bin": "/home/user/bins/nmm-cand",
+ "bin_sha256": "1f0da36638f242dd00d300932e86d419b33ce12a4412a70994ef585b43220428",
+ "store": "/home/user/work/r23store",
+ "cache_ns": 2,
+ "cache_bytes": 0,
+ "pattern": "roundrobin",
+ "clients": 1,
+ "namespaces": [
+  "source",
+  "trajs",
+  "swesmith",
+  "trajs_extra",
+  "nebius5_11",
+  "swesmith1_7",
+  "swezero",
+  "swezero4_9"
+ ],
+ "queries": 1200,
+ "duration_s": 0,
+ "hits_sha256": "55ade10ac637d6475870a7dbfb07485268d374ee3c60d4f6bca0cef159739d99",
+ "churn": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 5.3670550058617055,
+   "p50_ms": 4.5807660007994855,
+   "p95_ms": 10.18954999926791,
+   "p99_ms": 17.596978999790736,
+   "max_ms": 181.28062000141654
+  },
+  "status": {
+   "200": 1200
+  },
+  "vm_hwm_kib": 245360,
+  "rss_samples": [
+   {
+    "t": 0.05,
+    "q": 0,
+    "rss_kib": 190940
+   },
+   {
+    "t": 1.04,
+    "q": 102,
+    "rss_kib": 221428
+   },
+   {
+    "t": 1.6,
+    "q": 204,
+    "rss_kib": 230228
+   },
+   {
+    "t": 2.15,
+    "q": 304,
+    "rss_kib": 225096
+   },
+   {
+    "t": 2.74,
+    "q": 405,
+    "rss_kib": 208236
+   },
+   {
+    "t": 3.2,
+    "q": 505,
+    "rss_kib": 232472
+   },
+   {
+    "t": 3.66,
+    "q": 604,
+    "rss_kib": 233648
+   },
+   {
+    "t": 4.14,
+    "q": 705,
+    "rss_kib": 233948
+   },
+   {
+    "t": 4.63,
+    "q": 805,
+    "rss_kib": 218316
+   },
+   {
+    "t": 5.11,
+    "q": 901,
+    "rss_kib": 223152
+   },
+   {
+    "t": 5.59,
+    "q": 1005,
+    "rss_kib": 212296
+   },
+   {
+    "t": 6.07,
+    "q": 1103,
+    "rss_kib": 229424
+   },
+   {
+    "t": 6.51,
+    "q": 1200,
+    "rss_kib": 235316
+   },
+   {
+    "t": 6.52,
+    "q": 1200,
+    "rss_kib": 235316
+   }
+  ],
+  "budget_samples": [
+   {
+    "t": 0.05,
+    "q": 0,
+    "used": 19609832,
+    "limit": 1073741824,
+    "peak": 19609832,
+    "rejected": 0,
+    "cached_charge": 0,
+    "heap": 0,
+    "mapped": 0
+   },
+   {
+    "t": 1.04,
+    "q": 102,
+    "used": 198866312,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 123344944,
+    "heap": 330712,
+    "mapped": 122489944
+   },
+   {
+    "t": 1.6,
+    "q": 204,
+    "used": 118276616,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 43129744,
+    "heap": 186200,
+    "mapped": 42419256
+   },
+   {
+    "t": 2.15,
+    "q": 304,
+    "used": 160999904,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   },
+   {
+    "t": 2.74,
+    "q": 405,
+    "used": 174944092,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 3.2,
+    "q": 505,
+    "used": 41037284,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 41037284,
+    "heap": 230568,
+    "mapped": 40282428
+   },
+   {
+    "t": 3.66,
+    "q": 604,
+    "used": 118276616,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 43129744,
+    "heap": 186200,
+    "mapped": 42419256
+   },
+   {
+    "t": 4.14,
+    "q": 705,
+    "used": 125687876,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 104490992,
+    "heap": 363848,
+    "mapped": 103602856
+   },
+   {
+    "t": 4.63,
+    "q": 805,
+    "used": 174774388,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 5.11,
+    "q": 901,
+    "used": 142234560,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 5.59,
+    "q": 1005,
+    "used": 174774388,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 6.07,
+    "q": 1103,
+    "used": 207862256,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 123344944,
+    "heap": 330712,
+    "mapped": 122489944
+   },
+   {
+    "t": 6.51,
+    "q": 1200,
+    "used": 141390072,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   },
+   {
+    "t": 6.52,
+    "q": 1200,
+    "used": 141390072,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   }
+  ],
+  "budget_over_limit_samples": 0,
+  "final_cache_stats": {
+   "admission_wait_ms_total": 0.0,
+   "admission_waits": 0,
+   "cache_budget": {
+    "charges": 2,
+    "granted": 1200,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "used": 141390072
+   },
+   "cached_charge_bytes": 141390072,
+   "checkpoint_opens": 1200,
+   "evictions": 1198,
+   "hits": 0,
+   "max_open": 2,
+   "misses": 1200,
+   "open_ms_max": 172.717,
+   "open_ms_total": 2855.191,
+   "open_partitions": 2,
+   "opens": 1200,
+   "overflow_discards": 0,
+   "read_only": false,
+   "rejected_checkpoints": 0,
+   "rejected_opens": 0,
+   "replayed_log_bytes": 0,
+   "revived": 0,
+   "side_heap_bytes": 402016,
+   "side_mapped_bytes": 140463768,
+   "writer_budget": {
+    "charges": 0,
+    "granted": 0,
+    "limit": 536870912,
+    "peak": 0,
+    "rejected": 0,
+    "used": 0
+   }
+  },
+  "cgroup": null,
+  "wall_s": 6.53,
+  "server_io": {
+   "read_bytes": 1068290048,
+   "write_bytes": 0,
+   "rchar": 119093283,
+   "wchar": 84
+  },
+  "lat_series": null
+ }
+}

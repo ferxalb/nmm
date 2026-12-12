@@ -1,0 +1,10 @@
+{
+ "a": "/home/user/work/camp/v6-cand-on-prev.json",
+ "b": "/home/user/work/camp/v6-ref-on-prev.json",
+ "a_hash": "55ade10ac637d6475870a7dbfb07485268d374ee3c60d4f6bca0cef159739d99",
+ "b_hash": "55ade10ac637d6475870a7dbfb07485268d374ee3c60d4f6bca0cef159739d99",
+ "identical": 1200,
+ "tie_only": 0,
+ "other": 0,
+ "examples": []
+}
