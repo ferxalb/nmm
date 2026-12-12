@@ -36,6 +36,87 @@
 
 ---
 
+## Session 9 — 2026-12-12 — Phase 1 closure: owner decisions (documentation only)
+
+- **Branch:** `claude/great-johnson-h7499s`. Not merged, no PR.
+- **Start:** `c5d0d2d`, the end of Session 8.
+- **Goal:** record the owner's decisions on the four questions Phase 1.6 raised, write the
+  prospective acceptance contract, update the external handoff, and close Phase 1.
+- **Constraints (owner):**
+  - Candidate `87ecf72` stays frozen.
+  - No production code changes. No Phase 1.7.
+  - No B2 rerun, no V1 or soak, no S3/R2 campaign, no further performance experiments.
+  - The historical Phase 1.6 report and matrix are preserved.
+- **Records:** [ADR-0001](adr/ADR-0001-phase1.6-owner-decisions.md),
+  [ACCEPTANCE_CONTRACT.md](ACCEPTANCE_CONTRACT.md),
+  [EXTERNAL_VALIDATION_HANDOFF.md](EXTERNAL_VALIDATION_HANDOFF.md) §5–§6,
+  [PHASE1_CLOSURE.md](PHASE1_CLOSURE.md) §0.1.
+
+### Timeline of events
+
+**S9-E01 · DECISION (owner).** V6′ is approved as the permanent successor of V6 for future
+campaigns. The Phase 1.6 V6 FAIL stays in `bench-results/p1.6/acceptance.json`, which this
+session did not modify; its sha256 was checked before and after the prospective script ran.
+
+**S9-E02 · DECISION (owner).** G-WP99, G-FRESH and G-MAINT become mandatory engineering gates.
+Their text is copied verbatim from PHASE1.6_PLAN.md §4.2 into ACCEPTANCE_CONTRACT.md §3.
+
+**S9-E03 · DECISION (owner).** The canonical tie order (score desc, namespace asc, fragment hash
+asc) is accepted as a compatibility change. It is documented in ARCHITECTURE.md §16.8 and
+INVARIANTS.md I-R1. Risk R-24 becomes an accepted contract.
+
+**S9-E04 · DECISION (owner).** B2 is EXTERNAL VALIDATION REQUIRED. The local FAIL, its raw data
+and R-23 are preserved. The external protocol constraints are written down: warm and cold
+conditions are both preregistered, the margin stays 1.10, and no observation is discarded or
+rerun selectively (EXTERNAL_VALIDATION_HANDOFF.md §5).
+
+**S9-E05 · RESULT [read].** The score tolerance is documented as the owner requested:
+- Relative 1e-6 (`bench/p16/v6_compare.py`). It is used only to classify differences against
+  older binaries as equal-score reorderings.
+- Canonical correctness is exact: score bit patterns in `determinism.rs`, and equal capture
+  sha256 (`fa553deb…`) for the candidate against the reference and across builds.
+- The historical V5 harness rounds scores to 4 decimals, and that rule is unchanged.
+- Independent confirmation of the 1e-6 bound is left to future validation.
+
+**S9-E06 · RESULT [measured from existing evidence].** `bench/p16/prospective.py` applies the
+new contract to the Phase 1.6 evidence and writes `bench-results/p1.6/acceptance-prospective.json`.
+- Every required gate passes, including V6′ and the three engineering gates.
+- B2 is pending, so the verdict is **NOT GO — PENDING EXTERNAL VALIDATION (B2)**.
+- The result is informative: V6′ was preregistered before any Phase 1.6 measurement but was
+  approved after its results were seen.
+
+**S9-E07 · DECISION (verdicts).**
+- Historical local core stability: **FAIL**, unchanged.
+- Prospective local core stability: **NOT GO**, pending B2.
+- Remote durability: BLOCKED.
+- Portability: PARTIAL.
+- Production readiness: **NO-GO**.
+
+### Rejected
+
+- **Marking the Phase 1.6 V6 result as PASS retroactively.** Rejected by the owner: historical
+  results are never reclassified.
+- **Issuing a prospective GO.** The new verdict rule counts a pending pinned regression as not
+  passing.
+
+### Handoff
+
+Phase 1 is closed locally. Candidate `87ecf72` (sha256 `ac1ace25…12ac`) is frozen.
+
+The next work belongs to external validation environments:
+
+- the B2 warm and cold campaign;
+- V1, 24 h endurance;
+- real R2 and S3;
+- power loss;
+- Windows and macOS;
+- confirmation of the 1e-6 tolerance.
+
+Each item has a procedure in EXTERNAL_VALIDATION_HANDOFF.md. Any future phase starts from
+ACCEPTANCE_CONTRACT.md.
+
+---
+
 ## Session 8 — 2026-12-11 — Phase 1.6: Deterministic Core & Bounded Maintenance
 
 - **Branch:** `claude/great-johnson-h7499s`. Not merged, no PR.

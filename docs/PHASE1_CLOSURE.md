@@ -34,6 +34,28 @@ New risks:
 
 External handoff and owner decisions: [EXTERNAL_VALIDATION_HANDOFF.md](EXTERNAL_VALIDATION_HANDOFF.md).
 
+### 0.1 Owner decisions (2026-12-12, [ADR-0001](adr/ADR-0001-phase1.6-owner-decisions.md))
+
+| Decision | Outcome |
+|---|---|
+| V6′ | **Approved** as the permanent successor of V6 for future campaigns. The Phase 1.6 V6 FAIL stays as recorded. |
+| G-WP99, G-FRESH, G-MAINT | **Approved** as mandatory engineering gates, with thresholds and procedures unchanged. |
+| Canonical tie order | **Approved**: score desc, namespace asc, fragment hash asc (ARCHITECTURE.md §16.8). |
+| B2 | **External validation required**. The local FAIL, its raw data and R-23 are preserved. The margin stays 1.10. |
+
+The prospective acceptance contract is [ACCEPTANCE_CONTRACT.md](ACCEPTANCE_CONTRACT.md).
+
+| Verdict | Status |
+|---|---|
+| Historical local core stability (original rule) | **FAIL**, unchanged |
+| Prospective local core stability (new contract, Phase 1.6 evidence, informative) | **NOT GO — PENDING EXTERNAL VALIDATION (B2)**. Every required gate passes, including V6′ and the three engineering gates. The B2 pinned regression is pending (`bench-results/p1.6/acceptance-prospective.json`) |
+| Remote durability | BLOCKED |
+| Portability | PARTIAL |
+| Production readiness | **NO-GO**, pending V1, real R2/S3, power loss and B2 |
+
+**Phase 1 is closed locally.** Candidate `87ecf72` is frozen, and Phase 1.7 is not opened. Every
+remaining item belongs to external validation environments.
+
 ---
 
 Phase 1 (sessions 1–7, phases 1.0–1.5) built a content-addressed store with lexical retrieval:

@@ -537,3 +537,27 @@ merge history, thread count or namespace order (`nmm-index/src/rank.rs`).
 - **Compatibility.** No index or schema change. The only visible change is the order among
   equal scores, and which equal-score hits fill the last slots. The relative order of distinct
   scores is unchanged.
+
+### 16.8 Ranking compatibility contract (ADR-0001, 2026-12-12)
+
+The owner accepted the Phase 1.6 change in equal-score order as an intentional compatibility
+change. The canonical order is **score descending, namespace ascending, logical fragment hash
+(BLAKE3-128) ascending**. Single-namespace queries apply the same rule with one namespace.
+The following must not determine canonical ranking:
+
+- physical document addresses;
+- segment layout;
+- commit batching;
+- merge history;
+- indexing thread order;
+- the namespace order given in the query.
+
+Relative to Phase 1.4 and Phase 1.5:
+
+- the order of hits with distinct scores is unchanged;
+- which equal-score hits are returned, and in what order, may differ.
+
+Clients must not rely on the pre-1.6 equal-score order. Changing this order again requires a
+new ADR. The acceptance criterion that enforces this contract is V6′
+([ACCEPTANCE_CONTRACT.md](ACCEPTANCE_CONTRACT.md) §2, §4).
+
