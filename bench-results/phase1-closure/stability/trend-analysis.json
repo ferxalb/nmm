@@ -1,0 +1,51 @@
+{
+ "rule": "mean over the middle window (t 400-600 s, before the burst) vs the last window (t 1000 s - end); 'no upward trend' = last mean within 25 % of the middle mean (same tolerance as R9-2); live-data growth is reported separately (store_seq)",
+ "windows": {
+  "mid": [
+   400,
+   600
+  ],
+  "last": [
+   1000.1,
+   1200.1
+  ]
+ },
+ "metrics": {
+  "rss_kib": {
+   "mid_mean": 655272.4,
+   "last_mean": 695333.7,
+   "ratio": 1.061,
+   "no_upward_trend": true
+  },
+  "fds": {
+   "mid_mean": 1434.0,
+   "last_mean": 1285.0,
+   "ratio": 0.896,
+   "no_upward_trend": true
+  },
+  "nmm_store_obsolete_bytes": {
+   "mid_mean": 237280211.1,
+   "last_mean": 243146503.2,
+   "ratio": 1.025,
+   "no_upward_trend": true
+  },
+  "store_bytes": {
+   "mid_mean": 448884631.0,
+   "last_mean": 536966348.8,
+   "ratio": 1.196,
+   "no_upward_trend": true
+  },
+  "nmm_store_segments": {
+   "mid_mean": 278.3,
+   "last_mean": 281.6,
+   "ratio": 1.012,
+   "no_upward_trend": true
+  }
+ },
+ "rss_slope_last_window_kib_per_min": 1709.8,
+ "store_seq_mid_to_end": [
+  17943.0,
+  46118.0
+ ],
+ "pass": true
+}
