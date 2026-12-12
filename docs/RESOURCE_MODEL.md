@@ -43,7 +43,7 @@ The caller decides whether to evict, retry or reject (see `RESEARCH.md`, R14-7).
 | Concurrent opens of one namespace | 1 | single-flight gate | [enforced] Loom `loom_single_flight_opens_once` |
 | HTTP intake queue | `--queue-depth` (256) requests | `sync_channel::try_send`. When the queue is full, intake answers 503 with `Retry-After: 1`. A request older than `--deadline-ms` (5000) when a worker picks it up also gets 503. | [enforced] `serve` metrics `rejected_overload` and `rejected_deadline` |
 | HTTP request bodies | threads × `max_body` | Bodies are read by workers after dequeue. A queued request is an unread socket. | [structural] |
-| Write channel to the single committer | ≤ HTTP worker threads | Each producer blocks on its own reply channel. | [structural] |
+| Write channel to the single committer | ≤ HTTP worker threads (`--threads`) queued jobs, plus the batch being committed | *(closure, D3)* Each producer blocks on its own reply channel. After `--write-timeout-ms` the producer answers 500 `indeterminate` and leaves, but its job stays queued until the writer takes it. Before the closure, the structural argument stopped holding at that point: a stalled writer accumulated one job and body per retry. Now a counter admits a job only below the bound; beyond it the PUT gets 503 `rejected` + `Retry-After`. | [enforced] `write_path.rs::timed_out_writes_keep_their_queue_slot_and_further_writes_get_503`, metric `nmm_write_queue_depth`, `nmm_http_rejected_write_queue_total` |
 | Decompression output | `MAX_FRAME` = 16 MiB per frame | `codec` refuses a larger frame before allocating | [enforced] since Phase 1.1, `codec` fuzz target |
 | Range reads | one chunk per step | `read_range` streams. Its peak is bounded by the chunk max (`ChunkParams.max`). | [structural] `range` fuzz target |
 | Tantivy segment mmaps and page cache | `max_open` × the partition's index size | Tantivy `MmapDirectory`. These are file-backed, clean pages the kernel can reclaim. | [unaccounted] by bytes; see R-B1 |
@@ -126,6 +126,7 @@ an explicit answer, or counted where no answer is possible (P-3).
 | Request body | `--max-body` (1 GiB) | 413 | — |
 | PUT wait for its group commit | `--write-timeout-ms` (60 s) | 500 `indeterminate` (the commit may still land) | `nmm_http_write_timeouts_total` |
 | Group-commit batch | 4,096 requests | next batch | — |
+| Transactions per group commit *(closure)* | 4. Each retry excludes at least one operation that failed after staging began | the remaining operations get 503 `aborted` | `nmm_commits_total` counts transactions |
 | Filesystem free space | `--min-free-bytes` (256 MiB) + the batch | 507 `rejected` | `nmm_http_rejected_storage_total`, `nmm_disk_free_bytes` |
 | Store footprint | `--max-store-bytes` (0 = off), measured each maintenance run plus bytes committed since | 507 `rejected` | `nmm_store_total_bytes` |
 | Merge work per step *(1.6)* | every group ≤ `min(segment target, --merge-max-input-bytes)` and every step ≤ `--merge-max-input-bytes` (64 MiB), no exception (S-M4); prepared on the maintenance thread | next step | `nmm_merge_*`, `nmm_merge_prepare_{seconds_sum,max_seconds}` |

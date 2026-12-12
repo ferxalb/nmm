@@ -1,3 +1,24 @@
+# Phase 1 closure — Regressions, Rejected Approaches and Negative Findings
+
+Host: the Phase 1.6 host class (4 vCPU, 15 GiB, Linux 6.18, ext4), rustc 1.99.0.
+- Frozen Phase 1.6 candidate: `87ecf72`, sha256 `ac1ace25…12ac`, reproduced bit for bit from
+  `07b6cc9`.
+- Closure candidate: `e588f57`, sha256 `1f0da366…0428`.
+- Raw data: `bench-results/phase1-closure/`. Plan: [PHASE1_CLOSURE_PLAN.md](PHASE1_CLOSURE_PLAN.md).
+
+| Item | Result | Decision |
+| --- | --- | --- |
+| **D1 (P0): a PUT failing after staging began, inside a group commit** | `store.rs::a_failed_put_poisons_its_transaction_instead_of_publishing_dangling_chunks` fails on `07b6cc9`: the commit is acknowledged, then the read fails with `content hash mismatch`. Over HTTP, `write_path.rs::a_put_failing_inside_a_group_commit_…` fails on `07b6cc9`: an acknowledged 70 MiB PUT reads back 500. Legacy effects (`d1/legacy-effects.txt`): the damage propagates to a later transaction; in-process deep verify reports 0 errors; the store does not reopen | **Fixed**: poisoned transactions plus `Store::commit_group` (S-T1). The model's group-commit step and a mutation check (poisoning disabled) fail at once with `references missing chunk` |
+| D1 detection in existing stores | an affected store does not open, and the old `nmm verify` names only the first object | `nmm verify` lists every affected version (`Store::scan_references`); deep verify cross-checks catalog locations (S-B2). No salvage tool (open item) |
+| D2: `Range: bytes=-N` | returned the first N+1 bytes with 206 on `07b6cc9` (`write_path.rs::range_requests_follow_rfc_9110`) | **Fixed**: RFC 9110 single-range semantics |
+| D3: write queue unbounded after a write timeout | on `07b6cc9` all 8 PUTs to a stalled writer time out (500) and stay queued; nothing is refused | **Fixed**: at most `--threads` queued jobs; 503 `rejected` beyond |
+| A `stage_chunk` fault (raised before the frame is written) on `07b6cc9` | the old code's data happened to be correct in that case; only the outcome label was wrong (500 instead of an explicit `aborted`). The data-loss path needs a lost segment upload or a half-written frame | The HTTP regression uses the lost-upload path; the store-level enumeration covers both |
+| Savepoint rollback per operation | earlier operations' frames in a segment whose upload failed are lost too; a rollback cannot restore them | **Rejected** for restaging (ARCHITECTURE.md §17.1) |
+| Poison and fail the whole batch | safe, but one bad request fails up to 4,096 others | **Rejected** (owner directive A1) |
+| Maintenance on the first `serve` of a freshly built store, as a cause of the B2 rep-1 tail (R-23) | a 2-segment store built with `put --no-index` + `index`: the first serve merges 0, writes no checkpoint, deletes nothing, writes 8 KiB | **Refuted** for that store shape (`bench-results/phase1-closure/r23/`) |
+
+---
+
 # Phase 1.6 — Regressions, Rejected Experiments and Negative Findings
 
 Host: 4 vCPU, 15 GiB, Linux 6.18, ext4, rustc 1.99.0. Baseline = Phase 1.4 `e8eeafa`

@@ -168,6 +168,8 @@ def run(a, binp, cache_ns, cache_bytes, qs, port, sample, duration, clients, cg_
             t.join()
         sampler_tick()
         hwm = status_kib(srv.pid, "VmHWM")
+        # Phase 1 closure (R-23 diagnostics): the server's storage I/O during the run.
+        sio = {l.split(":")[0]: int(l.split(":")[1]) for l in open(f"/proc/{srv.pid}/io")}
         final = json.loads(http_get(port, "/v1/stats"))["index"]["cache"]
         cgs = None
         if cg:
@@ -177,6 +179,7 @@ def run(a, binp, cache_ns, cache_bytes, qs, port, sample, duration, clients, cg_
         return {"latency": summ(lat) if lat else None, "status": {str(k): v for k, v in status.items()}, "vm_hwm_kib": hwm,
                 "rss_samples": rss, "budget_samples": budget_samples, "budget_over_limit_samples": over, "final_cache_stats": final,
                 "cgroup": cgs, "hits": hits, "wall_s": round(time.time() - start, 2),
+                "server_io": {k: sio[k] for k in ("read_bytes", "write_bytes", "rchar", "wchar")},
                 "lat_series": [[round(x, 2), round(y, 3)] for x, y in zip(lat_t, lat)] if duration else None}
     finally:
         srv.send_signal(signal.SIGTERM); srv.wait(timeout=120)

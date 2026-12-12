@@ -16,11 +16,14 @@ one atomic load. They are configured in one of two ways:
 - `NMM_FAULT=point@n=action[,…]`, process-wide, for real-process tests. Actions:
   - `kill`: SIGKILL;
   - `err`: ENOSPC;
-  - `eio`: EIO.
+  - `eio`: EIO;
+  - `delay<ms>` *(Phase 1 closure)*: sleep, then continue; a stalled device, used to hold the
+    writer at a boundary (for example to force several PUTs into one group commit).
 - `fault::scoped(rules, || …)`, thread-scoped, for in-process tests.
 
 | Point | Where | State at that instant |
 |---|---|---|
+| `store.txn.stage_chunk` *(closure)* | `Txn::put`, before each new chunk frame is appended to the transaction's open segment | earlier frames staged; an error here fails the put **after staging began**, so the transaction is poisoned (S-T1) |
 | `store.commit.before_manifest` | `Txn::commit`, after segments are durable | segments durable, unreferenced |
 | `backend.create_if_absent.before_sync` | local manifest/pin/checkpoint create: temporary written, not fsynced | nothing published |
 | `backend.create_if_absent.before_link` | temporary durable, not linked | nothing published |
@@ -211,3 +214,21 @@ run, after the `elog!` fix, also answered ENOSPC with 503; the third, after the 
 **Limits.** tmpfs does not implement fsync, so the ENOSPC run tests space exhaustion, not
 barrier failures. Barrier failures are tested by injection (the `sync`/`sync_dir` rows, and the
 model). Neither tests a disk that lies about flushes.
+
+## 6. Failed operations inside a group commit (Phase 1 closure, D1, S-T1)
+
+| Failure | Before (`87ecf72` and earlier) | Now |
+|---|---|---|
+| A PUT fails before staging (invalid key, a DELETE of a missing key) | reported; the group continues | unchanged |
+| A PUT fails after staging began: I/O error or ENOSPC on a frame append, or a segment sealed mid-PUT that cannot be published (`put_file`) | reported, **and the group committed anyway**. A later PUT of the same group could deduplicate against the failed PUT's staged chunks. When the sealed segment was lost, or a frame was half-written, that PUT was acknowledged while referencing chunks no durable segment holds. The failed PUT's staged locations also entered the in-memory catalog under the wrong slot, so later transactions of the same process deduplicated against them too. Reads of those objects failed (`content hash mismatch`). **The store then refused to open** (`references missing chunk`). | the transaction is poisoned; `Store::commit_group` drops it, answers the failed PUT `aborted` (503 + `Retry-After`, or 507 for ENOSPC; nothing published) and restages the other operations in a fresh transaction, at most 4 transactions per group |
+| The group's own commit fails (final seal, manifest) | every PUT of the group gets the commit outcome | unchanged (P-1) |
+
+Detection in existing stores:
+- An affected store does not open; the error names the first affected object.
+- From the closure on, `nmm verify` then runs `Store::scan_references` and lists **every**
+  object version with missing chunks. The scan is read-only.
+- In a live process, deep verify also checks each catalog location against the segment footers.
+  On `87ecf72` a process holding the corrupted catalog verified clean
+  (`bench-results/phase1-closure/d1/legacy-effects.txt`).
+- No salvage tool exists. An affected store must be restored from a copy, or the listed versions
+  must be removed by hand (open item).

@@ -1,0 +1,19 @@
+# D1 legacy-effects diagnostic: 07b6cc9 tree + crates/nmm-core/tests/d1_legacy.rs (uncommitted diagnostic)
+STEP1 failed put a: true
+STEP2 later put b ok: true
+STEP3 commit acknowledged: Ok(1)
+STEP4 live read b: Err("corruption detected: chunk e46c38eb65f1de61 content hash mismatch")
+STEP5 live deep verify errors: 0 []
+STEP6 later txn put c (new_chunks, chunks) Ok((1, 46)) commit Ok(2)
+STEP7 live read c: Err("corruption detected: chunk e46c38eb65f1de61 content hash mismatch")
+STEP8 reopen FAILED: corruption detected: ns/b v1 references missing chunk e46c38eb65f1de61
+# old binary (87ecf72 = ac1ace25...) verify on the resulting store:
+nmm: error: corruption detected: ns/b v1 references missing chunk e46c38eb65f1de61
+rc=1
+# closure verify (reference-scan fallback):
+ERROR: store does not open: corruption detected: ns/b v1 references missing chunk e46c38eb65f1de61
+reference scan of manifest seq 2: 3 segments, 2 put records, 0 unreadable segments, 2 object versions with missing chunks
+DANGLING: ns/b v1 (seq 1): 59 of 148 chunks missing
+DANGLING: ns/c v1 (seq 2): 45 of 46 chunks missing
+FAILED
+rc=2
