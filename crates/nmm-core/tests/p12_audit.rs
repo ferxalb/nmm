@@ -336,3 +336,62 @@ fn compaction_repack_keeps_the_namespace_compression_level() {
     let fresh = s2.stats().unwrap().physical_bytes;
     assert!((compacted as f64) <= fresh as f64 * 1.10, "compacted {compacted} B vs fresh {fresh} B: repack lost the namespace level");
 }
+
+#[test]
+fn read_fragment_raw_subrange_and_group_coalescing_minimize_read_bytes() {
+    use nmm_core::backend::{Backend, LocalBackend};
+    use nmm_core::{BatchItem, NsPolicy};
+    use std::sync::Arc;
+    // 1. Raw (incompressible) chunk: reading a 128-byte fragment must read only 128 bytes from the backend.
+    let d_raw = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.chunk = ChunkParams { min: 16 << 10, avg: 64 << 10, max: 256 << 10 };
+    Store::init_local(d_raw.path(), c.clone()).unwrap();
+    let b_raw = Arc::new(LocalBackend::open(d_raw.path()).unwrap());
+    let s_raw = Store::open(b_raw.clone()).unwrap();
+    let mut rnd = vec![0u8; 180_000];
+    let mut x = 0x517c_c1b7_2722_0a95u64;
+    for b in &mut rnd {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = (x >> 56) as u8;
+    }
+    let mut t = s_raw.begin().unwrap();
+    t.put_bytes("ns", "rnd", &rnd, vec![]).unwrap();
+    t.commit().unwrap();
+    let o = s_raw.head("ns", "rnd", Selector::Latest).unwrap();
+    let off = 10_000u64;
+    let len = 128u64;
+    let want = &rnd[off as usize..(off + len) as usize];
+    let h: [u8; 16] = blake3::hash(want).as_bytes()[..16].try_into().unwrap();
+    let io0 = b_raw.io_stats();
+    let got = s_raw.read_fragment(&o, off, len, &h).unwrap();
+    let io1 = b_raw.io_stats();
+    assert_eq!(got, want);
+    assert_eq!(io1.read_bytes - io0.read_bytes, len, "raw fragment read should only read {len} bytes");
+    assert_eq!(io1.read_ops - io0.read_ops, 1);
+
+    // 2. ZstdGroup: a fragment straddling a chunk boundary inside one group must read the group frame once.
+    let d_grp = tempfile::tempdir().unwrap();
+    Store::init_local(d_grp.path(), c).unwrap();
+    Store::set_policy(d_grp.path(), "ns", NsPolicy { group_bytes: Some(2 << 20), ..Default::default() }).unwrap();
+    let b_grp = Arc::new(LocalBackend::open(d_grp.path()).unwrap());
+    let s_grp = Store::open(b_grp.clone()).unwrap();
+    let doc = text(77, 180_000);
+    let mut t = s_grp.begin().unwrap();
+    t.put_batch("ns", &[BatchItem { key: "d/doc", data: &doc, meta: vec![] }]).unwrap();
+    t.commit().unwrap();
+    let og = s_grp.head("ns", "d/doc", Selector::Latest).unwrap();
+    assert!(og.chunks.len() >= 2, "need at least 2 chunks to straddle boundary");
+    let bnd = og.starts[1];
+    let goff = bnd - 64;
+    let glen = 128u64;
+    let gwant = &doc[goff as usize..(goff + glen) as usize];
+    let gh: [u8; 16] = blake3::hash(gwant).as_bytes()[..16].try_into().unwrap();
+    let gio0 = b_grp.io_stats();
+    let ggot = s_grp.read_fragment(&og, goff, glen, &gh).unwrap();
+    let gio1 = b_grp.io_stats();
+    assert_eq!(ggot, gwant);
+    assert_eq!(gio1.read_ops - gio0.read_ops, 1, "straddling grouped fragment must coalesce into 1 read");
+}

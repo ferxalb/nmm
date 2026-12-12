@@ -82,7 +82,33 @@ struct Counters {
 pub struct LocalBackend {
     root: PathBuf,
     handles: RwLock<HashMap<String, Arc<File>>>,
+    max_handles: usize,
     c: Counters,
+}
+
+fn default_handle_cap() -> usize {
+    #[cfg(unix)]
+    {
+        let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY (U7): `rl` is a valid writable `libc::rlimit` struct for `getrlimit(RLIMIT_NOFILE)`.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } == 0 {
+            let soft = usize::try_from(rl.rlim_cur).unwrap_or(usize::MAX);
+            return (soft / 4).clamp(16, 1024);
+        }
+    }
+    256
+}
+
+fn is_fd_exhausted(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(libc::EMFILE) | Some(libc::ENFILE))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
 }
 
 fn fsync_dir(dir: &Path) -> Result<()> {
@@ -99,11 +125,19 @@ fn fsync_dir(dir: &Path) -> Result<()> {
 
 impl LocalBackend {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        Self::open_with_handle_cap(root, default_handle_cap())
+    }
+    pub fn open_with_handle_cap(root: impl Into<PathBuf>, max_handles: usize) -> Result<Self> {
         let root = root.into();
         for d in ["seg", "manifest", "ckpt", "gc", "pin", "tmp"] {
             fs::create_dir_all(root.join(d))?;
         }
-        Ok(LocalBackend { root, handles: RwLock::new(HashMap::new()), c: Counters::default() })
+        Ok(LocalBackend {
+            root,
+            handles: RwLock::new(HashMap::new()),
+            max_handles: max_handles.max(1),
+            c: Counters::default(),
+        })
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -118,10 +152,30 @@ impl LocalBackend {
         if let Some(f) = self.handles.read().unwrap().get(key) {
             return Ok(f.clone());
         }
-        let f = Arc::new(File::open(self.path(key)?).map_err(|e| map_nf(e, key))?);
+        let path = self.path(key)?;
+        let opened = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if is_fd_exhausted(&e) => {
+                // Evict cached segment descriptors and retry once so handle caching never starves
+                // reads on low-NOFILE hosts (e.g. macOS default ulimit -n = 256).
+                self.handles.write().unwrap().clear();
+                File::open(&path).map_err(|e| map_nf(e, key))?
+            }
+            Err(e) => return Err(map_nf(e, key)),
+        };
+        let f = Arc::new(opened);
         let mut h = self.handles.write().unwrap();
-        if h.len() > 4096 {
-            h.clear(); // crude bound on open descriptors
+        if h.len() >= self.max_handles {
+            let target = self.max_handles / 2;
+            let mut to_drop = h.len().saturating_sub(target);
+            h.retain(|_, _| {
+                if to_drop > 0 {
+                    to_drop -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
         }
         h.insert(key.to_string(), f.clone());
         Ok(f)
@@ -553,5 +607,27 @@ mod tests {
         assert_eq!(b.get("manifest/1").unwrap(), b"a");
         assert!(b.path("../x").is_err());
         assert!(b.list("tmp/").unwrap().is_empty(), "no leftover temp files");
+    }
+
+    #[test]
+    fn handle_cache_respects_cap_across_many_segments() {
+        let d = tempfile::tempdir().unwrap();
+        let b = LocalBackend::open_with_handle_cap(d.path(), 8).unwrap();
+        for i in 0..64u32 {
+            let staged = b.staging_dir().join(format!("s{i}.tmp"));
+            let payload = format!("segment-payload-{i:04}-padding-bytes");
+            fs::write(&staged, payload.as_bytes()).unwrap();
+            b.put_file(&format!("seg/{i:04}.nseg"), &staged).unwrap();
+        }
+        let mut buf = [0u8; 16];
+        for i in 0..64u32 {
+            b.read_at(&format!("seg/{i:04}.nseg"), 0, &mut buf).unwrap();
+            assert_eq!(&buf, &format!("segment-payload-").as_bytes()[..16]);
+            assert!(
+                b.handles.read().unwrap().len() <= 8,
+                "cached handles exceeded cap 8: {}",
+                b.handles.read().unwrap().len()
+            );
+        }
     }
 }

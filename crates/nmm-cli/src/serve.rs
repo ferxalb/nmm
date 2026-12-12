@@ -483,9 +483,11 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
     // Blocks for the first job, then drains whatever else is queued: group commit. Merge
     // publications run after the batch, on this thread, so that no other thread changes store
     // state; each is bounded (no segment building, no catalog rebuild).
+    let mut batch: Vec<WriteReq> = Vec::new();
+    let mut publish: Vec<(nmm_core::PreparedMerge, Sender<std::result::Result<nmm_core::MergeReport, String>>)> = Vec::new();
     while let Ok(first) = rx.recv() {
-        let mut batch = Vec::new();
-        let mut publish = Vec::new();
+        batch.clear();
+        publish.clear();
         let mut next = Some(first);
         while let Some(j) = next.take() {
             match j {
@@ -507,20 +509,26 @@ fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
                 w.mm.write_wait_max_us.fetch_max(us, Ordering::Relaxed);
             }
             w.mm.write_waits.fetch_add(batch.len() as u64, Ordering::Relaxed);
-            commit_batch(&store, batch, &w.commits, &w.commit_us, &w.budget, &w.rejected_storage);
+            commit_batch(&store, &mut batch, &w.commits, &w.commit_us, &w.budget, &w.rejected_storage);
             w.mm.commits_since_merge.fetch_add(1, Ordering::Relaxed);
         }
-        for (p, t) in publish {
+        for (p, t) in publish.drain(..) {
             let _ = t.send(publish_on_writer(&store, p, &w).map_err(|e| e.to_string()));
+        }
+        if batch.capacity() > 64 {
+            batch = Vec::new();
+        }
+        if publish.capacity() > 16 {
+            publish = Vec::new();
         }
     }
 }
 
-fn commit_batch(store: &Store, batch: Vec<WriteReq>, m: &AtomicU64, commit_us: &AtomicU64, budget: &Budget, rejected_storage: &AtomicU64) {
+fn commit_batch(store: &Store, batch: &mut Vec<WriteReq>, m: &AtomicU64, commit_us: &AtomicU64, budget: &Budget, rejected_storage: &AtomicU64) {
     let incoming: u64 = batch.iter().map(|r| r.bytes).sum();
     if let Some(why) = budget.refuse(incoming) {
         rejected_storage.fetch_add(batch.len() as u64, Ordering::Relaxed);
-        for r in batch {
+        for r in batch.drain(..) {
             let _ = r.reply.send(Err(WriteErr { code: 507, outcome: "rejected", msg: why.clone() }));
         }
         return;
@@ -531,9 +539,9 @@ fn commit_batch(store: &Store, batch: Vec<WriteReq>, m: &AtomicU64, commit_us: &
     // acknowledged object can reference another request's lost staging. Bounded: each retry
     // removes at least one request, and at most 4 transactions are started per batch.
     let ops: Vec<nmm_core::GroupOp> = batch
-        .iter()
-        .map(|r| match &r.op {
-            WriteOp::Put { ns, key, body, meta } => nmm_core::GroupOp::Put { ns, key, data: body, meta: meta.clone() },
+        .iter_mut()
+        .map(|r| match &mut r.op {
+            WriteOp::Put { ns, key, body, meta } => nmm_core::GroupOp::Put { ns, key, data: body, meta: std::mem::take(meta) },
             WriteOp::Delete { ns, key } => nmm_core::GroupOp::Delete { ns, key },
         })
         .collect();
@@ -545,9 +553,9 @@ fn commit_batch(store: &Store, batch: Vec<WriteReq>, m: &AtomicU64, commit_us: &
     if let Ok(c) = &g.commit {
         budget.est_total.fetch_add(c.segment_bytes, Ordering::Relaxed);
     }
-    for (r, res) in batch.into_iter().zip(g.ops) {
-        let (ns, key) = match &r.op {
-            WriteOp::Put { ns, key, .. } | WriteOp::Delete { ns, key } => (ns.clone(), key.clone()),
+    for (r, res) in batch.drain(..).zip(g.ops) {
+        let (ns, key) = match r.op {
+            WriteOp::Put { ns, key, .. } | WriteOp::Delete { ns, key } => (ns, key),
         };
         let reply = match (res, &g.commit) {
             (Err(e), _) => Err(op_err(&e)),
@@ -656,6 +664,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             // Phase 1.6 diagnostics: `debug=1` attaches partition statistics; `collector=reference|legacy`
             // selects the unpruned reference or the Phase 1.5 collector (default canonical).
             q.debug = param(&ps, "debug").is_some_and(|v| v == "1");
+            q.max_hits_per_key = param(&ps, "max_per_key").and_then(|v| v.parse().ok()).filter(|&n| n > 0);
             q.collector = match param(&ps, "collector") {
                 Some("reference") => nmm_index::Collector::Reference,
                 Some("legacy") => nmm_index::Collector::Legacy,
@@ -730,7 +739,8 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                         if req.body_length().map(|l| l as u64 > ctx.max_body).unwrap_or(false) {
                             return req.respond(write_err_resp(&WriteErr { code: 413, outcome: "rejected", msg: "body too large".into() }));
                         }
-                        let mut body = Vec::new();
+                        let hint = req.body_length().unwrap_or(0).min(1 << 20).min(ctx.max_body as usize);
+                        let mut body = Vec::with_capacity(hint);
                         let n = req.as_reader().take(ctx.max_body + 1).read_to_end(&mut body)?;
                         if n as u64 > ctx.max_body {
                             return req.respond(write_err_resp(&WriteErr { code: 413, outcome: "rejected", msg: "body too large".into() }));
@@ -747,10 +757,13 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                         WriteOp::Delete { .. } => 0,
                     };
                     let (tx, rx) = mpsc::channel();
-                    // D3: at most `write_queue_max` jobs wait for the writer. A job abandoned by a
-                    // write timeout keeps its slot until the writer takes it.
-                    if ctx.write_queued.fetch_add(1, Ordering::Relaxed) >= ctx.write_queue_max {
-                        ctx.write_queued.fetch_sub(1, Ordering::Relaxed);
+                    // D3 + NMM-01 A2: at most `write_queue_max` jobs wait for the writer. CAS
+                    // prevents transient overshoot above `write_queue_max` under concurrent bursts.
+                    if ctx
+                        .write_queued
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |v| (v < ctx.write_queue_max).then_some(v + 1))
+                        .is_err()
+                    {
                         ctx.m.rejected_write_queue.fetch_add(1, Ordering::Relaxed);
                         return req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "overloaded: write queue full".into() }));
                     }

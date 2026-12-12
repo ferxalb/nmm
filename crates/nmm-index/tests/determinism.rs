@@ -181,3 +181,117 @@ fn canonical_top_k_is_a_prefix_of_a_larger_k() {
         }
     }
 }
+
+#[test]
+fn adversarial_all_ties_match_reference_without_quadratic_blowup() {
+    // 2,500 distinct fragments with identical token multiset ("tie alpha bravo") and identical
+    // length, split across multiple segments plus stale overwritten versions.
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), StoreConfig::default()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let mut ix = Index::open_or_create(&d.path().join("index")).unwrap();
+    ix.threads = 2;
+    for batch in 0..5usize {
+        let mut t = s.begin().unwrap();
+        for j in 0..500usize {
+            let i = batch * 500 + j;
+            let body = format!("tie alpha bravo id{i:05}\n");
+            t.put_bytes("t", &format!("k/{i:05}"), body.as_bytes(), vec![]).unwrap();
+        }
+        t.commit().unwrap();
+        ix.update(&s).unwrap();
+    }
+    // Overwrite 200 keys so stale versions exist in the index alongside live ones.
+    let mut t = s.begin().unwrap();
+    for i in 0..200usize {
+        let body = format!("updated omega delta id{i:05}\n");
+        t.put_bytes("t", &format!("k/{i:05}"), body.as_bytes(), vec![]).unwrap();
+    }
+    t.commit().unwrap();
+    ix.update(&s).unwrap();
+
+    for qstr in ["tie", "tie alpha", "alpha bravo", "tie updated"] {
+        for k in [1usize, 10, 50] {
+            let got = run(&ix, &s, "t", qstr, k, Collector::Canonical);
+            let want = run(&ix, &s, "t", qstr, k, Collector::Reference);
+            assert_eq!(got, want, "q={qstr:?} k={k}");
+            assert_eq!(got.len(), k, "expected {k} hits for q={qstr:?}");
+        }
+    }
+}
+
+#[test]
+fn opt_in_max_hits_per_key_diversifies_deterministically() {
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    Store::init_local(d1.path(), StoreConfig::default()).unwrap();
+    Store::init_local(d2.path(), StoreConfig::default()).unwrap();
+    let s1 = Store::open_local_writer(d1.path()).unwrap();
+    let s2 = Store::open_local_writer(d2.path()).unwrap();
+    let mut ix1 = Index::open_or_create(&d1.path().join("index")).unwrap();
+    let mut ix2 = Index::open_or_create(&d2.path().join("index")).unwrap();
+    ix1.threads = 1;
+    ix2.threads = 2;
+
+    // One long document ("crowded") with many matching fragments, plus 5 other documents with 1 matching fragment each.
+    let mut crowded = String::new();
+    for i in 0..20 {
+        crowded.push_str(&format!(
+            "session crowded quartz nebula token{i} {}\n",
+            "filler ".repeat(80)
+        ));
+    }
+    let mut docs = vec![("crowded".to_string(), crowded)];
+    for j in 0..5 {
+        docs.push((
+            format!("other_{j}"),
+            format!("session other quartz nebula evidence_{j}\n"),
+        ));
+    }
+
+    // Build 1: single batch. Build 2: per-doc commits + incremental updates.
+    {
+        let mut t = s1.begin().unwrap();
+        for (k, body) in &docs {
+            t.put_bytes("m", k, body.as_bytes(), vec![]).unwrap();
+        }
+        t.commit().unwrap();
+        ix1.update(&s1).unwrap();
+    }
+    for (k, body) in &docs {
+        let mut t = s2.begin().unwrap();
+        t.put_bytes("m", k, body.as_bytes(), vec![]).unwrap();
+        t.commit().unwrap();
+        ix2.update(&s2).unwrap();
+    }
+
+    // Default (None): bit-identical across builds, returns multiple hits from "crowded".
+    let mut q_def = Query::new("m", "quartz nebula");
+    q_def.k = 6;
+    let r1 = ix1.search(&s1, &q_def).unwrap();
+    let r2 = ix2.search(&s2, &q_def).unwrap();
+    assert_eq!(
+        r1.hits.iter().map(|h| (&h.key, h.offset, h.score.to_bits())).collect::<Vec<_>>(),
+        r2.hits.iter().map(|h| (&h.key, h.offset, h.score.to_bits())).collect::<Vec<_>>()
+    );
+
+    // Opt-in cap=1: at most 1 hit per key, captures all 6 distinct documents deterministically.
+    let mut q_cap = Query::new("m", "quartz nebula");
+    q_cap.k = 6;
+    q_cap.max_hits_per_key = Some(1);
+    let c1 = ix1.search(&s1, &q_cap).unwrap();
+    let c2 = ix2.search(&s2, &q_cap).unwrap();
+    assert_eq!(c1.hits.len(), 6);
+    assert_eq!(
+        c1.hits.iter().map(|h| (&h.key, h.offset, h.score.to_bits(), &h.text)).collect::<Vec<_>>(),
+        c2.hits.iter().map(|h| (&h.key, h.offset, h.score.to_bits(), &h.text)).collect::<Vec<_>>()
+    );
+    let unique_keys: std::collections::HashSet<&str> = c1.hits.iter().map(|h| h.key.as_str()).collect();
+    assert_eq!(unique_keys.len(), 6, "cap=1 must return 6 distinct keys");
+    // Verify exact byte-range citations on every hit.
+    for h in &c1.hits {
+        let o = s1.head("m", &h.key, nmm_core::store::Selector::Latest).unwrap();
+        let raw = s1.read_range(&o, h.offset, h.len as u64).unwrap();
+        assert_eq!(h.text.as_deref().unwrap().as_bytes(), raw.as_slice());
+    }
+}

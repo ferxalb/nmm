@@ -101,12 +101,18 @@ impl Hasher for IdHasher {
     fn finish(&self) -> u64 {
         self.0
     }
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        // Hash32's derived Hash writes the [u8;32] array (length prefix + bytes) in one call.
-        let mut v = 0u64;
-        for (i, b) in bytes.iter().rev().take(8).enumerate() {
-            v |= (*b as u64) << (8 * i);
-        }
+        // Hash32's derived Hash writes the [u8;32] array in one call; take 8 bytes directly.
+        let v = if bytes.len() >= 8 {
+            u64::from_le_bytes(bytes[bytes.len() - 8..].try_into().unwrap())
+        } else {
+            let mut v = 0u64;
+            for (i, b) in bytes.iter().rev().enumerate() {
+                v |= (*b as u64) << (8 * i);
+            }
+            v
+        };
         self.0 ^= v;
     }
     fn write_usize(&mut self, _: usize) {}

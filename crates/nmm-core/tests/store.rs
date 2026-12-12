@@ -878,3 +878,66 @@ fn reference_scan_lists_every_object_version_with_missing_chunks() {
         v
     }
 }
+
+#[test]
+fn put_bytes_matches_streaming_put_chunk_for_chunk_across_sizes() {
+    let mut cfg = small_cfg();
+    // Use small_cfg chunk params (min=4096, avg=8192, max=16384) and also test default params.
+    for params in [cfg.chunk, ChunkParams::DEFAULT] {
+        cfg.chunk = params;
+        let d_slice = tempfile::tempdir().unwrap();
+        let d_stream = tempfile::tempdir().unwrap();
+        Store::init_local(d_slice.path(), cfg.clone()).unwrap();
+        Store::init_local(d_stream.path(), cfg.clone()).unwrap();
+        let s_slice = Store::open_local_writer(d_slice.path()).unwrap();
+        let s_stream = Store::open_local_writer(d_stream.path()).unwrap();
+
+        let sizes = [
+            0usize,
+            1,
+            63,
+            64,
+            params.min as usize - 1,
+            params.min as usize,
+            params.min as usize + 1,
+            params.avg as usize,
+            params.max as usize - 1,
+            params.max as usize,
+            params.max as usize + 1,
+            (params.max as usize) * 2 + 137,
+        ];
+        for (idx, &sz) in sizes.iter().enumerate() {
+            let mut blob = vec![0u8; sz];
+            if idx % 2 == 0 {
+                ChaCha8Rng::seed_from_u64(1000 + idx as u64).fill_bytes(&mut blob);
+            } else {
+                blob = data(2000 + idx as u64, sz);
+            }
+            let key = format!("k/{idx}");
+            let meta = vec![("idx".into(), idx.to_string())];
+            let mut t1 = s_slice.begin().unwrap();
+            let st1 = t1.put_bytes("ns", &key, &blob, meta.clone()).unwrap();
+            t1.commit().unwrap();
+
+            let mut t2 = s_stream.begin().unwrap();
+            let st2 = t2.put("ns", &key, &mut std::io::Cursor::new(&blob), meta).unwrap();
+            t2.commit().unwrap();
+
+            assert_eq!(st1.size, st2.size, "sz={sz}");
+            assert_eq!(st1.chunks, st2.chunks, "sz={sz}");
+            assert_eq!(st1.new_chunks, st2.new_chunks, "sz={sz}");
+            assert_eq!(st1.root, st2.root, "sz={sz}");
+
+            let o1 = s_slice.head("ns", &key, Selector::Latest).unwrap();
+            let o2 = s_stream.head("ns", &key, Selector::Latest).unwrap();
+            assert_eq!(&*o1.chunks, &*o2.chunks, "chunks differ for sz={sz}");
+            assert_eq!(&*o1.starts, &*o2.starts, "starts differ for sz={sz}");
+            assert_eq!(o1.root, o2.root, "root differs for sz={sz}");
+            assert_eq!(o1.meta, o2.meta, "meta differs for sz={sz}");
+            assert_eq!(s_slice.get_bytes("ns", &key, Selector::Latest).unwrap(), blob);
+            assert_eq!(s_slice.read_range(&o1, 0, o1.size).unwrap(), blob);
+        }
+        assert!(s_slice.verify(true).unwrap().errors.is_empty());
+        assert!(s_stream.verify(true).unwrap().errors.is_empty());
+    }
+}

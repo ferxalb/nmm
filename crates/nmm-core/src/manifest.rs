@@ -44,10 +44,14 @@ pub fn manifest_key(seq: u64) -> String {
 }
 
 pub fn encode(m: &Manifest) -> Vec<u8> {
-    let body = serde_json::to_vec(m).expect("manifest serializes");
-    let mut out = body.clone();
+    // Pre-size for JSON envelope + ~88 bytes per SegRef + "\n" + 64 hex bytes + "\n".
+    let mut out = Vec::with_capacity(128 + m.segments.len() * 88 + 66);
+    serde_json::to_writer(&mut out, m).expect("manifest serializes");
+    let digest = blake3::hash(&out);
+    let hex = digest.to_hex();
+    out.reserve(66);
     out.push(b'\n');
-    out.extend_from_slice(blake3::hash(&body).to_hex().as_bytes());
+    out.extend_from_slice(hex.as_bytes());
     out.push(b'\n');
     out
 }
@@ -123,5 +127,42 @@ mod tests {
         let le = encode(&legacy);
         assert!(!std::str::from_utf8(&le).unwrap().contains("\"op\""));
         assert_eq!(decode(&le).unwrap().op, "");
+    }
+
+    #[test]
+    fn single_buffer_encode_is_byte_identical_to_legacy_encoder() {
+        fn legacy_encode(m: &Manifest) -> Vec<u8> {
+            let body = serde_json::to_vec(m).expect("manifest json");
+            let sum = blake3::hash(&body).to_hex();
+            let mut out = body;
+            out.push(b'\n');
+            out.extend_from_slice(sum.as_bytes());
+            out.push(b'\n');
+            out
+        }
+        for n in [0usize, 1, 32, 256, 4096] {
+            for op in ["", "w-1/42/abcdef", "w\"quote\\slash\nline"] {
+                let segs = (0..n)
+                    .map(|i| SegRef {
+                        id: format!("{i:064x}"),
+                        bytes: (i as u64 + 1) * 4096,
+                        chunks: (i as u64 % 17) + 1,
+                        seq: i as u64 + 1,
+                    })
+                    .collect();
+                let m = Manifest {
+                    format: FORMAT,
+                    seq: n as u64 + 1,
+                    ts_ms: 1_700_000_000_000 + n as u64,
+                    writer: "writer-\"1\"".into(),
+                    segments: segs,
+                    op: op.into(),
+                };
+                let got = encode(&m);
+                let want = legacy_encode(&m);
+                assert_eq!(got, want, "n={n} op={op:?}");
+                assert_eq!(decode(&got).unwrap(), m);
+            }
+        }
     }
 }

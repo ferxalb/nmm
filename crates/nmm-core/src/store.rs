@@ -1423,18 +1423,19 @@ impl Store {
         use crate::iostat::{timed, Phase};
         let mut first_upload: Option<std::time::Instant> = None;
         let mut outputs = Vec::with_capacity(plan.groups.len());
+        let mut area: Vec<u8> = Vec::new();
         for members in &plan.groups {
             let t_prep = std::time::Instant::now();
             let tmp = self.backend.staging_dir().join(format!("mrg-{}-{}.nseg.tmp", self.writer_id, rand::random::<u64>()));
             let mut w = SegmentWriter::create(&tmp)?;
-            let res = (|| -> Result<(String, u64, u64)> {
+            let res = (|| -> Result<(String, u64, u64, Vec<segment::Entry>)> {
                 let mut recs: Vec<Record> = Vec::new();
                 for r in members {
                     let key = segment::segment_key(&r.id);
                     let ft = self.read_footer(&key, &r.id)?;
                     // one read of the frame area, then frames are copied in entry order
                     let end = ft.entries.iter().map(|e| e.off + e.clen as u64).max().unwrap_or(8);
-                    let mut area = vec![0u8; (end - 8) as usize];
+                    area.resize((end - 8) as usize, 0);
                     self.backend.read_at(&key, 8, &mut area)?;
                     let frame = |e: &segment::Entry| &area[(e.off - 8) as usize..(e.off - 8 + e.clen as u64) as usize];
                     let mut i = 0;
@@ -1465,16 +1466,16 @@ impl Store {
                     }
                 }
                 let n = w.len() as u64;
-                let (path, id, len) = w.finish(&record::encode(&recs))?;
+                let (path, id, len, entries) = w.finish_with_entries(&record::encode(&recs))?;
                 timed(Phase::MergePrepare, t_prep.elapsed().as_micros() as u64);
                 crate::fault::hit("store.merge.before_upload")?;
                 let t_up = std::time::Instant::now();
                 self.backend.put_file(&segment::segment_key(&id), &path)?;
                 timed(Phase::MergeUpload, t_up.elapsed().as_micros() as u64);
                 crate::iostat::wrote(crate::iostat::Cat::SegMerge, len, true);
-                Ok((id, len, n))
+                Ok((id, len, n, entries))
             })();
-            let (id, len, n) = match res {
+            let (id, len, n, entries) = match res {
                 Ok(x) => x,
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
@@ -1482,8 +1483,10 @@ impl Store {
                 }
             };
             first_upload.get_or_insert_with(std::time::Instant::now);
-            // The output's own footer, kept for installation without I/O on the writer.
-            let footer = self.read_footer(&segment::segment_key(&id), &id)?;
+            // Entries were just written by `SegmentWriter` with identical `(off, clen, ulen, codec,
+            // inner, flen)` to `parse_footer`; install_merge uses only `id` and `entries`, avoiding
+            // a redundant disk read + footer hash + zstd decode of the merged records.
+            let footer = segment::Footer { id: id.clone(), entries, records: Vec::new(), file_len: len };
             let seq = members.iter().map(|r| r.seq).max().unwrap_or(plan.base_seq);
             outputs.push((SegRef { id, bytes: len, chunks: n, seq }, footer));
         }
@@ -1854,7 +1857,12 @@ impl Store {
         let mut buf = vec![0u8; (o.starts[last] + refs.last().unwrap().len as u64 - o.starts[first]) as usize];
         self.read_chunks_into(refs, &mut buf)?;
         let base = o.starts[first];
-        Ok(buf[(off - base) as usize..(end - base) as usize].to_vec())
+        let lo = (off - base) as usize;
+        let hi = (end - base) as usize;
+        if lo == 0 && hi == buf.len() {
+            return Ok(buf);
+        }
+        Ok(buf[lo..hi].to_vec())
     }
 
     /// Random-access read of a small byte range whose exact content hash is already known
@@ -1868,6 +1876,10 @@ impl Store {
     /// content ID, so the bytes returned are always verified one way or the other. With
     /// `verify_reads` off, no hash is computed (same contract as `read_range`).
     pub fn read_fragment(&self, o: &ObjectInfo, off: u64, len: u64, expect: &[u8; 16]) -> Result<Vec<u8>> {
+        const SCRATCH_RETAIN_CAP: usize = 256 << 10;
+        thread_local! {
+            static FRAG_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<u8>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        }
         let end = off.saturating_add(len).min(o.size);
         if off >= end {
             return Ok(Vec::new());
@@ -1876,27 +1888,81 @@ impl Store {
         let last = o.starts.partition_point(|&s| s < end) - 1;
         let locs = self.locate(&o.chunks[first..=last])?;
         let mut out = Vec::with_capacity((end - off) as usize);
-        let mut scratch: Vec<u8> = Vec::new();
-        let mut src: Vec<u8> = Vec::new();
-        let attempt = (|| -> Result<()> {
-            for (i, (seg, l)) in locs.iter().enumerate() {
+        let attempt = FRAG_SCRATCH.with(|cell| -> Result<()> {
+            let mut bufs = cell.borrow_mut();
+            struct CapGuard<'a>(&'a mut (Vec<u8>, Vec<u8>));
+            impl Drop for CapGuard<'_> {
+                fn drop(&mut self) {
+                    if self.0.0.capacity() > SCRATCH_RETAIN_CAP {
+                        self.0.0 = Vec::new();
+                    }
+                    if self.0.1.capacity() > SCRATCH_RETAIN_CAP {
+                        self.0.1 = Vec::new();
+                    }
+                }
+            }
+            let guard = CapGuard(&mut bufs);
+            let (src, scratch) = (&mut guard.0.0, &mut guard.0.1);
+            let mut i = 0usize;
+            while i < locs.len() {
+                let (seg, l) = &locs[i];
                 let cstart = o.starts[first + i];
                 let lo = off.max(cstart) - cstart;
                 let hi = end.min(cstart + l.ulen as u64) - cstart;
-                let (frame_lo, frame_hi) = if l.codec == Codec::ZstdGroup { (l.inner as u64 + lo, l.inner as u64 + hi) } else { (lo, hi) };
-                src.resize(l.clen as usize, 0);
-                self.backend.read_at(seg, l.off, &mut src)?;
                 if l.codec == Codec::Raw {
-                    let s = src.get(frame_lo as usize..frame_hi as usize).ok_or_else(|| Error::corrupt("raw frame extent"))?;
-                    out.extend_from_slice(s);
+                    if l.inner != 0 || lo > hi || hi > l.clen as u64 {
+                        return Err(Error::corrupt("raw frame extent"));
+                    }
+                    let read_off = l.off.checked_add(lo).ok_or_else(|| Error::corrupt("raw frame offset overflow"))?;
+                    let want = (hi - lo) as usize;
+                    let old = out.len();
+                    out.resize(old + want, 0);
+                    self.backend.read_at(seg, read_off, &mut out[old..])?;
+                    i += 1;
+                } else if l.codec == Codec::ZstdGroup {
+                    // Coalesce consecutive chunks belonging to the same grouped frame so a
+                    // fragment straddling a chunk boundary inside one group decodes it once.
+                    let mut j = i + 1;
+                    let mut max_hi = (l.inner as u64).checked_add(hi).ok_or_else(|| Error::corrupt("group offset overflow"))?;
+                    while j < locs.len()
+                        && locs[j].1.codec == Codec::ZstdGroup
+                        && locs[j].0 == *seg
+                        && locs[j].1.off == l.off
+                        && locs[j].1.clen == l.clen
+                    {
+                        let cs = o.starts[first + j];
+                        let hj = end.min(cs + locs[j].1.ulen as u64) - cs;
+                        let fhi = (locs[j].1.inner as u64).checked_add(hj).ok_or_else(|| Error::corrupt("group offset overflow"))?;
+                        max_hi = max_hi.max(fhi);
+                        j += 1;
+                    }
+                    src.resize(l.clen as usize, 0);
+                    self.backend.read_at(seg, l.off, src)?;
+                    scratch.resize(max_hi as usize, 0);
+                    codec::decompress_prefix(Codec::ZstdGroup, src, scratch)?;
+                    for k in i..j {
+                        let lk = &locs[k].1;
+                        let cs = o.starts[first + k];
+                        let lk_lo = off.max(cs) - cs;
+                        let lk_hi = end.min(cs + lk.ulen as u64) - cs;
+                        let flo = lk.inner as usize + lk_lo as usize;
+                        let fhi = lk.inner as usize + lk_hi as usize;
+                        let s = scratch.get(flo..fhi).ok_or_else(|| Error::corrupt("group frame extent"))?;
+                        out.extend_from_slice(s);
+                    }
+                    i = j;
                 } else {
-                    scratch.resize(frame_hi as usize, 0);
-                    codec::decompress_prefix(l.codec, &src, &mut scratch)?;
-                    out.extend_from_slice(&scratch[frame_lo as usize..]);
+                    src.resize(l.clen as usize, 0);
+                    self.backend.read_at(seg, l.off, src)?;
+                    scratch.resize(hi as usize, 0);
+                    codec::decompress_prefix(l.codec, src, scratch)?;
+                    let s = scratch.get(lo as usize..hi as usize).ok_or_else(|| Error::corrupt("frame extent"))?;
+                    out.extend_from_slice(s);
+                    i += 1;
                 }
             }
             Ok(())
-        })();
+        });
         if !self.verify_reads && attempt.is_ok() {
             return Ok(out);
         }
@@ -2016,7 +2082,20 @@ impl Store {
     pub fn get_bytes(&self, ns: &str, key: &str, sel: Selector) -> Result<Vec<u8>> {
         let o = self.head(ns, key, sel)?;
         let mut v = Vec::with_capacity(o.size as usize);
-        self.read_to(&o, &mut v)?;
+        const BATCH: u64 = 32 << 20;
+        let mut i = 0;
+        while i < o.chunks.len() {
+            let mut j = i;
+            let mut bytes = 0u64;
+            while j < o.chunks.len() && (bytes < BATCH || j == i) {
+                bytes += o.chunks[j].len as u64;
+                j += 1;
+            }
+            let start = v.len();
+            v.resize(start + bytes as usize, 0);
+            self.read_chunks_into(&o.chunks[i..j], &mut v[start..])?;
+            i = j;
+        }
         Ok(v)
     }
 
@@ -2029,7 +2108,7 @@ impl Store {
         // publication whose outcome is unknown must be resolved first.
         self.reconcile()?;
         Ok(Txn { store: self, seg: None, seg_index: 0, sealed: Vec::new(), pending: IdMap::default(), records: Vec::new(),
-            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new(), first_upload: None, poisoned: None })
+            next_version: HashMap::new(), scratch: Vec::new(), window: Vec::new(), comp_buf: Vec::new(), first_upload: None, poisoned: None })
     }
 
     // ---------------------------------------------------------------- verify & stats
@@ -2360,18 +2439,19 @@ impl Store {
     /// and copies nothing.
     pub fn commit_group(&self, ops: &[GroupOp<'_>], max_attempts: u32) -> GroupResult {
         let n = ops.len();
-        let mut failed: Vec<Option<Error>> = (0..n).map(|_| None).collect();
+        let mut failed: Vec<Option<Error>> = Vec::new();
         let mut attempts = 0u32;
         while attempts < max_attempts.max(1) {
             attempts += 1;
             let mut tx = match self.begin() {
                 Ok(t) => t,
-                Err(e) => return Self::group_result(failed, Vec::new(), Err(e), attempts),
+                Err(e) => return Self::group_result(failed, Vec::new(), n, Err(e), attempts),
             };
-            let mut oks: Vec<Option<GroupOk>> = (0..n).map(|_| None).collect();
+            let mut results: Vec<Result<GroupOk>> = Vec::with_capacity(n);
             let mut poisoned = false;
             for (i, op) in ops.iter().enumerate() {
-                if failed[i].is_some() {
+                if failed.get(i).is_some_and(Option::is_some) {
+                    results.push(Err(Error::Aborted("group commit: excluded earlier".into())));
                     continue;
                 }
                 let r = match op {
@@ -2382,38 +2462,56 @@ impl Store {
                     },
                 };
                 match r {
-                    Ok(v) => oks[i] = Some(v),
+                    Ok(v) => results.push(Ok(v)),
                     Err(e) => {
-                        failed[i] = Some(e);
                         if tx.is_poisoned() {
+                            if failed.is_empty() {
+                                failed.resize_with(n, || None);
+                            }
+                            failed[i] = Some(e);
                             poisoned = true;
                             break;
                         }
+                        results.push(Err(e));
                     }
                 }
             }
             if poisoned {
+                // Record any pre-staging errors seen on this attempt before dropping the poisoned txn.
+                for (i, r) in results.into_iter().enumerate() {
+                    if let Err(e) = r {
+                        if failed[i].is_none() {
+                            failed[i] = Some(e);
+                        }
+                    }
+                }
                 drop(tx); // nothing published; retry the others from scratch
                 continue;
             }
             let commit = tx.commit();
-            return Self::group_result(failed, oks, commit, attempts);
+            if failed.is_empty() {
+                return GroupResult { ops: results, commit, attempts };
+            }
+            return Self::group_result(failed, results, n, commit, attempts);
+        }
+        if failed.is_empty() {
+            failed.resize_with(n, || None);
         }
         for f in failed.iter_mut().filter(|f| f.is_none()) {
             *f = Some(Error::Aborted("group commit: retry budget exhausted after failed operations; nothing was published".into()));
         }
-        Self::group_result(failed, Vec::new(), Err(Error::Aborted("group commit: retry budget exhausted".into())), attempts)
+        Self::group_result(failed, Vec::new(), n, Err(Error::Aborted("group commit: retry budget exhausted".into())), attempts)
     }
 
-    fn group_result(failed: Vec<Option<Error>>, mut oks: Vec<Option<GroupOk>>, commit: Result<CommitInfo>, attempts: u32) -> GroupResult {
-        oks.resize_with(failed.len(), || None);
+    fn group_result(mut failed: Vec<Option<Error>>, mut results: Vec<Result<GroupOk>>, n: usize, commit: Result<CommitInfo>, attempts: u32) -> GroupResult {
+        failed.resize_with(n, || None);
+        results.resize_with(n, || Err(Error::Aborted("group commit: not staged; nothing was published".into())));
         let ops = failed
             .into_iter()
-            .zip(oks)
-            .map(|(f, o)| match (f, o) {
-                (Some(e), _) => Err(e),
-                (None, Some(v)) => Ok(v),
-                (None, None) => Err(Error::Aborted("group commit: not staged; nothing was published".into())),
+            .zip(results)
+            .map(|(f, r)| match f {
+                Some(e) => Err(e),
+                None => r,
             })
             .collect();
         GroupResult { ops, commit, attempts }
@@ -2436,6 +2534,7 @@ pub struct Txn<'a> {
     next_version: HashMap<(String, String), u64>,
     scratch: Vec<(usize, usize)>,
     window: Vec<u8>,
+    comp_buf: Vec<u8>,
     first_upload: Option<std::time::Instant>,
     /// Phase 1 closure (D1): set when an operation failed after it began staging data. The
     /// staged chunk map, the open segment writer and the sealed list may then disagree (a frame
@@ -2520,69 +2619,116 @@ impl<'a> Txn<'a> {
         self.poison(r)
     }
 
-    fn put_staged(&mut self, ns: &str, key: &str, src: &mut dyn Read, meta: Vec<(String, String)>) -> Result<PutStats> {
+    fn stage_chunk_slices(
+        &mut self,
+        buf: &[u8],
+        batch: &[(usize, usize)],
+        level: i32,
+        probe: bool,
+        st: &mut PutStats,
+        refs: &mut Vec<ChunkRef>,
+        root: &mut crate::hash::ObjectRootHasher,
+    ) -> Result<()> {
         let store: &'a Store = self.store;
-        let (chunk_params, level, _) = store.policy(ns);
         let cfg = &store.cfg;
-        let mut chunker = StreamChunker::with_buffer(src, chunk_params, 16 << 20, std::mem::take(&mut self.window));
-        let mut root = store.keys.object_hasher();
-        let mut refs: Vec<ChunkRef> = Vec::new();
-        let mut st = PutStats::default();
-        let mut batch = std::mem::take(&mut self.scratch);
-        loop {
-            let end = chunker.next_batch(&mut batch)?;
-            if batch.is_empty() {
-                break;
-            }
-            let buf = &chunker.buf;
-            let keys = &store.keys;
-            let ids: Vec<Hash32> = batch.par_iter().map(|&(s, l)| keys.chunk_id(&buf[s..s + l])).collect();
-            // Decide which chunks are new (first occurrence, not committed, not staged).
-            let mut todo: Vec<usize> = Vec::new();
-            {
-                let committed = store.state.read().unwrap();
-                let mut seen = crate::hash::IdSet::default();
-                for (i, id) in ids.iter().enumerate() {
-                    if !committed.chunks.contains_key(id) && !self.pending.contains_key(id) && seen.insert(*id) {
-                        todo.push(i);
+        if batch.len() == 1 {
+            let (s, l) = batch[0];
+            let slice = &buf[s..s + l];
+            let id = store.keys.chunk_id(slice);
+            let is_new = !self.pending.contains_key(&id) && !store.state.read().unwrap().chunks.contains_key(&id);
+            if is_new {
+                let mut comp = std::mem::take(&mut self.comp_buf);
+                let c = codec::compress(slice, level, probe, &mut comp);
+                let data: &[u8] = if c == Codec::Raw { slice } else { &comp };
+                let seg_local = self.seg_index;
+                let res = (|| -> Result<()> {
+                    crate::fault::hit("store.txn.stage_chunk")?;
+                    let w = self.writer()?;
+                    let off = w.append(id, c, data, l as u32)?;
+                    let full = w.frame_bytes() >= cfg.segment_target;
+                    self.pending.insert(id, PendingLoc { seg_local, off, clen: data.len() as u32, ulen: l as u32, codec: c, inner: 0, flen: l as u32 });
+                    st.new_chunks += 1;
+                    st.new_bytes += l as u64;
+                    st.stored_bytes += data.len() as u64;
+                    if full {
+                        self.seal(&[])?;
                     }
+                    Ok(())
+                })();
+                self.comp_buf = comp;
+                res?;
+            }
+            refs.push(ChunkRef { id, len: l as u32 });
+            root.push(&id, l as u32);
+            st.size += l as u64;
+            return Ok(());
+        }
+        let keys = &store.keys;
+        let ids: Vec<Hash32> = batch.par_iter().map(|&(s, l)| keys.chunk_id(&buf[s..s + l])).collect();
+        // Decide which chunks are new (first occurrence, not committed, not staged).
+        let mut todo: Vec<usize> = Vec::new();
+        {
+            let committed = store.state.read().unwrap();
+            let mut seen = crate::hash::IdSet::default();
+            for (i, id) in ids.iter().enumerate() {
+                if !committed.chunks.contains_key(id) && !self.pending.contains_key(id) && seen.insert(*id) {
+                    todo.push(i);
                 }
             }
-            let probe = cfg.entropy_probe;
-            let compressed: Vec<(Codec, Vec<u8>)> = todo
-                .par_iter()
+        }
+        let compressed: Vec<(Codec, Vec<u8>)> = if todo.len() <= 1 {
+            todo.iter()
                 .map(|&i| {
                     let (s, l) = batch[i];
                     let mut out = Vec::new();
                     let c = codec::compress(&buf[s..s + l], level, probe, &mut out);
                     (c, out)
                 })
-                .collect();
-            for (&i, (c, payload)) in todo.iter().zip(compressed) {
-                let (s, l) = batch[i];
-                let data: &[u8] = if c == Codec::Raw { &chunker.buf[s..s + l] } else { &payload };
-                let seg_local = self.seg_index;
-                crate::fault::hit("store.txn.stage_chunk")?;
-                let w = self.writer()?;
-                let off = w.append(ids[i], c, data, l as u32)?;
-                let full = w.frame_bytes() >= cfg.segment_target;
-                self.pending.insert(ids[i], PendingLoc { seg_local, off, clen: data.len() as u32, ulen: l as u32, codec: c, inner: 0, flen: l as u32 });
-                st.new_chunks += 1;
-                st.new_bytes += l as u64;
-                st.stored_bytes += data.len() as u64;
-                if full {
-                    self.seal(&[])?;
-                }
+                .collect()
+        } else {
+            todo.par_iter()
+                .map(|&i| {
+                    let (s, l) = batch[i];
+                    let mut out = Vec::new();
+                    let c = codec::compress(&buf[s..s + l], level, probe, &mut out);
+                    (c, out)
+                })
+                .collect()
+        };
+        for (&i, (c, payload)) in todo.iter().zip(compressed) {
+            let (s, l) = batch[i];
+            let data: &[u8] = if c == Codec::Raw { &buf[s..s + l] } else { &payload };
+            let seg_local = self.seg_index;
+            crate::fault::hit("store.txn.stage_chunk")?;
+            let w = self.writer()?;
+            let off = w.append(ids[i], c, data, l as u32)?;
+            let full = w.frame_bytes() >= cfg.segment_target;
+            self.pending.insert(ids[i], PendingLoc { seg_local, off, clen: data.len() as u32, ulen: l as u32, codec: c, inner: 0, flen: l as u32 });
+            st.new_chunks += 1;
+            st.new_bytes += l as u64;
+            st.stored_bytes += data.len() as u64;
+            if full {
+                self.seal(&[])?;
             }
-            for (i, &(_, l)) in batch.iter().enumerate() {
-                refs.push(ChunkRef { id: ids[i], len: l as u32 });
-                root.push(&ids[i], l as u32);
-                st.size += l as u64;
-            }
-            chunker.consume(end);
         }
-        self.scratch = batch;
-        self.window = chunker.into_buffer();
+        for (i, &(_, l)) in batch.iter().enumerate() {
+            refs.push(ChunkRef { id: ids[i], len: l as u32 });
+            root.push(&ids[i], l as u32);
+            st.size += l as u64;
+        }
+        Ok(())
+    }
+
+    fn finish_put(
+        &mut self,
+        ns: &str,
+        key: &str,
+        meta: Vec<(String, String)>,
+        refs: Vec<ChunkRef>,
+        root: crate::hash::ObjectRootHasher,
+        mut st: PutStats,
+    ) -> Result<PutStats> {
+        let store: &'a Store = self.store;
         st.chunks = refs.len() as u64;
         let root = root.finish();
         st.root = root.to_hex();
@@ -2598,6 +2744,83 @@ impl<'a> Txn<'a> {
         st.version = self.version_for(ns, key);
         self.records.push(Record::Put(PutRecord { ns: ns.into(), key: key.into(), version: st.version, ts_ms: now_ms(), size: st.size, root, chunks: refs.into(), meta, orig_seq: None }));
         Ok(st)
+    }
+
+    fn put_staged(&mut self, ns: &str, key: &str, src: &mut dyn Read, meta: Vec<(String, String)>) -> Result<PutStats> {
+        let store: &'a Store = self.store;
+        let (chunk_params, level, _) = store.policy(ns);
+        let probe = store.cfg.entropy_probe;
+        let mut chunker = StreamChunker::with_buffer(src, chunk_params, 16 << 20, std::mem::take(&mut self.window));
+        let mut root = store.keys.object_hasher();
+        let mut refs: Vec<ChunkRef> = Vec::new();
+        let mut st = PutStats::default();
+        let mut batch = std::mem::take(&mut self.scratch);
+        let res = (|| -> Result<()> {
+            loop {
+                let end = chunker.next_batch(&mut batch)?;
+                if batch.is_empty() {
+                    break;
+                }
+                self.stage_chunk_slices(&chunker.buf, &batch, level, probe, &mut st, &mut refs, &mut root)?;
+                chunker.consume(end);
+            }
+            Ok(())
+        })();
+        self.scratch = batch;
+        self.window = chunker.into_buffer();
+        res?;
+        self.finish_put(ns, key, meta, refs, root, st)
+    }
+
+    fn put_bytes_staged(&mut self, ns: &str, key: &str, data: &[u8], meta: Vec<(String, String)>) -> Result<PutStats> {
+        let store: &'a Store = self.store;
+        let (chunk_params, level, _) = store.policy(ns);
+        let probe = store.cfg.entropy_probe;
+        let mut root = store.keys.object_hasher();
+        let mut refs: Vec<ChunkRef> = Vec::new();
+        let mut st = PutStats::default();
+        if data.is_empty() {
+            return self.finish_put(ns, key, meta, refs, root, st);
+        }
+        if data.len() <= chunk_params.min as usize {
+            // FastCDC v2020 (fastcdc 5.0.0 src/v2020/mod.rs:379-382) returns the entire slice as
+            // one chunk whenever `len <= min_size`. Stage the borrowed slice directly without
+            // allocating a 16 MiB streaming window or copying the input.
+            let single = [(0usize, data.len())];
+            self.stage_chunk_slices(data, &single, level, probe, &mut st, &mut refs, &mut root)?;
+            return self.finish_put(ns, key, meta, refs, root, st);
+        }
+        // Larger in-memory slices: chunk directly from the borrowed slice in bounded <=16 MiB
+        // batches so compressed output memory stays bounded without allocating/copying a 16 MiB
+        // streaming window.
+        let mut batch = std::mem::take(&mut self.scratch);
+        let res = (|| -> Result<()> {
+            const BATCH_BYTES: usize = 16 << 20;
+            let cdc = fastcdc::v2020::FastCDC::with_level(
+                data,
+                chunk_params.min as usize,
+                chunk_params.avg as usize,
+                chunk_params.max as usize,
+                fastcdc::v2020::Normalization::Level1,
+            );
+            let mut pos = 0usize;
+            while pos < data.len() {
+                batch.clear();
+                let mut acc = 0usize;
+                while pos < data.len() && (acc < BATCH_BYTES || batch.is_empty()) {
+                    let (_, end) = cdc.cut(pos, data.len() - pos);
+                    let len = end - pos;
+                    batch.push((pos, len));
+                    acc += len;
+                    pos = end;
+                }
+                self.stage_chunk_slices(data, &batch, level, probe, &mut st, &mut refs, &mut root)?;
+            }
+            Ok(())
+        })();
+        self.scratch = batch;
+        res?;
+        self.finish_put(ns, key, meta, refs, root, st)
     }
 
     /// Store many in-memory objects of one namespace as the next versions of their keys, using all
@@ -2804,7 +3027,11 @@ impl<'a> Txn<'a> {
     }
 
     pub fn put_bytes(&mut self, ns: &str, key: &str, data: &[u8], meta: Vec<(String, String)>) -> Result<PutStats> {
-        self.put(ns, key, &mut &data[..], meta)
+        keys::validate_ns(ns)?;
+        keys::validate_key(key)?;
+        self.check_poisoned()?;
+        let r = self.put_bytes_staged(ns, key, data, meta);
+        self.poison(r)
     }
 
     pub fn delete(&mut self, ns: &str, key: &str) -> Result<u64> {

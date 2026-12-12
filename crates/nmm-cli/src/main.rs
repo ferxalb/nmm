@@ -145,6 +145,9 @@ enum Cmd {
         since_ms: Option<u64>,
         #[arg(long)]
         until_ms: Option<u64>,
+        /// Maximum hits returned per key (opt-in diversity across documents/sessions).
+        #[arg(long)]
+        max_per_key: Option<usize>,
         /// References only, no text.
         #[arg(long)]
         refs_only: bool,
@@ -494,7 +497,7 @@ fn run(cli: Cli) -> Result<()> {
             tx.commit()?;
             println!("snapshot {name:?} = seq {seq}");
         }
-        Cmd::Search { ns, query, k, budget_bytes, budget_tokens, exact, scan, prefix, sel, since_ms, until_ms, refs_only, no_refresh, json } => {
+        Cmd::Search { ns, query, k, budget_bytes, budget_tokens, exact, scan, prefix, sel, since_ms, until_ms, max_per_key, refs_only, no_refresh, json } => {
             let s = Store::open_local(&sd)?;
             let sel = sel.resolve(&s)?;
             if scan {
@@ -519,6 +522,7 @@ fn run(cli: Cli) -> Result<()> {
             q.sel = sel;
             q.since_ms = since_ms;
             q.until_ms = until_ms;
+            q.max_hits_per_key = max_per_key.filter(|&n| n > 0);
             q.fetch = !refs_only;
             let r = ix.search(&s, &q)?;
             if json {

@@ -465,6 +465,29 @@ impl NsSide {
             base,
         }
     }
+    /// Number of occurrences for `fno`, counting the checkpoint base range in O(1) without
+    /// scanning the mapped occurrence table.
+    pub fn occ_count(&self, fno: u32) -> usize {
+        let bf = self.base_frags();
+        let (mut cur, base_len) = if (fno as usize) < bf {
+            let (lo, hi) = self.base.as_ref().unwrap().occ_range(fno as usize);
+            (self.d_head_base.get(&fno).copied().unwrap_or(NONE), hi - lo)
+        } else {
+            (
+                self.d_head_new
+                    .get(fno as usize - bf)
+                    .copied()
+                    .unwrap_or(NONE),
+                0,
+            )
+        };
+        let mut n = base_len;
+        while cur != NONE {
+            n += 1;
+            cur = self.d_occs[cur as usize].next;
+        }
+        n
+    }
     pub fn find_frag(&self, h: &[u8; 16]) -> Option<u32> {
         if let Some(b) = &self.base {
             if let Some(f) = b.find_frag(h) {
@@ -788,7 +811,7 @@ impl NsSide {
             let mut start = 0u32;
             w.put(&start.to_le_bytes())?;
             for f in 0..n_frags as u32 {
-                start += self.occs(f).count() as u32;
+                start += self.occ_count(f) as u32;
                 w.put(&start.to_le_bytes())?;
             }
             w.pad_to(l.occs)?;

@@ -521,7 +521,7 @@ fn run(seed: u64) {
                     // preparation, and sometimes a compaction that replaces the planned inputs.
                     // Publication must rebase onto the current manifest or drop stale groups.
                     let plan = s.plan_merge(&o).unwrap();
-                    let mut fresh = |s: &Store, m: &mut Model, r: &mut ChaCha8Rng, pool: &mut Vec<Vec<u8>>| {
+                    let fresh = |s: &Store, m: &mut Model, r: &mut ChaCha8Rng, pool: &mut Vec<Vec<u8>>| {
                         let k = format!("split/{}", m.seq);
                         let mut v = blob(r, pool);
                         v.extend_from_slice(k.as_bytes());

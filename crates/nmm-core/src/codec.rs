@@ -116,6 +116,42 @@ pub fn compress_group(data: &[u8], level: i32, out: &mut Vec<u8>) -> bool {
     }
 }
 
+/// Compress `data` unconditionally with zstd at `level`, reusing the thread-local compressor
+/// context (avoids per-call `ZSTD_CCtx` allocation/free on segment record blocks).
+pub fn compress_zstd(data: &[u8], level: i32) -> Result<Vec<u8>> {
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(data.len()));
+    CCTX.with(|c| -> Result<()> {
+        let mut c = c.borrow_mut();
+        if c.as_ref().map(|(l, _)| *l != level).unwrap_or(true) {
+            *c = Some((level, zstd::bulk::Compressor::new(level).map_err(Error::Io)?));
+        }
+        c.as_mut().unwrap().1.compress_to_buffer(data, &mut out).map_err(Error::Io)?;
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Decode a zstd frame into `dst` (exact expected length), reusing the thread-local decompressor
+/// context. Callers must enforce their own upper bound on `dst.len()` before allocating (e.g.
+/// `MAX_FRAME` for chunk frames or `MAX_RECORDS` for segment record blocks).
+pub fn decompress_zstd_exact(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    DCTX.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.is_none() {
+            *d = Some(zstd::bulk::Decompressor::new().map_err(Error::Io)?);
+        }
+        let n = d.as_mut().unwrap().decompress_to_buffer(src, dst)
+            .map_err(|e| Error::corrupt(format!("zstd frame: {e}")))?;
+        if n != dst.len() {
+            return Err(Error::corrupt(format!("frame decoded to {n} bytes, expected {}", dst.len())));
+        }
+        Ok(())
+    })
+}
+
 /// Decode a frame into `dst`, which must be exactly the recorded decoded length.
 pub fn decompress_into(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()> {
     if dst.len() > MAX_FRAME {
@@ -129,19 +165,7 @@ pub fn decompress_into(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<()> {
             dst.copy_from_slice(src);
             Ok(())
         }
-        Codec::Zstd | Codec::ZstdGroup => DCTX.with(|d| {
-            let mut d = d.borrow_mut();
-            if d.is_none() {
-                *d = Some(zstd::bulk::Decompressor::new().map_err(Error::Io)?);
-            }
-            // decompress_to_buffer never writes beyond dst: bounded output, bomb-safe.
-            let n = d.as_mut().unwrap().decompress_to_buffer(src, dst)
-                .map_err(|e| Error::corrupt(format!("zstd frame: {e}")))?;
-            if n != dst.len() {
-                return Err(Error::corrupt(format!("frame decoded to {n} bytes, expected {}", dst.len())));
-            }
-            Ok(())
-        }),
+        Codec::Zstd | Codec::ZstdGroup => decompress_zstd_exact(src, dst),
     }
 }
 

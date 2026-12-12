@@ -387,6 +387,9 @@ pub struct Query {
     pub collector: Collector,
     /// Attach partition statistics to the response (diagnostics).
     pub debug: bool,
+    /// Optional per-key hit cap (opt-in diversity across documents/sessions; `None` = unlimited,
+    /// preserving default canonical ranking bit-for-bit).
+    pub max_hits_per_key: Option<usize>,
 }
 
 /// How candidates are selected from a partition (Phase 1.6, Workstream D).
@@ -460,8 +463,19 @@ impl Query {
             fetch: true,
             collector: Collector::Canonical,
             debug: false,
+            max_hits_per_key: None,
         }
     }
+}
+
+fn hex16(h: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for &b in h {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xf) as usize] as char);
+    }
+    out
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -955,12 +969,38 @@ impl Index {
                     if o.deleted || o.size > MAX_INDEX_OBJECT {
                         return Ok(None);
                     }
-                    let head = store.read_range(o, 0, 8192)?;
-                    if !looks_like_text(&head) {
+                    if o.size == 0 || o.chunks.is_empty() {
+                        return Ok(Some((Vec::new(), Vec::new())));
+                    }
+                    // Single-pass text probe + decode (NMM-01 C7): read only the chunks covering
+                    // the first 8 KiB, test `looks_like_text`, and reuse those bytes as the prefix
+                    // of `data` instead of reading, decompressing and hashing them twice.
+                    let head_end = 8192u64.min(o.size);
+                    let head_last = o.starts.partition_point(|&s| s < head_end).saturating_sub(1);
+                    let head_bytes =
+                        (o.starts[head_last] + o.chunks[head_last].len as u64) as usize;
+                    let mut data = vec![0u8; head_bytes];
+                    store.read_chunks_into(&o.chunks[..=head_last], &mut data)?;
+                    if !looks_like_text(&data[..head_end as usize]) {
                         return Ok(None);
                     }
-                    let mut data = Vec::with_capacity(o.size as usize);
-                    store.read_to(o, &mut data)?;
+                    if head_last + 1 < o.chunks.len() {
+                        data.reserve((o.size as usize).saturating_sub(head_bytes));
+                        let mut k = head_last + 1;
+                        const BATCH: u64 = 32 << 20;
+                        while k < o.chunks.len() {
+                            let mut end_k = k;
+                            let mut batch_bytes = 0u64;
+                            while end_k < o.chunks.len() && (batch_bytes < BATCH || end_k == k) {
+                                batch_bytes += o.chunks[end_k].len as u64;
+                                end_k += 1;
+                            }
+                            let start = data.len();
+                            data.resize(start + batch_bytes as usize, 0);
+                            store.read_chunks_into(&o.chunks[k..end_k], &mut data[start..])?;
+                            k = end_k;
+                        }
+                    }
                     let frags = fragment(&data, self.params)
                         .into_iter()
                         .map(|f| {
@@ -1174,6 +1214,8 @@ impl Index {
         let mut examined = 0u64;
         let mut timings = Timings::default();
         let mut seen_fno = std::collections::HashSet::new();
+        let mut per_key_hits: HashMap<String, usize> = HashMap::new();
+        let key_cap = q.max_hits_per_key.filter(|&c| c > 0);
         // Phase 1.1 rule kept deliberately: starting nearer k (k + max(k/2,4)) cut refs-only p95 by
         // 18-24% but changed which equal-score documents survive the top-k boundary (Block-Max WAND
         // prunes on score <= threshold), altering 4/4000 tuning-set hit lists. Rejected (docs/REGRESSIONS.md).
@@ -1264,6 +1306,11 @@ impl Index {
                 };
                 timings.resolve_us += tr.elapsed().as_micros() as u64;
                 let Some((o, info)) = first else { continue };
+                if let Some(cap) = key_cap {
+                    if per_key_hits.get(&info.key).copied().unwrap_or(0) >= cap {
+                        continue;
+                    }
+                }
                 if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
                     truncated = true;
                     budget_skips += 1;
@@ -1291,6 +1338,9 @@ impl Index {
                 if q.exact && !text.as_deref().is_some_and(|t| t.contains(q.text.as_str())) {
                     continue;
                 }
+                if key_cap.is_some() {
+                    *per_key_hits.entry(info.key.clone()).or_insert(0) += 1;
+                }
                 delivered += o.len as u64;
                 hits.push(Hit {
                     score,
@@ -1310,10 +1360,7 @@ impl Index {
                     len: o.len,
                     line: o.line,
                     object_root: info.root.to_hex(),
-                    fragment: side
-                        .frag_hash(fno)
-                        .map(|h| h.iter().map(|b| format!("{b:02x}")).collect())
-                        .unwrap_or_default(),
+                    fragment: side.frag_hash(fno).map(hex16).unwrap_or_default(),
                     also_in: also,
                     text: if q.fetch { text } else { None },
                 });
@@ -1588,6 +1635,12 @@ impl Index {
         let mut examined = 0u64;
         let mut timings = Timings::default();
         let mut seen: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
+        let key_cap = q.max_hits_per_key.filter(|&c| c > 0);
+        let mut per_key_hits: Vec<HashMap<String, usize>> = if key_cap.is_some() {
+            (0..parts.len()).map(|_| HashMap::new()).collect()
+        } else {
+            Vec::new()
+        };
         let mut limit = (q.k * 4).max(16);
         let mut budget_skips = 0usize;
         // Phase 1.6: one weight per partition, scored with the summed statistics.
@@ -1705,8 +1758,6 @@ impl Index {
                 let (ns, _) = &parts[pi];
                 let side = &sides[pi];
                 let tr = Instant::now();
-                let mut qq = q.clone();
-                qq.ns = ns.clone();
                 let cached = if fast {
                     resolve_latest_cached(store, ns, side, fno, epochs[pi], q.prefix.as_deref())
                 } else {
@@ -1714,10 +1765,19 @@ impl Index {
                 };
                 let (first, also) = match cached {
                     Some(r) => r,
-                    None => resolve_slow(store, &qq, side, fno),
+                    None => {
+                        let mut qq = q.clone();
+                        qq.ns = ns.clone();
+                        resolve_slow(store, &qq, side, fno)
+                    }
                 };
                 timings.resolve_us += tr.elapsed().as_micros() as u64;
                 let Some((o, info)) = first else { continue };
+                if let Some(cap) = key_cap {
+                    if per_key_hits[pi].get(&info.key).copied().unwrap_or(0) >= cap {
+                        continue;
+                    }
+                }
                 if q.budget_bytes > 0 && delivered + o.len as u64 > q.budget_bytes as u64 {
                     truncated = true;
                     budget_skips += 1;
@@ -1743,6 +1803,9 @@ impl Index {
                 if q.exact && !text.as_deref().is_some_and(|t| t.contains(q.text.as_str())) {
                     continue;
                 }
+                if key_cap.is_some() {
+                    *per_key_hits[pi].entry(info.key.clone()).or_insert(0) += 1;
+                }
                 delivered += o.len as u64;
                 hits.push(Hit {
                     score,
@@ -1762,10 +1825,7 @@ impl Index {
                     len: o.len,
                     line: o.line,
                     object_root: info.root.to_hex(),
-                    fragment: side
-                        .frag_hash(fno)
-                        .map(|h| h.iter().map(|b| format!("{b:02x}")).collect())
-                        .unwrap_or_default(),
+                    fragment: side.frag_hash(fno).map(hex16).unwrap_or_default(),
                     also_in: also,
                     text: if q.fetch { text } else { None },
                 });

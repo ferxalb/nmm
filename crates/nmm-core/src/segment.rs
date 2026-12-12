@@ -66,7 +66,9 @@ pub struct SegmentWriter {
 impl SegmentWriter {
     pub fn create(path: &Path) -> Result<Self> {
         let f = File::options().write(true).create_new(true).open(path)?;
-        let mut out = BufWriter::with_capacity(1 << 20, f);
+        // 64 KiB stays below large-allocation mmap thresholds (eliminating per-commit mmap/munmap
+        // on small commits) while still batching large segments into efficient 64 KiB OS writes.
+        let mut out = BufWriter::with_capacity(64 << 10, f);
         out.write_all(MAGIC)?;
         Ok(SegmentWriter { path: path.to_owned(), out, pos: 8, entries: Vec::new(), frame_bytes: 0 })
     }
@@ -110,7 +112,14 @@ impl SegmentWriter {
         Ok((off, flen as u32))
     }
     /// Write footer + trailer, fsync, and return (staged path, segment id, file length).
-    pub fn finish(mut self, records: &[u8]) -> Result<(PathBuf, String, u64)> {
+    pub fn finish(self, records: &[u8]) -> Result<(PathBuf, String, u64)> {
+        let (path, id, len, _) = self.finish_with_entries(records)?;
+        Ok((path, id, len))
+    }
+
+    /// Like [`finish`], also returning the written footer entries so callers (e.g. split-phase
+    /// merge preparation) can install the segment without re-reading its footer from storage.
+    pub fn finish_with_entries(mut self, records: &[u8]) -> Result<(PathBuf, String, u64, Vec<Entry>)> {
         let mut h = blake3::Hasher::new();
         let entries_off = self.pos;
         let mut ebuf = Vec::with_capacity(self.entries.len() * ENTRY_LEN);
@@ -120,7 +129,7 @@ impl SegmentWriter {
             ebuf.extend_from_slice(&e.clen.to_le_bytes());
             ebuf.extend_from_slice(&(e.ulen | ((e.codec as u32) << 24)).to_le_bytes());
         }
-        let rec_c = if records.is_empty() { Vec::new() } else { zstd::bulk::compress(records, 3)? };
+        let rec_c = if records.is_empty() { Vec::new() } else { crate::codec::compress_zstd(records, 3)? };
         let records_off = entries_off + ebuf.len() as u64;
         let mut t = Vec::with_capacity(TRAILER_LEN as usize);
         t.extend_from_slice(&entries_off.to_le_bytes());
@@ -140,7 +149,7 @@ impl SegmentWriter {
         let f = self.out.into_inner().map_err(|e| e.into_error())?;
         f.sync_all()?;
         let len = records_off + rec_c.len() as u64 + TRAILER_LEN;
-        Ok((self.path, Hash32(sum).to_hex()[..32].to_string(), len))
+        Ok((self.path, Hash32(sum).to_hex()[..32].to_string(), len, self.entries))
     }
 }
 
@@ -240,11 +249,8 @@ pub fn parse_footer(footer: &[u8], expected_id: Option<&str>) -> Result<Footer> 
         }
         let rc = &footer[ebytes as usize..(ebytes + rclen) as usize];
         let mut out = vec![0u8; rulen as usize];
-        let got = zstd::bulk::Decompressor::new()?.decompress_to_buffer(rc, &mut out)
+        crate::codec::decompress_zstd_exact(rc, &mut out)
             .map_err(|e| Error::corrupt(format!("records: {e}")))?;
-        if got as u64 != rulen {
-            return Err(Error::corrupt("records length mismatch"));
-        }
         out
     };
     Ok(Footer { id, entries, records, file_len: entries_off + flen as u64 })
