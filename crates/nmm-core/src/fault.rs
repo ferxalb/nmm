@@ -11,6 +11,8 @@
 //!   - `kill`: SIGKILL this process (Unix). Elsewhere, abort.
 //!   - `err`: return an I/O error with kind `StorageFull`, standing in for ENOSPC.
 //!   - `eio`: return a generic I/O error, standing in for EIO from `fsync`.
+//!   - `delay<ms>` (Phase 1 closure): sleep `ms` milliseconds, then continue normally. It stands
+//!     in for a stalled device (a slow fsync), so that tests can hold a thread at a boundary.
 //! - **Thread-scoped**, for in-process tests, with [`scoped`]. Rules apply only to hits on the
 //!   calling thread, so tests running in parallel do not interfere.
 //!
@@ -28,6 +30,8 @@ pub enum Action {
     NoSpace,
     /// A generic I/O error, as from a failed `fsync`.
     Eio,
+    /// Sleep this many milliseconds, then continue (a stalled device).
+    Delay(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +65,7 @@ pub fn parse(spec: &str) -> Result<Vec<Rule>, String> {
             "kill" => Action::Kill,
             "err" | "enospc" => Action::NoSpace,
             "eio" => Action::Eio,
+            d if d.starts_with("delay") => Action::Delay(d["delay".len()..].parse().map_err(|_| format!("bad delay in {part}"))?),
             _ => return Err(format!("unknown fault action {act}")),
         };
         out.push(Rule { point: point.to_string(), nth: nth.max(1), action });
@@ -127,6 +132,10 @@ fn fire(a: Action, point: &str) -> std::io::Result<()> {
         }
         Action::NoSpace => Err(std::io::Error::new(std::io::ErrorKind::StorageFull, format!("injected ENOSPC at {point}"))),
         Action::Eio => Err(std::io::Error::other(format!("injected EIO at {point}"))),
+        Action::Delay(ms) => {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            Ok(())
+        }
     }
 }
 
@@ -184,6 +193,8 @@ mod tests {
         assert_eq!((r[0].nth, r[0].action), (2, Action::NoSpace));
         assert_eq!((r[1].nth, r[1].action), (1, Action::Kill));
         assert!(parse("x=explode").is_err());
+        assert_eq!(parse("d@4=delay250").unwrap()[0].action, Action::Delay(250));
+        assert!(parse("d=delayx").is_err());
         scoped(vec![Rule { point: "t.p".into(), nth: 2, action: Action::NoSpace }], || {
             assert!(hit("t.p").is_ok());
             assert_eq!(hit("t.p").unwrap_err().kind(), std::io::ErrorKind::StorageFull);

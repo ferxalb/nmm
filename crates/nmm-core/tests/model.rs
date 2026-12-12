@@ -13,6 +13,10 @@
 //! Phase 1.5 (R-5): a failed commit no longer reopens the store. The same instance continues,
 //! and its classified result (committed, aborted, indeterminate) must match the durable state.
 //!
+//! Phase 1 closure (S-T1) adds group commits (`Store::commit_group`, the `nmm serve` write path)
+//! with 1-3 injected staging faults per group: failed operations must never be published and
+//! must never affect the other operations of the group, live and after a reopen.
+//!
 //! Phase 1.4 (P0-C) adds fault-injected commits. About 1 in 6 transactions runs with an I/O
 //! error (EIO or ENOSPC) injected at one named commit boundary (`nmm_core::fault`). The error
 //! may come before or after the manifest is published. The test then reopens the store, as a
@@ -175,6 +179,10 @@ static MERGED_SEGMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 static SPLIT_MERGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STALE_GROUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GC_FAULTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GROUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GROUP_FAILED_OPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GROUP_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GROUP_PARTIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn run(seed: u64) {
     let d = tempfile::tempdir().unwrap();
@@ -209,7 +217,113 @@ fn run(seed: u64) {
     for step in 0..60 {
         let ctx = format!("seed {seed} step {step}");
         match r.random_range(0..100) {
-            0..=54 => {
+            47..=54 => {
+                // Phase 1 closure (S-T1): a group commit (`Store::commit_group`, the `serve` write
+                // path) of 1-6 operations, mostly with 1-3 staging faults: a new-chunk append or a
+                // segment publication fails with EIO or ENOSPC, possibly in several operations.
+                // Operations may repeat each other's content (overlap, full duplicates). A failed
+                // operation is never published and must not affect any other; operations
+                // reported Ok are published iff the commit is Ok, byte-for-byte, live and after
+                // a reopen.
+                let n_ops = r.random_range(1..=6);
+                let mut owned: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+                for _ in 0..n_ops {
+                    let k = keys[r.random_range(0..keys.len())].clone();
+                    if r.random_range(0..8) == 0 && m.latest(&k).is_some() {
+                        owned.push((k, None));
+                    } else if r.random_bool(0.25) && owned.iter().any(|o| o.1.is_some()) {
+                        let src = owned.iter().filter_map(|o| o.1.clone()).last().unwrap();
+                        let mut b = src.clone();
+                        if r.random_bool(0.5) && !b.is_empty() {
+                            let i = r.random_range(0..b.len());
+                            b[i] ^= 0x5a; // overlapping content: one chunk differs
+                        }
+                        owned.push((k, Some(b)));
+                    } else {
+                        owned.push((k, Some(blob(&mut r, &mut pool))));
+                    }
+                }
+                let ops: Vec<nmm_core::GroupOp> = owned
+                    .iter()
+                    .map(|(k, v)| match v {
+                        Some(b) => nmm_core::GroupOp::Put { ns: "ns", key: k, data: b, meta: vec![] },
+                        None => nmm_core::GroupOp::Delete { ns: "ns", key: k },
+                    })
+                    .collect();
+                let mut rules = Vec::new();
+                if r.random_range(0..3) != 0 {
+                    for _ in 0..r.random_range(1..=3) {
+                        let (point, nth) = if r.random_bool(0.75) {
+                            ("store.txn.stage_chunk", r.random_range(1..=40))
+                        } else {
+                            ("backend.put_file.before_rename", r.random_range(1..=3))
+                        };
+                        let action = if r.random_bool(0.5) { Action::Eio } else { Action::NoSpace };
+                        rules.push(Rule { point: point.into(), nth, action });
+                    }
+                }
+                let prev_seq = m.seq;
+                let g = fault::scoped(rules.clone(), || s.commit_group(&ops, 4));
+                let durable_seq = Store::open_local(d.path()).unwrap().seq();
+                assert_eq!(s.seq(), durable_seq, "{ctx}: group: instance vs durable seq");
+                {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let nf = g.ops.iter().filter(|o| o.is_err()).count() as u64;
+                    GROUPS.fetch_add(1, Relaxed);
+                    GROUP_FAILED_OPS.fetch_add(nf, Relaxed);
+                    GROUP_RETRIES.fetch_add(g.attempts as u64 - 1, Relaxed);
+                    if nf > 0 && g.commit.is_ok() && g.ops.iter().any(|o| o.is_ok()) {
+                        GROUP_PARTIAL.fetch_add(1, Relaxed); // failed and published ops in one group
+                    }
+                }
+                let ci_seq = match &g.commit {
+                    Ok(ci) => ci.seq,
+                    Err(Error::Io(_)) | Err(Error::Aborted(_)) => {
+                        assert_eq!(durable_seq, prev_seq, "{ctx}: group reported unpublished but durable ({rules:?})");
+                        check(&s, &m, &format!("{ctx} after failed group commit"));
+                        continue;
+                    }
+                    Err(e) => panic!("{ctx}: group commit: unexpected outcome {e} ({rules:?})"),
+                };
+                let mut next: BTreeMap<String, u64> = BTreeMap::new();
+                let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+                for ((k, v), res) in owned.iter().zip(&g.ops) {
+                    match (v, res) {
+                        (_, Err(_)) => continue, // never published
+                        (Some(b), Ok(nmm_core::GroupOk::Put(st))) => {
+                            let first = !next.contains_key(k);
+                            if first && m.latest(k) == Some(b) {
+                                assert!(st.unchanged, "{ctx}: unchanged re-put not detected");
+                                continue;
+                            }
+                        }
+                        (None, Ok(nmm_core::GroupOk::Deleted(_))) => {}
+                        (v, Ok(o)) => panic!("{ctx}: op/outcome mismatch {:?} {o:?}", v.as_ref().map(|x| x.len())),
+                    }
+                    let base = *next.get(k).unwrap_or(&m.keys.get(k).and_then(|x| x.last()).map(|x| x.version).unwrap_or(0));
+                    next.insert(k.clone(), base + 1);
+                    changes.push((k.clone(), v.clone()));
+                }
+                if changes.is_empty() {
+                    m.seq = ci_seq;
+                } else {
+                    assert_eq!(ci_seq, prev_seq + 1, "{ctx}: group commit seq");
+                    m.seq = ci_seq;
+                    let mut ver: BTreeMap<String, u64> = BTreeMap::new();
+                    for (k, v) in changes {
+                        let e = m.keys.entry(k.clone()).or_default();
+                        let base = *ver.get(&k).unwrap_or(&e.last().map(|x| x.version).unwrap_or(0));
+                        ver.insert(k.clone(), base + 1);
+                        e.push(V { version: base + 1, data: v, seq: ci_seq });
+                    }
+                }
+                check(&s, &m, &format!("{ctx} after group commit ({rules:?})"));
+                if !rules.is_empty() {
+                    let fresh = Store::open_local(d.path()).unwrap();
+                    check(&fresh, &m, &format!("{ctx} reopened after group commit ({rules:?})"));
+                }
+            }
+            0..=46 => {
                 // A transaction of 1-4 operations, committed via put_bytes/put_batch/delete/snapshot.
                 let mut t = s.begin().unwrap();
                 let mut staged: Vec<(String, Option<Vec<u8>>)> = Vec::new();
@@ -559,6 +673,13 @@ fn random_operation_sequences_match_reference_model() {
     eprintln!("model: seeds {first}..{}: {merges} published merges removed {merged} segments; {gc_faulted} GC runs stopped by a fault", first + n);
     let (split, stale) = (SPLIT_MERGES.load(std::sync::atomic::Ordering::Relaxed), STALE_GROUPS.load(std::sync::atomic::Ordering::Relaxed));
     eprintln!("model: {split} split-phase groups published, {stale} stale groups dropped");
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        eprintln!(
+            "model: {} group commits, {} failed operations, {} isolation retries, {} groups published with failed and successful operations",
+            GROUPS.load(Relaxed), GROUP_FAILED_OPS.load(Relaxed), GROUP_RETRIES.load(Relaxed), GROUP_PARTIAL.load(Relaxed)
+        );
+    }
     assert!(n < 16 || merges > 0, "the model must exercise merges");
     assert!(n < 16 || split > 0, "the model must exercise split-phase merges");
 }

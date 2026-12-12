@@ -620,6 +620,13 @@ impl Index {
                     min_tail: u64::MAX,
                     max_tail: u64::MAX,
                 }
+            } else if let Some((lo, hi)) = std::env::var("NMM_INDEX_CKPT_TAIL").ok().and_then(|v| {
+                // Phase 1 closure (diagnostics only): `min_tail,max_tail` in bytes, so that
+                // crash campaigns reach checkpoint publication often (index.ckpt.* points).
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse::<u64>().ok()?, b.trim().parse::<u64>().ok()?))
+            }) {
+                CheckpointPolicy { min_tail: lo.max(1), max_tail: hi.max(lo.max(1)) }
             } else {
                 CheckpointPolicy::default()
             },

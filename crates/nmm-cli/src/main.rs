@@ -555,7 +555,27 @@ fn run(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&u)?);
         }
         Cmd::Verify { shallow, json } => {
-            let s = Store::open_local(&sd)?;
+            let s = match Store::open_local(&sd) {
+                Ok(s) => s,
+                Err(e @ nmm_core::Error::Corrupt(_)) => {
+                    // Phase 1 closure (D1): the catalog does not load. List every object version
+                    // whose chunks are missing instead of only the first one `open` met.
+                    let scan = Store::scan_references(std::sync::Arc::new(nmm_core::backend::LocalBackend::open(&sd)?))?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"open_error": e.to_string(), "reference_scan": scan}))?);
+                    } else {
+                        println!("ERROR: store does not open: {e}");
+                        println!("reference scan of manifest seq {}: {} segments, {} put records, {} unreadable segments, {} object versions with missing chunks",
+                            scan.manifest_seq, scan.segments, scan.put_records, scan.unreadable_segments.len(), scan.dangling.len());
+                        for d in &scan.dangling {
+                            println!("DANGLING: {}/{} v{} (seq {}): {} of {} chunks missing", d.ns, d.key, d.version, d.seq, d.missing_chunks, d.chunks);
+                        }
+                        println!("FAILED");
+                    }
+                    std::process::exit(2);
+                }
+                Err(e) => return Err(e.into()),
+            };
             let t0 = Instant::now();
             let r = s.verify(!shallow)?;
             let el = t0.elapsed().as_secs_f64();

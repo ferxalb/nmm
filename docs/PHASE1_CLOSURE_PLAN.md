@@ -117,4 +117,33 @@ The final report gives five separate verdicts:
 
 ## 6. Amendments
 
-(none at freeze)
+**A1 (2026-12-12, owner directive after the D1 reproduction; recorded during implementation).**
+- D1 is a **P0 release blocker**.
+- Poisoning alone is not enough. A failed PUT would fail every other PUT of its group.
+- Invariant **S-T1, per-operation isolation in group commits**, is added:
+  - a failed operation never leaves staged chunk references, deduplication entries, versions or
+    metadata that another operation can consume;
+  - the other operations of the group are still committed.
+- Implementation: `Store::commit_group`. A poisoned transaction is dropped, the failed operation
+  is excluded, and the rest are restaged in a fresh transaction. The success path stages each
+  operation once and clones nothing. `serve` uses it.
+- Required tests:
+  - failures at the beginning, middle and end of a batch;
+  - overlapping and repeated content;
+  - several consecutive failures;
+  - restart recovery;
+  - a permanent group-commit step in the storage model;
+  - byte-for-byte checks before and after a reopen.
+- Required investigation: can stores written by earlier binaries hold the inconsistency, and does
+  deep verify detect every affected object? This adds two changes:
+  - deep verify cross-checks catalog locations against footers;
+  - `Store::scan_references`, which `nmm verify` uses when the store does not open.
+- Performance evidence: successful group commits under concurrent writers
+  (`bench/closure/group_reps.sh`, 5 ABBA reps against `87ecf72`), in addition to G-WP99.
+- Order of work. Part of the work (the `commit_group` code, the store tests and the model step)
+  was written before this amendment text. The amendment records the directive, which came before
+  that work.
+
+**A2 (2026-12-12).** The diagnostic knob for the side-checkpoint policy is named
+`NMM_INDEX_CKPT_TAIL=min,max` (bytes). The fault facility gains the `delay<ms>` action and the
+point `store.txn.stage_chunk`, raised before each new chunk frame is staged.

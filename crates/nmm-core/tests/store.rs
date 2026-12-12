@@ -664,31 +664,217 @@ fn a_failed_put_poisons_its_transaction_instead_of_publishing_dangling_chunks() 
     assert!(failed.is_err(), "the injected publication fault must fail the put");
     // A later put of the same bytes in the same transaction, then commit.
     let later = t.put_bytes("ns", "b", &big, vec![]);
-    let committed = match later {
-        Ok(_) => t.commit().is_ok(),
-        Err(_) => {
-            drop(t);
-            false
-        }
+    let poisoned = matches!(later, Err(Error::Aborted(_)));
+    assert!(poisoned, "a later put in a poisoned transaction must be refused, got {later:?}");
+    assert!(matches!(t.commit(), Err(Error::Aborted(_))), "a poisoned transaction must not commit");
+    assert_eq!(s.seq(), 0, "nothing published");
+    let mut t = s.begin().unwrap();
+    t.put_bytes("ns", "b", &big, vec![]).unwrap();
+    t.commit().unwrap();
+    assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big);
+    drop(s);
+    let s = Store::open_local(d.path()).unwrap();
+    assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big);
+    assert!(s.verify(true).unwrap().errors.is_empty());
+}
+
+
+/// Phase 1 closure, S-T1 (per-operation isolation in group commits). Every staging fault
+/// position of one batch is enumerated: each new-chunk append (`store.txn.stage_chunk`) and each
+/// segment publication (`backend.put_file.before_rename`), alone and as two consecutive or
+/// spaced failures, with EIO and ENOSPC. The batch mixes overlapping content (an edit of a
+/// document), repeated chunks, a full duplicate under another key, an incompressible object
+/// larger than the segment target (it seals mid-put), a delete and a small object. After each
+/// run, and again after reopening the store: every operation reported `Ok` reads back
+/// byte-for-byte, every failed operation left its key unchanged, and deep verify is clean.
+/// Afterwards the same batch commits cleanly on the recovered store.
+#[test]
+fn group_commit_isolates_every_failed_operation_at_every_staging_fault_position() {
+    use nmm_core::fault::{self, Action, Rule};
+    use nmm_core::{GroupOk, GroupOp};
+    use std::collections::BTreeMap;
+    let doc = data(5, 120_000);
+    let mut edit = doc.clone();
+    edit[60_000..60_016].copy_from_slice(b"EDITED-IN-PLACE!");
+    let block = data(9, 9_000);
+    let repeated: Vec<u8> = block.iter().copied().cycle().take(9_000 * 12).collect();
+    let mut rnd = vec![0u8; 400_000];
+    ChaCha8Rng::seed_from_u64(31).fill_bytes(&mut rnd);
+    let small = b"small object".to_vec();
+    let batch: Vec<(&str, Option<&[u8]>)> = vec![
+        ("doc", Some(&doc)),
+        ("doc-edit", Some(&edit)),
+        ("repeated", Some(&repeated)),
+        ("doc-copy", Some(&doc)),
+        ("random", Some(&rnd)),
+        ("old", None), // delete
+        ("small", Some(&small)),
+    ];
+    let ops = || -> Vec<GroupOp> {
+        batch.iter().map(|(k, d)| match d {
+            Some(d) => GroupOp::Put { ns: "ns", key: k, data: d, meta: vec![] },
+            None => GroupOp::Delete { ns: "ns", key: k },
+        }).collect()
     };
-    if committed {
-        // Whatever was acknowledged must read back byte-exact, now and after a reopen.
-        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big, "acknowledged object unreadable in memory");
-        drop(s);
-        let s = Store::open_local(d.path()).expect("store must reopen after an acknowledged commit");
-        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big, "acknowledged object unreadable after reopen");
-        let rep = s.verify(true).unwrap();
-        assert!(rep.errors.is_empty(), "{rep:?}");
-    } else {
-        // Poisoned: nothing was published and the store still accepts and verifies writes.
-        assert_eq!(s.seq(), 0);
+    // Preloaded state: "old" exists, "doc" has an earlier version sharing chunks with the batch.
+    let preload = |d: &std::path::Path| -> BTreeMap<String, Option<Vec<u8>>> {
+        Store::init_local(d, small_cfg()).unwrap();
+        let s = Store::open_local_writer(d).unwrap();
         let mut t = s.begin().unwrap();
-        t.put_bytes("ns", "b", &big, vec![]).unwrap();
+        t.put_bytes("ns", "old", &data(2, 30_000), vec![]).unwrap();
+        t.put_bytes("ns", "doc", &doc[..80_000], vec![]).unwrap();
         t.commit().unwrap();
-        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big);
+        let mut m = BTreeMap::new();
+        for (k, _) in &batch {
+            m.insert(k.to_string(), s.get_bytes("ns", k, Selector::Latest).ok());
+        }
+        m
+    };
+    let check = |s: &Store, expect: &BTreeMap<String, Option<Vec<u8>>>, when: &str| {
+        for (k, v) in expect {
+            let got = s.get_bytes("ns", k, Selector::Latest).ok();
+            assert_eq!(got.as_ref().map(|x| x.len()), v.as_ref().map(|x| x.len()), "{when}: key {k}");
+            assert!(got == *v, "{when}: key {k} bytes differ");
+        }
+        let rep = s.verify(true).unwrap();
+        assert!(rep.errors.is_empty(), "{when}: {rep:?}");
+    };
+    // Fault-free run: count the hits of each point.
+    let (stage_hits, seal_hits) = {
+        let d = tempfile::tempdir().unwrap();
+        preload(d.path());
+        let s = Store::open_local_writer(d.path()).unwrap();
+        let never = |p: &str| Rule { point: p.into(), nth: u64::MAX, action: Action::Eio };
+        fault::scoped(vec![never("store.txn.stage_chunk"), never("backend.put_file.before_rename")], || {
+            let g = s.commit_group(&ops(), 8);
+            assert!(g.commit.is_ok() && g.ops.iter().all(|r| r.is_ok()) && g.attempts == 1);
+            let h = fault::scoped_hits();
+            (h["store.txn.stage_chunk"], h["backend.put_file.before_rename"])
+        })
+    };
+    assert!(stage_hits > 50 && seal_hits >= 2, "{stage_hits} {seal_hits}");
+    let mut scenarios: Vec<Vec<(&str, u64, Action)>> = Vec::new();
+    for k in 1..=stage_hits {
+        let a = if k % 2 == 0 { Action::NoSpace } else { Action::Eio };
+        scenarios.push(vec![("store.txn.stage_chunk", k, a)]);
+    }
+    for k in (1..=stage_hits).step_by(7) {
+        scenarios.push(vec![("store.txn.stage_chunk", k, Action::Eio), ("store.txn.stage_chunk", k + 1, Action::NoSpace)]);
+        scenarios.push(vec![("store.txn.stage_chunk", k, Action::Eio), ("store.txn.stage_chunk", k + 40, Action::Eio), ("store.txn.stage_chunk", k + 90, Action::Eio)]);
+    }
+    for k in 1..=seal_hits + 1 {
+        scenarios.push(vec![("backend.put_file.before_rename", k, Action::Eio)]);
+        scenarios.push(vec![("backend.put_file.before_rename", k, Action::NoSpace), ("store.txn.stage_chunk", 3, Action::Eio)]);
+    }
+    let mut failed_positions = std::collections::BTreeSet::new();
+    let mut multi_failure_runs = 0;
+    for sc in &scenarios {
+        let d = tempfile::tempdir().unwrap();
+        let mut expect = preload(d.path());
+        let s = Store::open_local_writer(d.path()).unwrap();
+        let rules = sc.iter().map(|(p, n, a)| Rule { point: p.to_string(), nth: *n, action: *a }).collect();
+        let g = fault::scoped(rules, || s.commit_group(&ops(), 8));
+        let nfail = g.ops.iter().filter(|r| r.is_err()).count();
+        if nfail >= 2 {
+            multi_failure_runs += 1;
+        }
+        for (i, r) in g.ops.iter().enumerate() {
+            if r.is_err() {
+                failed_positions.insert(i);
+            }
+        }
+        if g.commit.is_ok() {
+            for ((k, d), r) in batch.iter().zip(&g.ops) {
+                match r {
+                    Ok(GroupOk::Put(_)) => { expect.insert(k.to_string(), Some(d.unwrap().to_vec())); }
+                    Ok(GroupOk::Deleted(_)) => { expect.insert(k.to_string(), None); }
+                    Err(_) => {}
+                }
+            }
+        } else {
+            // Only a commit-time fault (the final seal) may fail the publication itself.
+            assert!(matches!(g.commit, Err(Error::Io(_)) | Err(Error::Aborted(_))), "{sc:?}: {:?}", g.commit);
+        }
+        check(&s, &expect, &format!("{sc:?} live"));
+        drop(s);
+        let s = Store::open_local_writer(d.path()).expect("store reopens");
+        check(&s, &expect, &format!("{sc:?} reopened"));
+        // Recovery: the same batch commits cleanly afterwards.
+        let old_gone = expect["old"].is_none();
+        let g = s.commit_group(&ops(), 8);
+        assert!(g.commit.is_ok(), "{sc:?} retry: {:?}", g.commit);
+        for (i, r) in g.ops.iter().enumerate() {
+            // The delete of an already deleted key is refused before staging (NotFound).
+            assert!(r.is_ok() || (i == 5 && old_gone && matches!(r, Err(Error::NotFound(_)))), "{sc:?} retry op {i}: {r:?}");
+        }
+        for (k, d) in &batch {
+            expect.insert(k.to_string(), d.map(|x| x.to_vec()));
+        }
         drop(s);
         let s = Store::open_local(d.path()).unwrap();
-        assert_eq!(s.get_bytes("ns", "b", Selector::Latest).unwrap(), big);
-        assert!(s.verify(true).unwrap().errors.is_empty());
+        check(&s, &expect, &format!("{sc:?} after recovery"));
+    }
+    // Coverage: failures were observed at the first, a middle and the last put of the batch,
+    // and some runs failed more than one operation. ("doc-copy", op 3, deduplicates entirely
+    // and stages nothing, so no staging fault can hit it; it must still commit correctly.)
+    assert!(failed_positions.contains(&0) && failed_positions.contains(&2) && failed_positions.contains(&6), "{failed_positions:?}");
+    assert!(!failed_positions.contains(&3), "{failed_positions:?}");
+    assert!(multi_failure_runs > 0);
+}
+
+/// Phase 1 closure (D1, legacy stores). A store written by a binary with the D1 defect holds
+/// records whose chunks no manifest segment contains, and `open` refuses it at the first such
+/// record. `Store::scan_references` (used by `nmm verify` when the store does not open) must
+/// report every affected object version without writing. The on-disk shape is built here by
+/// removing the segment that holds the chunks from the newest manifest.
+#[test]
+fn reference_scan_lists_every_object_version_with_missing_chunks() {
+    use nmm_core::manifest;
+    let d = tempfile::tempdir().unwrap();
+    Store::init_local(d.path(), small_cfg()).unwrap();
+    let s = Store::open_local_writer(d.path()).unwrap();
+    let a = data(41, 200_000);
+    let mut b = a.clone();
+    b.extend_from_slice(&data(42, 50_000)); // overlaps a
+    let mut t = s.begin().unwrap();
+    t.put_bytes("ns", "a", &a, vec![]).unwrap();
+    t.commit().unwrap();
+    let mut t = s.begin().unwrap();
+    t.put_bytes("ns", "dup", &a, vec![]).unwrap(); // only references a's chunks
+    t.put_bytes("ns", "b", &b, vec![]).unwrap();
+    t.put_bytes("ns", "own", &data(43, 30_000), vec![]).unwrap(); // unaffected
+    t.commit().unwrap();
+    let seq = s.seq();
+    drop(s);
+    let mpath = d.path().join(manifest::manifest_key(seq));
+    let mut m = manifest::decode(&std::fs::read(&mpath).unwrap()).unwrap();
+    let first = m.segments.iter().position(|r| r.seq == 1).unwrap();
+    m.segments.remove(first);
+    let mut perm = std::fs::metadata(&mpath).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&mpath, perm).unwrap();
+    std::fs::write(&mpath, manifest::encode(&m)).unwrap();
+    let before: Vec<_> = walk(d.path());
+    assert!(matches!(Store::open_local(d.path()), Err(Error::Corrupt(_))));
+    let scan = Store::scan_references(Arc::new(LocalBackend::open(d.path()).unwrap())).unwrap();
+    let mut got: Vec<_> = scan.dangling.iter().map(|x| (x.key.clone(), x.version)).collect();
+    got.sort();
+    assert_eq!(got, vec![("b".to_string(), 1), ("dup".to_string(), 1)], "{scan:?}");
+    assert!(scan.dangling.iter().all(|x| x.missing_chunks > 0 && x.missing_chunks <= x.chunks));
+    assert_eq!(walk(d.path()), before, "the scan writes nothing");
+
+    fn walk(p: &std::path::Path) -> Vec<(String, u64)> {
+        let mut v = Vec::new();
+        for e in std::fs::read_dir(p).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                v.extend(walk(&e.path()));
+            } else {
+                v.push((e.path().display().to_string(), m.len()));
+            }
+        }
+        v.sort();
+        v
     }
 }
