@@ -1,0 +1,323 @@
+{
+ "bin": "/home/user/bins/nmm-cand",
+ "bin_sha256": "dd36aa8b66bb3d30d6581a167083e34a2b2c9547f0668674588bee178bb99c6e",
+ "store": "/home/user/stores/scale-cand",
+ "cache_ns": 2,
+ "cache_bytes": 0,
+ "pattern": "roundrobin",
+ "clients": 1,
+ "namespaces": [
+  "source",
+  "trajs",
+  "swesmith",
+  "trajs_extra",
+  "nebius5_11",
+  "swesmith1_7",
+  "swezero",
+  "swezero4_9"
+ ],
+ "queries": 1200,
+ "duration_s": 0,
+ "hits_sha256": "fa553deb0c089256b1761ab1f5277c069c63b54d0b4dbe1eb856035d2292699e",
+ "churn": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 5.354526286672201,
+   "p50_ms": 4.9859220007419935,
+   "p95_ms": 9.545280999191164,
+   "p99_ms": 13.779494999653252,
+   "max_ms": 19.611818000157655
+  },
+  "status": {
+   "200": 1200
+  },
+  "vm_hwm_kib": 241764,
+  "rss_samples": [
+   {
+    "t": 0.03,
+    "q": 7,
+    "rss_kib": 199908
+   },
+   {
+    "t": 0.51,
+    "q": 102,
+    "rss_kib": 196308
+   },
+   {
+    "t": 1.05,
+    "q": 205,
+    "rss_kib": 195384
+   },
+   {
+    "t": 1.64,
+    "q": 306,
+    "rss_kib": 207024
+   },
+   {
+    "t": 2.2,
+    "q": 405,
+    "rss_kib": 195368
+   },
+   {
+    "t": 2.76,
+    "q": 504,
+    "rss_kib": 223072
+   },
+   {
+    "t": 3.33,
+    "q": 606,
+    "rss_kib": 199328
+   },
+   {
+    "t": 3.87,
+    "q": 705,
+    "rss_kib": 212740
+   },
+   {
+    "t": 4.37,
+    "q": 804,
+    "rss_kib": 219324
+   },
+   {
+    "t": 4.88,
+    "q": 901,
+    "rss_kib": 195216
+   },
+   {
+    "t": 5.42,
+    "q": 1004,
+    "rss_kib": 213628
+   },
+   {
+    "t": 5.96,
+    "q": 1102,
+    "rss_kib": 201356
+   },
+   {
+    "t": 6.52,
+    "q": 1200,
+    "rss_kib": 231728
+   },
+   {
+    "t": 6.54,
+    "q": 1200,
+    "rss_kib": 231728
+   }
+  ],
+  "budget_samples": [
+   {
+    "t": 0.03,
+    "q": 7,
+    "used": 207862256,
+    "limit": 1073741824,
+    "peak": 207862256,
+    "rejected": 0,
+    "cached_charge": 123344944,
+    "heap": 330712,
+    "mapped": 122489944
+   },
+   {
+    "t": 0.51,
+    "q": 102,
+    "used": 198705304,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 1.05,
+    "q": 205,
+    "used": 174774388,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 1.64,
+    "q": 306,
+    "used": 40386604,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 40386604,
+    "heap": 225896,
+    "mapped": 39636420
+   },
+   {
+    "t": 2.2,
+    "q": 405,
+    "used": 174774388,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 2.76,
+    "q": 504,
+    "used": 160472064,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 103840312,
+    "heap": 359176,
+    "mapped": 102956848
+   },
+   {
+    "t": 3.33,
+    "q": 606,
+    "used": 198705304,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 3.87,
+    "q": 705,
+    "used": 125144924,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 40386604,
+    "heap": 225896,
+    "mapped": 39636420
+   },
+   {
+    "t": 4.37,
+    "q": 804,
+    "used": 43129744,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 43129744,
+    "heap": 186200,
+    "mapped": 42419256
+   },
+   {
+    "t": 4.88,
+    "q": 901,
+    "used": 142234560,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 142234560,
+    "heap": 544200,
+    "mapped": 141166072
+   },
+   {
+    "t": 5.42,
+    "q": 1004,
+    "used": 108230900,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 108230900,
+    "heap": 535584,
+    "mapped": 107171028
+   },
+   {
+    "t": 5.96,
+    "q": 1102,
+    "used": 123344944,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 123344944,
+    "heap": 330712,
+    "mapped": 122489944
+   },
+   {
+    "t": 6.52,
+    "q": 1200,
+    "used": 141390072,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   },
+   {
+    "t": 6.54,
+    "q": 1200,
+    "used": 141390072,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "cached_charge": 141390072,
+    "heap": 402016,
+    "mapped": 140463768
+   }
+  ],
+  "budget_over_limit_samples": 0,
+  "final_cache_stats": {
+   "admission_wait_ms_total": 0.0,
+   "admission_waits": 0,
+   "cache_budget": {
+    "charges": 2,
+    "granted": 1200,
+    "limit": 1073741824,
+    "peak": 208103264,
+    "rejected": 0,
+    "used": 141390072
+   },
+   "cached_charge_bytes": 141390072,
+   "checkpoint_opens": 1200,
+   "evictions": 1198,
+   "hits": 0,
+   "max_open": 2,
+   "misses": 1200,
+   "open_ms_max": 10.152,
+   "open_ms_total": 3067.384,
+   "open_partitions": 2,
+   "opens": 1200,
+   "overflow_discards": 0,
+   "read_only": false,
+   "rejected_checkpoints": 0,
+   "rejected_opens": 0,
+   "replayed_log_bytes": 0,
+   "revived": 0,
+   "side_heap_bytes": 402016,
+   "side_mapped_bytes": 140463768,
+   "writer_budget": {
+    "charges": 0,
+    "granted": 0,
+    "limit": 536870912,
+    "peak": 0,
+    "rejected": 0,
+    "used": 0
+   }
+  },
+  "cgroup": null,
+  "wall_s": 6.56,
+  "lat_series": null
+ },
+ "reference_cache64": {
+  "latency": {
+   "n": 1200,
+   "mean_ms": 1.5221015016830581,
+   "p50_ms": 1.003694000246469,
+   "p95_ms": 4.02466900050058,
+   "p99_ms": 8.468797999739763,
+   "max_ms": 15.032983000310196
+  },
+  "vm_hwm_kib": 1007012,
+  "status": {
+   "200": 1200
+  },
+  "cgroup": null
+ },
+ "differing_hit_lists": 0,
+ "rejected_in_churn": 0
+}

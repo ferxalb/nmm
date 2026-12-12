@@ -1,0 +1,1 @@
+{"bin": "/home/user/bins/nmm-d", "queries": 280, "load_s": 120.1, "tokens_acked": 13161, "index_caught_up": true, "token_missing": 0, "verify_rc": 0, "counts": {}, "diff_rows": [], "v15_hit_list_diffs": 0, "rebuild_vs_rebuild_diffs": 0}

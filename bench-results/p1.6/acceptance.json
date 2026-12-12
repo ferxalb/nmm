@@ -1,0 +1,350 @@
+{
+ "phase": "1.6",
+ "baseline": "e8eeafa (Phase 1.4); Phase 1.5 candidate 90e446c",
+ "measured_candidate": {
+  "commit": "dea6414",
+  "sha256": "dd36aa8b66bb3d30d6581a167083e34a2b2c9547f0668674588bee178bb99c6e"
+ },
+ "final_candidate": {
+  "commit": "87ecf72",
+  "sha256": "ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac"
+ },
+ "gates": [
+  {
+   "id": "R5-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "same-instance commit after an error at each publication boundary passes on 87ecf72 (crates/nmm-core/tests/reconcile.rs in the workspace suite)",
+   "evidence": "bench-results/p1.6/accept/workspace-tests-cand2-names.txt"
+  },
+  {
+   "id": "R5-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "Ok / Aborted / Indeterminate outcome tests (local and remote emulation) pass on 87ecf72",
+   "evidence": "bench-results/p1.6/accept/workspace-tests-cand2-names.txt"
+  },
+  {
+   "id": "R5-3",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "store model, 10,000 seeds with fault injection and no reopen after a failed commit: 0 failures (2,724 s)",
+   "evidence": "bench-results/p1.6/accept/model-10000.txt"
+  },
+  {
+   "id": "R9-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "same 10,000-seed model with merges (6,289 published, 3,851 of them split-phase groups published after concurrent commits, 947 stale groups dropped), pins, snapshots, GC at grace 0 incl. 2,105 fault-stopped GC runs: 0 failures",
+   "evidence": "bench-results/p1.6/accept/model-10000.txt"
+  },
+  {
+   "id": "R9-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "rerun on 87ecf72: 480 s at 100 PUT/s, 4 KiB, grace 30 s: obsolete bytes max 48.1 MB vs bound 104.3 MB after equilibrium; growth attributable to live data: True; no upward trend: True; 48069 PUTs, 0 errors",
+   "evidence": "bench-results/p1.6/accept/r9/bounded-cand2.json"
+  },
+  {
+   "id": "R9-3",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "primary (M1 mix, 5 ABBA reps, 300 s at 600 req/s, 2 % PUTs, scale store): write_bytes per acknowledged PUT, ratio of means 0.1492 [0.1402, 0.1570] vs threshold <= 0.20 (cand 31.3-38.2 KB vs base 220-236 KB per PUT); drained validity check (load + drain bytes) 0.1493 [0.1402, 0.1571], PASS",
+   "evidence": "bench-results/p1.6/accept/r9-3.jsonl, bench-results/p1.6/accept/r9-3-pni.json, bench-results/p1.6/accept/r9-3-drained-pni.json"
+  },
+  {
+   "id": "R9-4",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "= V3 (rerun on 87ecf72)",
+   "evidence": "bench-results/p1.6/accept/disk/"
+  },
+  {
+   "id": "R11-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "connection-cap test passes on 87ecf72 (overload.rs, 10/10)",
+   "evidence": "bench-results/p1.6/accept/workspace-tests-cand2-names.txt, bench-results/p1.6/accept/overload-tests.txt"
+  },
+  {
+   "id": "R11-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "descriptor-exhaustion test passes on 87ecf72 (overload.rs)",
+   "evidence": "bench-results/p1.6/accept/workspace-tests-cand2-names.txt"
+  },
+  {
+   "id": "R11-3",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "candidate dea6414, capacity 1,703.4 req/s: every offered request accounted for in all phases; at 200 %: 49,734 x 503, all with Retry-After; recovery criterion met (steady-state search p99 15.23 ms, no late seconds). Baseline e8eeafa on the same host: capacity 1,555.5 req/s, PASS",
+   "evidence": "bench-results/p1.6/accept/r11/cand-verdict.json, bench-results/p1.6/accept/r11/base-verdict.json"
+  },
+  {
+   "id": "R11-4",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "every resource bounded and listed with a test; Phase 1.6 rows added (merge preparation, disk reservation, slot table, index batch window, catch-up trigger)",
+   "evidence": "docs/RESOURCE_MODEL.md"
+  },
+  {
+   "id": "R12-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "unchanged from Phase 1.5: Cargo.lock and Cargo.toml files are unchanged since 7652be7, so the crossbeam-epoch analysis applies to the same version",
+   "evidence": "docs/CONCURRENCY.md \u00a77"
+  },
+  {
+   "id": "R12-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "unchanged from Phase 1.5 (same dependency versions; oneshot classification stands)",
+   "evidence": "docs/CONCURRENCY.md \u00a77"
+  },
+  {
+   "id": "C-REG",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "every defect confirmed in Phase 1.6 has a test failing before and passing after: cross-build tie order (determinism.rs; the legacy collector differs between builds in 10 cases), planner first-group exception (maintenance.rs bound test), small merge budget refused at start (overload.rs a_small_merge_budget_starts_and_merges_within_it; fails on dea6414), reservation counted against the store budget (overload.rs writes_refused..., caught before the freeze)",
+   "evidence": "docs/REGRESSIONS.md \u00a7Phase 1.6, bench-results/p1.6/accept/small-budget-on-dea6414.txt"
+  },
+  {
+   "id": "V1",
+   "tier": "V",
+   "status": "DEFERRED",
+   "summary": "DEFERRED - EXTERNAL VALIDATION REQUIRED: no 24 h run and no shortened substitute in this environment",
+   "evidence": "docs/V1_ENDURANCE_HANDOFF.md, docs/EXTERNAL_VALIDATION_HANDOFF.md"
+  },
+  {
+   "id": "V2",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "SIGKILL at instrumented commit, reconcile, merge, GC and index points on dea6414 (the 87ecf72 change is in serve start-up option handling, before any instrumented point), hits 1/3/40, grace 6 s: 53 of 57 point/hit pairs reached (unreached: index.ckpt.create/before_sync/before_rename/after_rename @40); 0 lost acknowledged writes, 0 verify errors, 0 missing searches, 28 ambiguous writes found durable, index caught up",
+   "evidence": "bench-results/p1.6/accept/crash/sigkill.json"
+  },
+  {
+   "id": "V3",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "rerun on 87ecf72: 9/9 runs (real ENOSPC on a 40 MiB tmpfs: 436 acked, 1,104 refused and absent; 8 injected EIO/ENOSPC faults), 0 lost, 0 partial, 0 unexplained, verify clean before and after gc, recovery 40/40",
+   "evidence": "bench-results/p1.6/accept/disk/enospc-real.json, bench-results/p1.6/accept/disk/faults.jsonl"
+  },
+  {
+   "id": "V4",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "= R11-3 (recovery criterion)",
+   "evidence": "bench-results/p1.6/accept/r11/"
+  },
+  {
+   "id": "V5",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "dea6414, 120 s, 4 writers + 4 searchers, merges (2,425), GC and checkpoints: 0 of 280 hit lists differ from a fresh rebuild after quiescence; 80,161 citations byte-exact; 0 of 200 acked tokens missing; verify OK; 0 maintenance errors. Phase 1.5 failure (71/280) attributed to tie order: diagnosis on nmm-final 73/280 differences, all equal-score reorderings (rebuild vs rebuild 71), 0/280 with the canonical collector",
+   "evidence": "bench-results/p1.6/accept/v5.json, bench-results/p1.6/diag/d1-v5-final.json, bench-results/p1.6/diag/d2-v5-canonical.json"
+  },
+  {
+   "id": "V6",
+   "tier": "V",
+   "status": "FAIL",
+   "summary": "historical criterion: hit lists differ from the baseline binary on the same store (base store: 624 identical / 576 differ, all equal-score reorderings; cand store: 639 / 561); stored bytes not identical (segment bytes within the baseline's own run-to-run spread, manifests +41 B each from the operation id; LongMemEval store +1,875 B); citations byte-exact (2,914/2,914); compression 6.19x identical; LongMemEval recall identical; ingest P-NI PASS 1.0475 [0.9225, 1.0608]",
+   "evidence": "bench-results/p1.6/accept/v6/, bench-results/p1.6/accept/ingest-pni.json"
+  },
+  {
+   "id": "V7",
+   "tier": "V",
+   "status": "NOT-RUN",
+   "summary": "10M fragments and competitive engines not run (host and session time); LongMemEval run as part of V6",
+   "evidence": "docs/PHASE1.6.md"
+  },
+  {
+   "id": "REMOTE",
+   "tier": "infra",
+   "status": "BLOCKED",
+   "summary": "real R2/S3: no authorized credentials or bucket",
+   "evidence": "docs/EXTERNAL_VALIDATION_HANDOFF.md"
+  },
+  {
+   "id": "PORT",
+   "tier": "infra",
+   "status": "NOT-RUN",
+   "summary": "Windows and macOS hosts unavailable; no platform code changed in Phase 1.6",
+   "evidence": "docs/PORTABILITY.md"
+  },
+  {
+   "id": "G-WP99",
+   "tier": "proposed",
+   "status": "PASS",
+   "summary": "sequential 4 KiB PUT p99 vs e8eeafa, ratio of medians 0.7436 [0.6426, 1.0169], upper bound <= 1.10 (Phase 1.5 measured x2.00)",
+   "evidence": "bench-results/p1.6/accept/gwp99.jsonl, bench-results/p1.6/accept/gwp99-pni.json"
+  },
+  {
+   "id": "G-FRESH",
+   "tier": "proposed",
+   "status": "PASS",
+   "summary": "M1 mix, all 5 candidate reps: indexing freshness p99 <= 1.101 s (threshold 3.0 s), max 1.131 s (threshold 10 s)",
+   "evidence": "bench-results/p1.6/accept/r9-3.jsonl"
+  },
+  {
+   "id": "G-MAINT",
+   "tier": "proposed",
+   "status": "PASS",
+   "summary": "every R9-3 candidate run: longest interval with eligible merge work and no publish 3.5 s (threshold 60 s); after drain: index lag 0, GC deferred 0, merge debt 0",
+   "evidence": "bench-results/p1.6/accept/r9-3.jsonl"
+  },
+  {
+   "id": "V6'",
+   "tier": "proposed",
+   "status": "PASS",
+   "summary": "(i) candidate hit lists equal the reference collector 1,200/1,200 on both stores and are identical across two independent builds (hash fa553deb); every difference vs the baseline is an equal-score reordering (0 other); the baseline's own two builds differ in 455 lists; (ii) stored bytes within +-0.1 % of the baseline",
+   "evidence": "bench-results/p1.6/accept/v6/compare-*.json, bench-results/p1.6/accept/ingest.jsonl"
+  },
+  {
+   "id": "B2",
+   "tier": "regression",
+   "status": "FAIL",
+   "summary": "pinned retrieval regression (bench/p14/churn_reps.sh), 5 ABBA reps: p95 ratio of medians 0.9734 [0.8373, 1.3652], upper bound > 1.10; p50 1.0117 [0.8953, 1.1976]; p99 0.9183 [0.8269, 1.3398]; the width comes from candidate rep 1 (p95 13.3 ms vs 8.7-10.0 ms in reps 2-5); cold page cache of the freshly built store is an untested hypothesis; not rerun (protocol \u00a75.4)",
+   "evidence": "bench-results/p1.6/accept/b2/b2.jsonl, bench-results/p1.6/accept/b2/pni.txt"
+  },
+  {
+   "id": "INGEST",
+   "tier": "regression",
+   "status": "PASS",
+   "summary": "ingest wall time P-NI 1.0475 [0.9225, 1.0608], upper bound <= 1.10",
+   "evidence": "bench-results/p1.6/accept/ingest.jsonl, bench-results/p1.6/accept/ingest-pni.json"
+  },
+  {
+   "id": "LME",
+   "tier": "regression",
+   "status": "PASS",
+   "summary": "LongMemEval: every recall and evidence-coverage field identical to the baseline; citations 2,914/2,914 byte-exact; only mean tokens delivered at the 8,192-token budget differs (8,165.20 vs 8,165.15, tie order at the budget edge)",
+   "evidence": "bench-results/p1.6/accept/v6/lme-base.json, bench-results/p1.6/accept/v6/lme-cand.json"
+  }
+ ],
+ "required_for_go": [
+  "C-REG",
+  "R11-1",
+  "R11-2",
+  "R11-3",
+  "R11-4",
+  "R12-1",
+  "R12-2",
+  "R5-1",
+  "R5-2",
+  "R5-3",
+  "R9-1",
+  "R9-2",
+  "R9-3",
+  "R9-4",
+  "V2",
+  "V3",
+  "V4",
+  "V5",
+  "V6"
+ ],
+ "proposed": {
+  "G-WP99": "PASS",
+  "G-FRESH": "PASS",
+  "G-MAINT": "PASS",
+  "V6'": "PASS"
+ },
+ "verdicts": {
+  "local_core_stability": "FAIL",
+  "local_core_stability_failing": [
+   "V6"
+  ],
+  "pinned_regressions_failing": [
+   "B2"
+  ],
+  "owner_decisions": "V6' approval, proposed gates, admissibility of a B2 rerun: docs/EXTERNAL_VALIDATION_HANDOFF.md \u00a75",
+  "remote_durability": "BLOCKED",
+  "portability": "PARTIAL",
+  "production_readiness": "NO-GO"
+ },
+ "risks": [
+  {
+   "id": "R-15",
+   "risk": "crossbeam-epoch 0.9.21: Stacked Borrows violation (fixed on main only) and unreleased ordering fixes",
+   "likelihood": "low",
+   "impact": "medium",
+   "mitigation": "update to 0.9.22 when published; rerun bench/p15/r12/run.sh"
+  },
+  {
+   "id": "R-16",
+   "risk": "inline merges on the writer thread (Phase 1.5)",
+   "likelihood": "resolved",
+   "impact": "-",
+   "mitigation": "Phase 1.6 split-phase merges: writer max pause 3.7 ms in the b1 arm; G-WP99 PASS; R11-3 PASS"
+  },
+  {
+   "id": "R-17",
+   "risk": "obsolete storage is bounded by grace x write rate, not by a fixed size",
+   "likelihood": "medium",
+   "impact": "low",
+   "mitigation": "--max-store-bytes, a shorter --gc-grace-secs"
+  },
+  {
+   "id": "R-18",
+   "risk": "remote durability unvalidated (no R2/S3 run)",
+   "likelihood": "high",
+   "impact": "high",
+   "mitigation": "run s3_real with NMM_S3_REAL_TESTS=1 against a dedicated bucket (docs/EXTERNAL_VALIDATION_HANDOFF.md)"
+  },
+  {
+   "id": "R-19",
+   "risk": "power-loss durability not tested (SIGKILL and simulated loss only)",
+   "likelihood": "medium",
+   "impact": "high",
+   "mitigation": "physical power-cut testing on target hardware"
+  },
+  {
+   "id": "R-20",
+   "risk": "hit lists depend on how the index was built (Phase 1.5)",
+   "likelihood": "resolved",
+   "impact": "-",
+   "mitigation": "canonical collector (score desc, fragment hash asc); determinism.rs and V6'(i)"
+  },
+  {
+   "id": "R-21",
+   "risk": "checkpoint ignored after merges ('not a prefix of the manifest')",
+   "likelihood": "resolved",
+   "impact": "-",
+   "mitigation": "longest-valid-prefix checkpoint load and the uncovered-segment checkpoint rule (ARCHITECTURE.md \u00a716.5)"
+  },
+  {
+   "id": "R-22",
+   "risk": "V1 24 h endurance not run",
+   "likelihood": "n/a",
+   "impact": "high",
+   "mitigation": "external run per docs/V1_ENDURANCE_HANDOFF.md"
+  },
+  {
+   "id": "R-23",
+   "risk": "B2 retrieval tail: one candidate rep at p95 13.3 ms makes the non-inferiority CI exceed 1.10; cause not established",
+   "likelihood": "medium",
+   "impact": "medium",
+   "mitigation": "rerun B2 with an explicit warm-up rep on dedicated hardware; owner decides whether a rerun is admissible"
+  },
+  {
+   "id": "R-24",
+   "risk": "hit order changes for equal scores relative to Phase 1.4/1.5 (compatibility contract in ARCHITECTURE.md \u00a716.7)",
+   "likelihood": "certain",
+   "impact": "low",
+   "mitigation": "owner approval of V6'; clients must not depend on the order of equal-score hits"
+  },
+  {
+   "id": "R-25",
+   "risk": "/proc write_bytes after C2/C4 is dominated by filesystem metadata from file churn (strace: about 10 KB/PUT payload vs 48 KB/PUT write_bytes); further reduction needs fewer files, i.e. a format change",
+   "likelihood": "n/a",
+   "impact": "low",
+   "mitigation": "out of scope for Phase 1.6; Phase 2 candidate"
+  },
+  {
+   "id": "R-P1",
+   "risk": "search on a namespace with no visible fragment widens to exhaustion (from Phase 1.4)",
+   "likelihood": "medium",
+   "impact": "low",
+   "mitigation": "open"
+  }
+ ]
+}

@@ -1,0 +1,1 @@
+{"file": "bench-results/p1.6/accept/r9-3.jsonl", "path": "openloop.put.p99", "stat": "median", "reps": 5, "base": [11.501, 13.892, 14.095, 17.482, 13.83], "cand": [9.69, 10.153, 9.584, 9.516, 8.733], "ratio": 0.6899, "ci95": [0.5443, 0.8425], "resamples": 10000, "seed": 15}

@@ -26,9 +26,13 @@
 //!   adjacent small segments are left). This makes the segment count, and so the manifest size,
 //!   bounded by `max_small` plus the number of large segments plus the number of runs that large
 //!   segments separate.
-//! - An output never exceeds `target` bytes of input; longer runs become several outputs.
+//! - No group's input exceeds `bound = min(target, max_input_bytes)`; longer runs become
+//!   several outputs. Phase 1.6 proves this instead of excepting the first group: options are
+//!   valid only if `bound >= 2 * small_bytes` ([`MergeOptions::validate`]), and any two small
+//!   segments total less than that, so `split` never has to exceed `bound` to form a group of 2.
 //! - At most `max_input_bytes` of input are planned per call (bounded work per maintenance
-//!   step); at least one group is always allowed so that progress is guaranteed.
+//!   step). Every group fits that budget on its own, so the first group is always planned and
+//!   progress is guaranteed without exceeding it.
 
 use std::ops::Range;
 
@@ -41,7 +45,7 @@ pub struct MergeOptions {
     pub fanout: usize,
     /// Backstop: the most small segments allowed to remain after a plan.
     pub max_small: usize,
-    /// Input bytes planned per call, at most (one group always allowed).
+    /// Input bytes planned per call, at most (no exception; see [`MergeOptions::validate`]).
     pub max_input_bytes: u64,
     pub dry_run: bool,
 }
@@ -58,6 +62,24 @@ impl Default for MergeOptions {
     }
 }
 
+impl MergeOptions {
+    /// The most input bytes any one group may hold: `min(target, max_input_bytes)`.
+    pub fn group_bound(&self, target: u64) -> u64 {
+        target.min(self.max_input_bytes)
+    }
+    /// Options are valid iff every pair of small segments fits the group bound, which is what
+    /// makes the per-group and per-call bounds hold without exceptions (Phase 1.6).
+    pub fn validate(&self, target: u64) -> Result<(), String> {
+        if self.group_bound(target) < self.small_bytes.saturating_mul(2) {
+            return Err(format!(
+                "merge options: min(segment target {target}, max input {}) must be at least 2 x small bytes ({})",
+                self.max_input_bytes, self.small_bytes
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn tier(bytes: u64, fanout: usize) -> u32 {
     let f = fanout.max(2) as f64;
     if bytes <= 1 {
@@ -67,7 +89,8 @@ fn tier(bytes: u64, fanout: usize) -> u32 {
 }
 
 /// Split `range` (all small) into consecutive groups of ≥ 2 members whose total input is
-/// ≤ `target` (a group may exceed it only if its first two members do).
+/// ≤ `target`. A group exceeds `target` only if its first two members do, which valid options
+/// rule out (`target >= 2 * small_bytes`).
 fn split(sizes: &[u64], range: Range<usize>, target: u64, out: &mut Vec<Range<usize>>) {
     let mut start = range.start;
     let mut acc = 0u64;
@@ -88,6 +111,7 @@ fn split(sizes: &[u64], range: Range<usize>, target: u64, out: &mut Vec<Range<us
 /// ranges are disjoint, sorted and each holds ≥ 2 segments.
 pub fn plan(sizes: &[u64], o: &MergeOptions, target: u64) -> Vec<Range<usize>> {
     let n = sizes.len();
+    let target = o.group_bound(target);
     let fanout = o.fanout.max(2);
     let small = |i: usize| sizes[i] < o.small_bytes;
     let mut groups: Vec<Range<usize>> = Vec::new();
@@ -129,7 +153,7 @@ pub fn plan(sizes: &[u64], o: &MergeOptions, target: u64) -> Vec<Range<usize>> {
                 // merge just enough of this run's oldest members to remove `excess` segments
                 let want = (excess + 1).min(j - i);
                 let mut gs = Vec::new();
-                split(sizes, i..i + want, u64::MAX, &mut gs);
+                split(sizes, i..i + want, target, &mut gs);
                 for g in gs {
                     excess = excess.saturating_sub(g.len() - 1);
                     extra.push(g);
@@ -140,12 +164,13 @@ pub fn plan(sizes: &[u64], o: &MergeOptions, target: u64) -> Vec<Range<usize>> {
         groups.extend(extra);
         groups.sort_by_key(|g| g.start);
     }
-    // 3. bounded work per call, oldest first; always at least one group
+    // 3. bounded work per call, oldest first. With valid options every group fits the budget on
+    //    its own (≤ bound ≤ max_input_bytes), so the first group is always taken.
     let mut out = Vec::new();
     let mut budget = 0u64;
     for g in groups {
         let b: u64 = sizes[g.clone()].iter().sum();
-        if !out.is_empty() && budget.saturating_add(b) > o.max_input_bytes {
+        if budget.saturating_add(b) > o.max_input_bytes {
             break;
         }
         budget = budget.saturating_add(b);
@@ -250,6 +275,71 @@ mod tests {
                 <= 12_000
         );
         assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn every_group_and_every_call_respects_the_bound_without_exception() {
+        // Phase 1.6: with valid options no group exceeds min(target, max_input_bytes), the plan
+        // never exceeds max_input_bytes, and it is non-empty whenever an unbounded plan is.
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for _ in 0..2000 {
+            let small = 1 + rnd(1 << 16);
+            let target = 2 * small + rnd(1 << 18);
+            let opts = MergeOptions {
+                small_bytes: small,
+                fanout: 2 + rnd(7) as usize,
+                max_small: rnd(20) as usize,
+                max_input_bytes: 2 * small + rnd(1 << 18),
+                dry_run: false,
+            };
+            assert!(opts.validate(target).is_ok());
+            let n = 1 + rnd(300) as usize;
+            let sizes: Vec<u64> = (0..n)
+                .map(|_| {
+                    if rnd(10) == 0 {
+                        small + rnd(1 << 20)
+                    } else {
+                        1 + rnd(small)
+                    }
+                })
+                .collect();
+            let g = plan(&sizes, &opts, target);
+            check_wellformed(&sizes, &g, small);
+            let bound = opts.group_bound(target);
+            for r in &g {
+                assert!(
+                    sizes[r.clone()].iter().sum::<u64>() <= bound,
+                    "group {r:?} over bound {bound}"
+                );
+            }
+            assert!(
+                g.iter()
+                    .map(|r| sizes[r.clone()].iter().sum::<u64>())
+                    .sum::<u64>()
+                    <= opts.max_input_bytes
+            );
+            let mut unb = opts.clone();
+            unb.max_input_bytes = u64::MAX;
+            if !plan(&sizes, &unb, target).is_empty() {
+                assert!(!g.is_empty(), "no progress");
+            }
+        }
+    }
+
+    #[test]
+    fn options_whose_bound_cannot_hold_two_small_segments_are_refused() {
+        let mut opts = o(1 << 20, 8, 16);
+        opts.max_input_bytes = (2 << 20) - 1;
+        assert!(opts.validate(64 << 20).is_err());
+        opts.max_input_bytes = 2 << 20;
+        assert!(opts.validate(64 << 20).is_ok());
+        assert!(opts.validate((2 << 20) - 1).is_err());
     }
 
     #[test]

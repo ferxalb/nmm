@@ -1,0 +1,58 @@
+{
+ "phase": "1.6",
+ "kind": "prospective (informative)",
+ "contract": "docs/ACCEPTANCE_CONTRACT.md",
+ "decision_record": "docs/adr/ADR-0001-phase1.6-owner-decisions.md",
+ "date": "2026-12-12",
+ "source_matrix": "bench-results/p1.6/acceptance.json",
+ "final_candidate": {
+  "commit": "87ecf72",
+  "sha256": "ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac"
+ },
+ "required": {
+  "C-REG": "PASS",
+  "G-FRESH": "PASS",
+  "G-MAINT": "PASS",
+  "G-WP99": "PASS",
+  "R11-1": "PASS",
+  "R11-2": "PASS",
+  "R11-3": "PASS",
+  "R11-4": "PASS",
+  "R12-1": "PASS",
+  "R12-2": "PASS",
+  "R5-1": "PASS",
+  "R5-2": "PASS",
+  "R5-3": "PASS",
+  "R9-1": "PASS",
+  "R9-2": "PASS",
+  "R9-3": "PASS",
+  "R9-4": "PASS",
+  "V2": "PASS",
+  "V3": "PASS",
+  "V4": "PASS",
+  "V5": "PASS",
+  "V6'": "PASS"
+ },
+ "pinned_regressions": {
+  "B2": "EXTERNAL VALIDATION REQUIRED",
+  "INGEST": "PASS",
+  "LME": "PASS"
+ },
+ "b2_local_result": {
+  "status": "FAIL",
+  "summary": "pinned retrieval regression (bench/p14/churn_reps.sh), 5 ABBA reps: p95 ratio of medians 0.9734 [0.8373, 1.3652], upper bound > 1.10; p50 1.0117 [0.8953, 1.1976]; p99 0.9183 [0.8269, 1.3398]; the width comes from candidate rep 1 (p95 13.3 ms vs 8.7-10.0 ms in reps 2-5); cold page cache of the freshly built store is an untested hypothesis; not rerun (protocol \u00a75.4)",
+  "evidence": "bench-results/p1.6/accept/b2/b2.jsonl, bench-results/p1.6/accept/b2/pni.txt"
+ },
+ "v6_historical": {
+  "status": "FAIL",
+  "note": "preserved; V6' replaces V6 for future campaigns only"
+ },
+ "note": "V6' was preregistered before any Phase 1.6 measurement (PHASE1.6_PLAN.md 4.3) but approved after results were seen; its application here is informative, binding only for future campaigns",
+ "verdicts": {
+  "historical_local_core_stability": "FAIL",
+  "prospective_local_core_stability": "NOT GO - PENDING EXTERNAL VALIDATION (B2)",
+  "remote_durability": "BLOCKED",
+  "portability": "PARTIAL",
+  "production_readiness": "NO-GO"
+ }
+}

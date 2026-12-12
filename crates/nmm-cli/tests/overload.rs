@@ -258,6 +258,28 @@ fn commit_count_merges_bound_live_segments_between_timed_runs() {
     }
 }
 
+/// Regression (Phase 1.6, found by the disk-pressure campaign on `dea6414`): a merge budget below
+/// twice the default small-segment size (the Phase 1.5 disk-pressure configuration uses 2 MiB)
+/// made `serve` refuse to start after the planner bound became a hard check. It must start, and
+/// merge within the budget.
+#[test]
+fn a_small_merge_budget_starts_and_merges_within_it() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("s");
+    let args = ["--maintenance-secs", "1", "--merge-every-commits", "4", "--merge-max-input-bytes", "2097152"];
+    let (_srv, port) = start(&store, &args, None);
+    for i in 0..40 {
+        let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), format!("value {i}").as_bytes()).unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "PUT {i}: {r}");
+    }
+    let t0 = Instant::now();
+    while metric(port, "nmm_merge_total") < 1 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no merge ran with a 2 MiB budget");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(metric(port, "nmm_merge_input_bytes_total") <= metric(port, "nmm_merge_total") * 2097152);
+}
+
 #[test]
 fn a_grace_period_too_short_for_any_lease_is_refused() {
     let d = tempfile::tempdir().unwrap();
@@ -338,13 +360,17 @@ fn an_unwritable_log_does_not_stop_the_writer() {
     let bin = env!("CARGO_BIN_EXE_nmm");
     assert!(Command::new(bin).args(["init", "--store"]).arg(&store).stdout(Stdio::null()).status().unwrap().success());
     let port = free_port();
-    // A merge input limit no filesystem can satisfy: every commit-count merge is skipped with an
-    // error, which the writer thread logs.
+    // Every commit-count merge fails (an injected ENOSPC before its upload) and the error is
+    // logged. Phase 1.6: merges are prepared, and their errors logged, on the maintenance thread;
+    // the Phase 1.5 version of this test forced the error with an input limit no filesystem
+    // could satisfy, which a reservation sized to the planned input no longer refuses.
+    let faults: Vec<String> = (1..=64).map(|n| format!("store.merge.before_upload@{n}=err")).collect();
     let child = Command::new(bin)
         .args(["serve", "--store"])
         .arg(&store)
         .args(["--listen", &format!("127.0.0.1:{port}"), "--threads", "2", "--maintenance-secs", "3600"])
-        .args(["--merge-every-commits", "2", "--merge-max-input-bytes", "1000000000000000000"])
+        .args(["--merge-every-commits", "2"])
+        .env("NMM_FAULT", faults.join(","))
         .stdout(Stdio::null())
         .stderr(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
         .spawn()
@@ -360,5 +386,12 @@ fn an_unwritable_log_does_not_stop_the_writer() {
         let r = request(port, "PUT", &format!("/v1/objects/ns/k{i}"), b"value").unwrap();
         assert!(r.starts_with("HTTP/1.1 200"), "PUT {i}: {r}");
     }
-    assert!(metric(port, "nmm_maintenance_errors_total") >= 1, "the merge error path was not reached");
+    // The merge step runs on the maintenance thread's next poll (every 100 ms).
+    let t1 = Instant::now();
+    while metric(port, "nmm_maintenance_errors_total") < 1 {
+        assert!(t1.elapsed() < Duration::from_secs(10), "the merge error path was not reached");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = request(port, "PUT", "/v1/objects/ns/after", b"value").unwrap();
+    assert!(r.starts_with("HTTP/1.1 200"), "PUT after the logged error: {r}");
 }

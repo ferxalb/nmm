@@ -26,11 +26,15 @@
 //!   reconciles before its next transaction, without a restart.
 //! - Storage budget (Phase 1.5, R-9): writes are refused with 507 while the filesystem has less
 //!   than `min_free_bytes` free (plus the batch) or the store would exceed `max_store_bytes`.
-//! - Maintenance (Phase 1.5, R-9): every `interval`, the writer thread reconciles and merges
-//!   adjacent small segments (bounded work per run), then a maintenance thread writes a catalog
-//!   checkpoint when due, runs bounded GC and measures the store footprint. The writer thread
-//!   also merges after every `merge_every_commits` commits, so the live segment count (and with
-//!   it the size of every manifest) stays bounded however fast commits arrive.
+//! - Maintenance (Phase 1.5, R-9; split-phase since Phase 1.6): the maintenance thread plans a
+//!   bounded merge of adjacent small segments, reserves disk room for its output, prepares it
+//!   concurrently with commits, and hands it to the writer, which only validates it against the
+//!   current manifest, publishes it and installs it without a catalog rebuild. A step runs every
+//!   `interval`, after every `merge_every_commits` commits, and again within 100 ms while merge
+//!   debt remains, so the live segment count (and with it the size of every manifest) stays
+//!   bounded however fast commits arrive, and no write waits behind segment building. The same
+//!   thread then writes a catalog checkpoint when due, runs bounded GC and measures the store
+//!   footprint.
 
 use crate::anyhow_lite::{msg, Result};
 use nmm_core::store::{Selector, Store};
@@ -75,12 +79,15 @@ struct WriteReq {
     op: WriteOp,
     bytes: u64,
     reply: Sender<Reply>,
+    /// When the request was handed to the writer (Phase 1.6: queue-wait attribution).
+    enq: Instant,
 }
 
 enum Job {
     Write(WriteReq),
-    /// Reconcile and merge on the writer thread (the only thread that changes store state).
-    Maintain(Sender<std::result::Result<nmm_core::MergeReport, String>>),
+    /// Phase 1.6 (split-phase merge): publish a merge prepared on the maintenance thread. The
+    /// writer only validates, rebases, publishes and installs it; it never builds segments.
+    Publish(nmm_core::PreparedMerge, Sender<std::result::Result<nmm_core::MergeReport, String>>),
 }
 
 /// Storage admission (Phase 1.5, R-9).
@@ -90,12 +97,17 @@ struct Budget {
     max_store_bytes: u64,
     /// Footprint measured by maintenance plus segment bytes committed since.
     est_total: AtomicU64,
+    /// Bytes reserved by a merge in preparation (Phase 1.6): its output is written before its
+    /// inputs can be reclaimed, so the free-space check treats them as already used. The logical
+    /// `max_store_bytes` budget is unchanged (as in Phase 1.5, it counts committed bytes).
+    reserved: AtomicU64,
 }
 
 impl Budget {
     fn refuse(&self, incoming: u64) -> Option<String> {
         if self.min_free_bytes > 0 {
             if let Some(free) = free_bytes(&self.dir) {
+                let free = free.saturating_sub(self.reserved.load(Ordering::Relaxed));
                 if free < self.min_free_bytes.saturating_add(incoming) {
                     return Some(format!("insufficient storage: {free} bytes free, {} reserved, {incoming} requested", self.min_free_bytes));
                 }
@@ -140,9 +152,11 @@ pub struct Maintenance {
     pub interval: Duration,
     pub merge: MergeOptions,
     pub gc: GcOptions,
-    /// Write a catalog checkpoint once the newest is this many manifests behind (0 = never).
+    /// Write a catalog checkpoint once this many manifest segments are not covered by the
+    /// newest one (Phase 1.6; 0 = never).
     pub checkpoint_every: u64,
-    /// Also merge on the writer thread after this many commits (0 = only in timed runs).
+    /// Also merge after this many commits (0 = only in timed runs). Phase 1.6: the merge is
+    /// prepared on the maintenance thread and only published on the writer.
     pub merge_every_commits: u64,
     pub min_free_bytes: u64,
     pub max_store_bytes: u64,
@@ -168,6 +182,23 @@ struct MaintMetrics {
     manifests: AtomicU64,
     manifest_bytes: AtomicU64,
     segment_files: AtomicU64,
+    /// Phase 1.6 (Workstream A): time writes waited for the writer, and the writer's pauses for
+    /// maintenance work (reconcile + merge on the writer thread).
+    write_wait_us: AtomicU64,
+    write_wait_max_us: AtomicU64,
+    write_waits: AtomicU64,
+    writer_maint_us: AtomicU64,
+    writer_maint_max_us: AtomicU64,
+    writer_maint_runs: AtomicU64,
+    /// Planner debt: groups and input bytes an unbounded plan would merge now.
+    merge_debt_groups: AtomicU64,
+    merge_debt_bytes: AtomicU64,
+    /// Commits since the last merge step (Phase 1.6 scheduler trigger).
+    commits_since_merge: AtomicU64,
+    merge_stale_groups: AtomicU64,
+    merge_prepare_us: AtomicU64,
+    merge_prepare_max_us: AtomicU64,
+    merge_skipped_space: AtomicU64,
 }
 
 #[derive(Default)]
@@ -312,65 +343,117 @@ struct WriterCtx {
     commit_us: Arc<AtomicU64>,
     budget: Arc<Budget>,
     rejected_storage: Arc<AtomicU64>,
-    merge: MergeOptions,
-    /// Merge after this many commits (0 = only in timed maintenance runs).
-    merge_every: u64,
     mm: Arc<MaintMetrics>,
 }
 
-/// Reconcile, then merge (bounded by `merge.max_input_bytes`) if there is room for the output.
-fn reconcile_and_merge(store: &Store, w: &WriterCtx) -> nmm_core::Result<nmm_core::MergeReport> {
-    store.reconcile()?;
-    // Merging needs room for its output before the inputs can be reclaimed.
-    let need = w.merge.max_input_bytes;
-    if let Some(f) = free_bytes(&w.budget.dir).filter(|&f| f < need) {
-        return Err(nmm_core::Error::Limit(format!("merge skipped: {f} bytes free, up to {need} needed")));
-    }
-    let r = store.merge_segments(&w.merge)?;
-    if r.groups > 0 {
+/// `NMM_TRACE_MAINT=1`: one JSON line per merge step on stderr (Phase 1.6).
+fn trace_maint() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("NMM_TRACE_MAINT").is_some_and(|v| v == "1"))
+}
+
+/// Writer side of a merge: reconcile, then validate, rebase, publish and install. Bounded: no
+/// segment is built here, and installation does not rebuild the catalog.
+fn publish_on_writer(store: &Store, p: nmm_core::PreparedMerge, w: &WriterCtx) -> nmm_core::Result<nmm_core::MergeReport> {
+    let t0 = Instant::now();
+    let r = store.publish_merge(p);
+    let us = t0.elapsed().as_micros() as u64;
+    w.mm.writer_maint_us.fetch_add(us, Ordering::Relaxed);
+    w.mm.writer_maint_max_us.fetch_max(us, Ordering::Relaxed);
+    w.mm.writer_maint_runs.fetch_add(1, Ordering::Relaxed);
+    if let Ok(r) = &r {
         let mm = &w.mm;
-        mm.merges.fetch_add(r.groups as u64, Ordering::Relaxed);
-        mm.merged_segments.fetch_add((r.segments_before - r.segments_after) as u64, Ordering::Relaxed);
+        mm.merges.fetch_add(r.groups, Ordering::Relaxed);
+        mm.merged_segments.fetch_add(r.segments_before - r.segments_after, Ordering::Relaxed);
         mm.merge_in_bytes.fetch_add(r.input_bytes, Ordering::Relaxed);
         mm.merge_out_bytes.fetch_add(r.output_bytes, Ordering::Relaxed);
+        mm.merge_stale_groups.fetch_add(r.stale_groups, Ordering::Relaxed);
+        w.budget.est_total.fetch_add(r.output_bytes, Ordering::Relaxed);
     }
-    Ok(r)
+    if trace_maint() {
+        let (g, b, st) = r.as_ref().map(|r| (r.groups, r.input_bytes, r.stale_groups)).unwrap_or((0, 0, 0));
+        elog!("{{\"ev\":\"writer_publish\",\"t_ms\":{},\"us\":{us},\"groups\":{g},\"input_bytes\":{b},\"stale\":{st},\"ok\":{}}}", nmm_core::store::now_ms(), r.is_ok());
+    }
+    r
+}
+
+/// `NMM_CKPT_POLICY=commits`: the Phase 1.5 checkpoint cadence (diagnostic arm control only).
+fn ckpt_by_commits() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("NMM_CKPT_POLICY").is_some_and(|v| v == "commits"))
+}
+
+/// One bounded merge step on the calling (maintenance) thread: plan on the in-memory manifest,
+/// reserve room for the output, prepare it concurrently with commits, then hand it to the writer
+/// for publication. Returns whether merge debt remains after the step.
+fn merge_step(ctx: &Ctx, o: &MergeOptions) -> std::result::Result<bool, String> {
+    let mm = &ctx.mm;
+    mm.commits_since_merge.store(0, Ordering::Relaxed);
+    let plan = ctx.store.plan_merge(o).map_err(|e| e.to_string())?;
+    let need = plan.input_bytes();
+    let mut published = None;
+    if !plan.groups.is_empty() {
+        // Room for the output (at most the input) beyond the admission reserve and any other
+        // reservation; reserved until the output is published.
+        let b = &ctx.budget;
+        if let Some(f) = free_bytes(&b.dir) {
+            let avail = f.saturating_sub(b.reserved.load(Ordering::Relaxed)).saturating_sub(b.min_free_bytes);
+            if avail < need {
+                mm.merge_skipped_space.fetch_add(1, Ordering::Relaxed);
+                return Err(format!("merge skipped: {avail} bytes available beyond the reserve, {need} needed"));
+            }
+        }
+        b.reserved.fetch_add(need, Ordering::Relaxed);
+        let res = (|| {
+            let t0 = Instant::now();
+            let prepared = ctx.store.prepare_merge(plan).map_err(|e| e.to_string())?;
+            let us = t0.elapsed().as_micros() as u64;
+            mm.merge_prepare_us.fetch_add(us, Ordering::Relaxed);
+            mm.merge_prepare_max_us.fetch_max(us, Ordering::Relaxed);
+            let (tx, rx) = mpsc::channel();
+            ctx.writes.send(Job::Publish(prepared, tx)).map_err(|_| "writer unavailable".to_string())?;
+            rx.recv().map_err(|_| "writer unavailable".to_string())?
+        })();
+        b.reserved.fetch_sub(need, Ordering::Relaxed);
+        published = Some(res?);
+    }
+    let (dg, db) = ctx.store.merge_debt(o);
+    mm.merge_debt_groups.store(dg, Ordering::Relaxed);
+    mm.merge_debt_bytes.store(db, Ordering::Relaxed);
+    // Debt remains and the step made progress: the scheduler runs the next step soon.
+    Ok(dg > 0 && published.is_some_and(|r| r.groups > 0))
 }
 
 fn writer_loop(store: Arc<Store>, rx: Receiver<Job>, w: WriterCtx) {
-    // Blocks for the first job, then drains whatever else is queued: group commit. Maintenance
-    // jobs run after the batch, on this thread, so that no other thread changes store state.
-    let mut since_merge = 0u64;
+    // Blocks for the first job, then drains whatever else is queued: group commit. Merge
+    // publications run after the batch, on this thread, so that no other thread changes store
+    // state; each is bounded (no segment building, no catalog rebuild).
     while let Ok(first) = rx.recv() {
         let mut batch = Vec::new();
-        let mut maint = Vec::new();
+        let mut publish = Vec::new();
         let mut next = Some(first);
         while let Some(j) = next.take() {
             match j {
                 Job::Write(w) => batch.push(w),
-                Job::Maintain(t) => maint.push(t),
+                Job::Publish(p, t) => publish.push((p, t)),
             }
             if batch.len() < 4096 {
                 next = rx.try_recv().ok();
             }
         }
         if !batch.is_empty() {
-            commit_batch(&store, batch, &w.commits, &w.commit_us, &w.budget, &w.rejected_storage);
-            since_merge += 1;
-        }
-        // Phase 1.5 (R-9): merge by commit count as well as by time. Each commit adds at least
-        // one segment, and a manifest lists every live segment, so between timed runs a fast
-        // writer would otherwise grow every manifest it writes.
-        if w.merge_every > 0 && since_merge >= w.merge_every {
-            since_merge = 0;
-            if let Err(e) = reconcile_and_merge(&store, &w) {
-                w.mm.errors.fetch_add(1, Ordering::Relaxed);
-                elog!("nmm: merge after commits: {e}");
+            let now = Instant::now();
+            for r in &batch {
+                let us = now.duration_since(r.enq).as_micros() as u64;
+                w.mm.write_wait_us.fetch_add(us, Ordering::Relaxed);
+                w.mm.write_wait_max_us.fetch_max(us, Ordering::Relaxed);
             }
+            w.mm.write_waits.fetch_add(batch.len() as u64, Ordering::Relaxed);
+            commit_batch(&store, batch, &w.commits, &w.commit_us, &w.budget, &w.rejected_storage);
+            w.mm.commits_since_merge.fetch_add(1, Ordering::Relaxed);
         }
-        for t in maint {
-            since_merge = 0;
-            let _ = t.send(reconcile_and_merge(&store, &w).map_err(|e| e.to_string()));
+        for (p, t) in publish {
+            let _ = t.send(publish_on_writer(&store, p, &w).map_err(|e| e.to_string()));
         }
     }
 }
@@ -432,6 +515,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
     let resp = match (&method, segs.as_slice()) {
         (Method::Get, ["healthz"]) => Response::from_string("ok").boxed(),
         (Method::Get, ["readyz"]) => Response::from_string(format!("ready seq={}", ctx.store.seq())).boxed(),
+        (Method::Get, ["metrics", "lite"]) => Response::from_string(lite_metrics(ctx)).boxed(),
         (Method::Get, ["metrics"]) => {
             let st = ctx.store.stats().ok();
             let m = &ctx.m;
@@ -481,6 +565,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             if let Some(st) = st {
                 s += &format!("nmm_logical_bytes {}\nnmm_physical_bytes {}\nnmm_objects {}\n", st.logical_bytes_all_versions, st.physical_bytes, st.objects);
             }
+            s += &lite_metrics(ctx);
             Response::from_string(s).boxed()
         }
         (Method::Get, ["v1", "stats"]) => match ctx.store.stats() {
@@ -500,6 +585,14 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
             q.exact = param(&ps, "exact").is_some_and(|v| v == "1" || v == "true");
             q.prefix = param(&ps, "prefix").map(String::from);
             q.fetch = param(&ps, "refs_only").is_none();
+            // Phase 1.6 diagnostics: `debug=1` attaches partition statistics; `collector=reference|legacy`
+            // selects the unpruned reference or the Phase 1.5 collector (default canonical).
+            q.debug = param(&ps, "debug").is_some_and(|v| v == "1");
+            q.collector = match param(&ps, "collector") {
+                Some("reference") => nmm_index::Collector::Reference,
+                Some("legacy") => nmm_index::Collector::Legacy,
+                _ => nmm_index::Collector::Canonical,
+            };
             if let Some(v) = param(&ps, "as_of_seq").and_then(|v| v.parse().ok()) {
                 q.sel = Selector::AsOfSeq(v);
             }
@@ -578,7 +671,7 @@ fn handle(ctx: &Ctx, mut req: Request) -> std::io::Result<()> {
                         WriteOp::Delete { .. } => 0,
                     };
                     let (tx, rx) = mpsc::channel();
-                    if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx })).is_err() {
+                    if ctx.writes.send(Job::Write(WriteReq { op, bytes, reply: tx, enq: Instant::now() })).is_err() {
                         return req.respond(write_err_resp(&WriteErr { code: 503, outcome: "rejected", msg: "shutting down".into() }));
                     }
                     match rx.recv_timeout(ctx.write_timeout) {
@@ -628,22 +721,62 @@ fn check_nofile(max_connections: usize) {
     }
 }
 
+/// Cheap metrics for frequent polling (Phase 1.6): sequence numbers, maintenance debt, write
+/// attribution and phase timers. No store or index scan.
+fn lite_metrics(ctx: &Ctx) -> String {
+    let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let mm = &ctx.mm;
+    let mut s = String::new();
+    s += &format!("nmm_lite_store_seq {}\nnmm_lite_index_seq {}\nnmm_lite_commits_total {}\nnmm_lite_put_total {}\n", ctx.store.seq(), ctx.index.indexed_seq(), g(&ctx.commits), g(&ctx.m.puts));
+    s += &format!(
+        "nmm_write_wait_seconds_sum {}\nnmm_write_wait_max_seconds {}\nnmm_write_waits_total {}\nnmm_writer_maint_seconds_sum {}\nnmm_writer_maint_max_seconds {}\nnmm_writer_maint_runs_total {}\n",
+        g(&mm.write_wait_us) as f64 / 1e6, g(&mm.write_wait_max_us) as f64 / 1e6, g(&mm.write_waits),
+        g(&mm.writer_maint_us) as f64 / 1e6, g(&mm.writer_maint_max_us) as f64 / 1e6, g(&mm.writer_maint_runs)
+    );
+    s += &format!(
+        "nmm_merge_debt_groups {}\nnmm_merge_debt_bytes {}\nnmm_lite_merge_total {}\nnmm_lite_gc_deferred {}\nnmm_lite_maintenance_errors_total {}\n",
+        g(&mm.merge_debt_groups), g(&mm.merge_debt_bytes), g(&mm.merges), g(&mm.gc_deferred), g(&mm.errors)
+    );
+    s += &format!(
+        "nmm_merge_stale_groups_total {}\nnmm_merge_prepare_seconds_sum {}\nnmm_merge_prepare_max_seconds {}\nnmm_merge_skipped_space_total {}\nnmm_merge_reserved_bytes {}\nnmm_commits_since_merge {}\n",
+        g(&mm.merge_stale_groups), g(&mm.merge_prepare_us) as f64 / 1e6, g(&mm.merge_prepare_max_us) as f64 / 1e6,
+        g(&mm.merge_skipped_space), g(&ctx.budget.reserved), g(&mm.commits_since_merge)
+    );
+    for (c, b, f) in nmm_core::iostat::snapshot() {
+        s += &format!("nmm_io_write_bytes_total{{cat=\"{}\"}} {b}\nnmm_io_write_files_total{{cat=\"{}\"}} {f}\n", c.name(), c.name());
+    }
+    for (o, k, b) in nmm_index::iodir::kind_stats() {
+        s += &format!("nmm_io_tantivy_bytes_total{{origin=\"{o}\",kind=\"{k}\"}} {b}\n");
+    }
+    for (p, sum, n, max) in nmm_core::iostat::timers() {
+        s += &format!(
+            "nmm_phase_seconds_sum{{phase=\"{}\"}} {}\nnmm_phase_count{{phase=\"{}\"}} {n}\nnmm_phase_max_seconds{{phase=\"{}\"}} {}\n",
+            p.name(), sum as f64 / 1e6, p.name(), p.name(), max as f64 / 1e6
+        );
+    }
+    s
+}
+
 fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::result::Result<(), String> {
     let t0 = Instant::now();
     let mm = &ctx.mm;
     let mut errs = Vec::new();
-    // 1. Reconcile + merge on the writer thread.
-    let (tx, rx) = mpsc::channel();
-    if ctx.writes.send(Job::Maintain(tx)).is_ok() {
-        match rx.recv() {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => errs.push(e),
-            Err(_) => errs.push("writer unavailable".into()),
-        }
+    // 1. One bounded merge step: prepared here, published on the writer (Phase 1.6).
+    if let Err(e) = merge_step(ctx, &maint.merge) {
+        errs.push(e);
     }
     // 2. Catalog checkpoint (reads only; any thread).
     let seq = ctx.store.seq();
-    if maint.checkpoint_every > 0 && seq >= last_ckpt.saturating_add(maint.checkpoint_every) {
+    // Phase 1.6 (C4): by uncovered segments, not by commits. A reopen reads one footer per
+    // manifest segment beyond the newest checkpoint's valid prefix; bounding that count is what
+    // the checkpoint is for. Merges keep the segment count low, so commits alone no longer force
+    // a full rewrite of every footer. `NMM_CKPT_POLICY=commits` restores the Phase 1.5 rule.
+    let due = if ckpt_by_commits() {
+        seq >= last_ckpt.saturating_add(maint.checkpoint_every)
+    } else {
+        ctx.store.checkpoint_uncovered() as u64 >= maint.checkpoint_every
+    };
+    if maint.checkpoint_every > 0 && due {
         match ctx.store.checkpoint() {
             Ok(s) => {
                 *last_ckpt = s;
@@ -688,7 +821,7 @@ fn maintain_once(ctx: &Ctx, maint: &Maintenance, last_ckpt: &mut u64) -> std::re
     }
 }
 
-pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits, maint: Maintenance) -> Result<()> {
+pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits: Limits, mut maint: Maintenance) -> Result<()> {
     let mut store = Store::open_local_writer(store_dir)?;
     // GC deletes unreferenced segments older than the grace period, and only the writer lease
     // (a transaction refuses to publish once its first upload is older than the lease) keeps that
@@ -703,6 +836,20 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
             store.set_writer_lease(grace / 3);
         }
     }
+    if !maint.interval.is_zero() {
+        // Phase 1.6: the planner's bound needs min(segment target, --merge-max-input-bytes) >=
+        // 2 x small_bytes (S-M4). The CLI exposes only the input budget, so a budget below twice
+        // the default small-segment size (8 MiB) lowers the small-segment size to half the bound
+        // instead of refusing to start: the budget is honoured strictly and the proof holds.
+        // Default flags are unaffected (64 MiB budget, 64 MiB target).
+        let bound = maint.merge.group_bound(store.config().segment_target);
+        if bound < maint.merge.small_bytes.saturating_mul(2) {
+            let small = (bound / 2).max(1);
+            elog!("nmm: merge budget {bound} B is below 2 x small-segment size {}; small-segment size set to {small} B", maint.merge.small_bytes);
+            maint.merge.small_bytes = small;
+        }
+        maint.merge.validate(store.config().segment_target).map_err(msg)?;
+    }
     let store = Arc::new(store);
     let index = Arc::new(Index::open_or_create(&crate::index_dir(store_dir))?);
     check_nofile(limits.max_connections);
@@ -716,6 +863,7 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
         min_free_bytes: maint.min_free_bytes,
         max_store_bytes: maint.max_store_bytes,
         est_total: AtomicU64::new(store.footprint().map(|f| f.total_bytes).unwrap_or(0)),
+        reserved: AtomicU64::new(0),
     });
     let rejected_storage = Arc::new(AtomicU64::new(0));
     let mm = Arc::new(MaintMetrics::default());
@@ -728,8 +876,6 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
             commit_us: commit_us.clone(),
             budget: budget.clone(),
             rejected_storage: rejected_storage.clone(),
-            merge: maint.merge.clone(),
-            merge_every: if maint.interval.is_zero() { 0 } else { maint.merge_every_commits },
             mm: mm.clone(),
         };
         let s = store.clone();
@@ -753,13 +899,21 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
     let indexer = {
         let (s, ix, stop) = (store.clone(), index.clone(), stop.clone());
         std::thread::Builder::new().name("nmm-indexer".into()).spawn(move || {
+            // Phase 1.6 (C2): bounded per-partition commit batching. An update (one Tantivy
+            // commit per touched partition, plus its side-log fsync and meta) runs at most once
+            // per `NMM_INDEX_BATCH_MS` (default 1000 ms, capped at 1000), so its fixed cost is
+            // shared by every commit in the window. Freshness stays bounded by the window plus
+            // one update; the side-log-before-commit order inside `update` is unchanged.
+            let window = Duration::from_millis(std::env::var("NMM_INDEX_BATCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000u64).min(1000));
+            let mut last = Instant::now() - window;
             while !stop.load(Ordering::Relaxed) {
-                if ix.indexed_seq() < s.seq() {
+                if ix.indexed_seq() < s.seq() && last.elapsed() >= window {
+                    last = Instant::now();
                     if let Err(e) = ix.update(&s) {
                         elog!("nmm: index update failed: {e}");
                     }
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(if window < Duration::from_millis(200) { window.as_millis().max(1) as u64 } else { 200 }.min(200)));
             }
         })?
     };
@@ -770,9 +924,23 @@ pub fn run(store_dir: &Path, listen: &str, threads: usize, max_body: u64, limits
         Some(std::thread::Builder::new().name("nmm-maint".into()).spawn(move || {
             let mut last_ckpt = 0u64;
             let mut next = Instant::now() + maint.interval;
+            let mut debt = false;
             while !stop.load(Ordering::Relaxed) {
                 if Instant::now() < next {
-                    std::thread::sleep(Duration::from_millis(100));
+                    // Phase 1.6 scheduler: a merge step after `merge_every_commits` commits, or
+                    // while debt remains, between full maintenance runs.
+                    let by_commits = maint.merge_every_commits > 0 && ctx.mm.commits_since_merge.load(Ordering::Relaxed) >= maint.merge_every_commits;
+                    if by_commits || debt {
+                        debt = match merge_step(&ctx, &maint.merge) {
+                            Ok(d) => d,
+                            Err(e) => {
+                                ctx.mm.errors.fetch_add(1, Ordering::Relaxed);
+                                elog!("nmm: merge: {e}");
+                                false
+                            }
+                        };
+                    }
+                    std::thread::sleep(Duration::from_millis(if debt { 10 } else { 100 }));
                     continue;
                 }
                 if let Err(e) = maintain_once(&ctx, &maint, &mut last_ckpt) {

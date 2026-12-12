@@ -57,7 +57,11 @@ pub struct Exhausted {
 
 impl Budget {
     pub fn new(name: &'static str, limit: u64) -> Arc<Budget> {
-        Arc::new(Budget { name, limit, st: Mutex::new(State::default()) })
+        Arc::new(Budget {
+            name,
+            limit,
+            st: Mutex::new(State::default()),
+        })
     }
 
     pub fn name(&self) -> &'static str {
@@ -76,18 +80,33 @@ impl Budget {
                 s.peak = s.peak.max(n);
                 s.charges += 1;
                 s.granted += 1;
-                Ok(Charge { budget: Some(self.clone()), bytes })
+                Ok(Charge {
+                    budget: Some(self.clone()),
+                    bytes,
+                })
             }
             _ => {
                 s.rejected += 1;
-                Err(Exhausted { name: self.name, requested: bytes, used: s.used, limit: self.limit })
+                Err(Exhausted {
+                    name: self.name,
+                    requested: bytes,
+                    used: s.used,
+                    limit: self.limit,
+                })
             }
         }
     }
 
     pub fn stats(&self) -> BudgetStats {
         let s = self.st.lock().unwrap();
-        BudgetStats { limit: self.limit, used: s.used, peak: s.peak, charges: s.charges, granted: s.granted, rejected: s.rejected }
+        BudgetStats {
+            limit: self.limit,
+            used: s.used,
+            peak: s.peak,
+            charges: s.charges,
+            granted: s.granted,
+            rejected: s.rejected,
+        }
     }
 
     pub fn available(&self) -> u64 {
@@ -96,7 +115,12 @@ impl Budget {
 
     fn release(&self, bytes: u64) {
         let mut s = self.st.lock().unwrap();
-        debug_assert!(s.used >= bytes && s.charges > 0, "budget {}: release of {bytes} with {} used", self.name, s.used);
+        debug_assert!(
+            s.used >= bytes && s.charges > 0,
+            "budget {}: release of {bytes} with {} used",
+            self.name,
+            s.used
+        );
         s.used -= bytes;
         s.charges -= 1;
     }
@@ -111,7 +135,10 @@ pub struct Charge {
 impl Charge {
     /// A charge against no budget, for objects created outside any governor (tests and tools).
     pub fn none() -> Charge {
-        Charge { budget: None, bytes: 0 }
+        Charge {
+            budget: None,
+            bytes: 0,
+        }
     }
 
     pub fn bytes(&self) -> u64 {
@@ -136,7 +163,12 @@ impl Charge {
                 }
                 _ => {
                     s.rejected += 1;
-                    return Err(Exhausted { name: b.name, requested: grow, used: s.used, limit: b.limit });
+                    return Err(Exhausted {
+                        name: b.name,
+                        requested: grow,
+                        used: s.used,
+                        limit: b.limit,
+                    });
                 }
             }
         }
@@ -155,7 +187,12 @@ impl Drop for Charge {
 
 impl std::fmt::Debug for Charge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Charge({} B of {})", self.bytes, self.budget.as_ref().map_or("none", |b| b.name))
+        write!(
+            f,
+            "Charge({} B of {})",
+            self.bytes,
+            self.budget.as_ref().map_or("none", |b| b.name)
+        )
     }
 }
 

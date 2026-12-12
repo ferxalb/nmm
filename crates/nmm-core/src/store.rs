@@ -147,7 +147,12 @@ pub enum Selector {
 #[derive(Default)]
 struct State {
     manifest: Manifest,
+    /// Segment slot table (Phase 1.6): append-only keys; `Loc::seg` indexes it. A merge appends
+    /// its outputs and leaves the inputs' slots unreferenced instead of renumbering every later
+    /// segment, so it can be installed without rebuilding the catalog.
     segs: Vec<Arc<str>>,
+    /// Slot of each manifest segment, in manifest order (`slots.len() == manifest.segments.len()`).
+    slots: Vec<u32>,
     chunks: IdMap<Loc>,
     objects: BTreeMap<String, BTreeMap<String, Vec<Arc<ObjectInfo>>>>,
     snapshots: BTreeMap<String, u64>,
@@ -158,6 +163,7 @@ impl State {
     fn apply_segment(&mut self, footer: segment::Footer, seq: u64) -> Result<()> {
         let segno = self.segs.len() as u32;
         self.segs.push(Arc::from(segment::segment_key(&footer.id)));
+        self.slots.push(segno);
         for e in &footer.entries {
             self.chunks.entry(e.id).or_insert(Loc { seg: segno, off: e.off, clen: e.clen, ulen: e.ulen, codec: e.codec, inner: e.inner, flen: e.flen });
         }
@@ -195,6 +201,14 @@ impl State {
         }
         Ok(())
     }
+    /// Slots no manifest segment uses any more (left behind by installed merges).
+    fn stale_slots(&self) -> usize {
+        self.segs.len() - self.slots.len()
+    }
+    /// Too many stale slots: the next refresh rebuilds the catalog compactly.
+    fn needs_compaction(&self) -> bool {
+        self.stale_slots() > 4096usize.max(2 * self.slots.len())
+    }
     fn latest_version(&self, ns: &str, key: &str) -> u64 {
         self.objects.get(ns).and_then(|m| m.get(key)).and_then(|v| v.last()).map(|o| o.version).unwrap_or(0)
     }
@@ -226,6 +240,9 @@ pub struct Store {
     /// Per-instance counter for operation ids.
     ops: AtomicU64,
     recon: ReconcileCounters,
+    /// Segment ids covered by the newest catalog checkpoint this instance wrote or loaded
+    /// (Phase 1.6, C4): what [`Store::checkpoint_uncovered`] measures against.
+    ckpt_cover: Mutex<Vec<String>>,
 }
 
 /// A publication whose outcome is not yet known (Phase 1.5, R-5).
@@ -392,6 +409,48 @@ pub struct MergeReport {
     pub input_bytes: u64,
     pub output_bytes: u64,
     pub dry_run: bool,
+    /// Prepared groups dropped at publication because their inputs were no longer a contiguous
+    /// run of the current manifest (Phase 1.6, split-phase merge).
+    pub stale_groups: u64,
+}
+
+/// An immutable merge plan (Phase 1.6): each group is a run of adjacent segments of the manifest
+/// `base_seq`, recorded by identity, not by position.
+#[derive(Debug, Clone)]
+pub struct MergePlan {
+    pub base_seq: u64,
+    pub segments_before: u64,
+    pub groups: Vec<Vec<SegRef>>,
+}
+
+impl MergePlan {
+    pub fn input_bytes(&self) -> u64 {
+        self.groups.iter().flatten().map(|r| r.bytes).sum()
+    }
+    pub fn report(&self) -> MergeReport {
+        MergeReport {
+            manifest_seq: self.base_seq,
+            segments_before: self.segments_before,
+            segments_after: self.segments_before - self.groups.iter().map(|g| g.len() as u64 - 1).sum::<u64>(),
+            groups: self.groups.len() as u64,
+            input_bytes: self.input_bytes(),
+            dry_run: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// Output segments of a [`MergePlan`], uploaded but not yet referenced by any manifest.
+pub struct PreparedMerge {
+    plan: MergePlan,
+    outputs: Vec<(SegRef, segment::Footer)>,
+    first_upload: Option<std::time::Instant>,
+}
+
+impl PreparedMerge {
+    pub fn plan(&self) -> &MergePlan {
+        &self.plan
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -490,6 +549,7 @@ impl Store {
             pending: Mutex::new(None),
             ops: AtomicU64::new(0),
             recon: ReconcileCounters::default(),
+            ckpt_cover: Mutex::new(Vec::new()),
         };
         s.refresh()?;
         Ok(s)
@@ -564,12 +624,16 @@ impl Store {
 
     /// One refresh attempt; `None` if the in-memory state moved under it and it must be retried.
     fn refresh_once(&self) -> Result<Option<bool>> {
+        use crate::iostat::{timed, Phase};
+        let t_man = std::time::Instant::now();
         let (m, skipped) = manifest::load_latest(&*self.backend)?;
+        timed(Phase::RefreshManifest, t_man.elapsed().as_micros() as u64);
         let (cur, have, prefix_matches) = {
             let st = self.state.read().unwrap();
-            let have = st.segs.len();
+            let have = st.slots.len();
             let matches = m.segments.len() >= have
-                && st.manifest.segments.iter().zip(&m.segments).all(|(a, b)| a.id == b.id);
+                && st.manifest.segments.iter().zip(&m.segments).all(|(a, b)| a.id == b.id)
+                && !st.needs_compaction();
             (st.manifest.seq, have, matches)
         };
         if m.seq == cur && have == m.segments.len() && prefix_matches && cur != 0 {
@@ -584,15 +648,20 @@ impl Store {
         let mut ckpt_note = None;
         let mut pre: Vec<(segment::Footer, u64)> = Vec::new();
         if full_reload && !m.segments.is_empty() {
+            let t_ck = std::time::Instant::now();
             match self.load_checkpoint(&m) {
                 Ok(v) => pre = v,
                 Err(e) => ckpt_note = Some(format!("checkpoint ignored, scanning segment footers: {e}")),
             }
+            timed(Phase::RefreshCkpt, t_ck.elapsed().as_micros() as u64);
         }
         let start = if full_reload { pre.len() } else { have };
         let new: Vec<&SegRef> = m.segments[start..].iter().collect();
         let mut footers: Vec<Result<(segment::Footer, u64)>> = pre.into_iter().map(Ok).collect();
+        let t_ft = std::time::Instant::now();
         footers.extend(new.par_iter().map(|r| self.read_footer(&segment::segment_key(&r.id), &r.id).map(|f| (f, r.seq))).collect::<Vec<_>>());
+        timed(Phase::RefreshFooters, t_ft.elapsed().as_micros() as u64);
+        let t_build = std::time::Instant::now();
         let warnings: Vec<String> = skipped.into_iter().map(|s| format!("ignored invalid manifest {s}")).chain(ckpt_note).collect();
         if full_reload {
             let mut next = State::default();
@@ -607,9 +676,11 @@ impl Store {
                 return Ok(Some(false));
             }
             *st = next;
+            drop(st);
+            timed(Phase::RefreshBuild, t_build.elapsed().as_micros() as u64);
         } else {
             let mut st = self.state.write().unwrap();
-            if st.manifest.seq != cur || st.segs.len() != have {
+            if st.manifest.seq != cur || st.slots.len() != have {
                 if st.manifest.seq >= m.seq {
                     return Ok(Some(false));
                 }
@@ -644,6 +715,7 @@ impl Store {
         let bytes = manifest::encode(m);
         let mut p = Pending { seq: m.seq, op: m.op.clone(), bytes, first_upload, published: false };
         let before = self.recon.ambiguous.load(Ordering::Relaxed);
+        crate::iostat::wrote(crate::iostat::Cat::Manifest, p.bytes.len() as u64, true);
         let out = match self.backend.create_if_absent(&key, &p.bytes) {
             Ok(true) => {
                 p.published = true;
@@ -829,6 +901,7 @@ impl Store {
         let expires_ms = ttl.map(|d| now_ms().saturating_add(d.as_millis() as u64)).unwrap_or(0);
         let pin = PinInfo { id: id.clone(), seq, expires_ms, label: label.to_string() };
         let bytes = serde_json::to_vec(&pin).unwrap();
+        crate::iostat::wrote(crate::iostat::Cat::PinBoundary, bytes.len() as u64, true);
         self.backend.create_if_absent(&pin_key(&id), &bytes)?;
         Ok(pin)
     }
@@ -857,6 +930,10 @@ impl Store {
     /// that opening costs one read instead of two per segment. Derived state: safe to delete, and
     /// ignored (with a warning) if it does not match the manifest.
     pub fn checkpoint(&self) -> Result<u64> {
+        crate::iostat::time(crate::iostat::Phase::CatalogCkpt, || self.checkpoint_inner())
+    }
+
+    fn checkpoint_inner(&self) -> Result<u64> {
         let m = self.state.read().unwrap().manifest.clone();
         let footers: Vec<Result<Vec<u8>>> = m.segments.par_iter().map(|r| self.read_footer_raw(&segment::segment_key(&r.id))).collect();
         let mut body = Vec::new();
@@ -874,8 +951,19 @@ impl Store {
         let sum = blake3::hash(&body);
         body.extend_from_slice(sum.as_bytes());
         // create_if_absent: a checkpoint for a given seq is immutable; an existing one is equally valid.
+        crate::iostat::wrote(crate::iostat::Cat::CatalogCkpt, body.len() as u64, true);
         self.backend.create_if_absent(&ckpt_key(m.seq), &body)?;
+        *self.ckpt_cover.lock().unwrap() = m.segments.iter().map(|r| r.id.clone()).collect();
         Ok(m.seq)
+    }
+
+    /// Manifest segments not covered by the newest known checkpoint (Phase 1.6, C4): the segment
+    /// footers a reopen would read beyond the checkpoint's longest valid prefix. In memory only.
+    pub fn checkpoint_uncovered(&self) -> usize {
+        let cover = self.ckpt_cover.lock().unwrap();
+        let st = self.state.read().unwrap();
+        let p = st.manifest.segments.iter().zip(cover.iter()).take_while(|(a, b)| &a.id == *b).count();
+        st.manifest.segments.len() - p
     }
 
     fn load_checkpoint(&self, m: &Manifest) -> Result<Vec<(segment::Footer, u64)>> {
@@ -899,21 +987,25 @@ impl Store {
         let mut d = crate::enc::Dec::new(&body[8..]);
         let cseq = d.u64()?;
         let n = d.u32()? as usize;
-        if cseq != seq || n > m.segments.len() {
-            return Err(Error::corrupt("checkpoint does not describe a prefix of the manifest"));
+        if cseq != seq {
+            return Err(Error::corrupt("checkpoint sequence does not match its key"));
         }
-        let mut raw: Vec<(String, u64, Vec<u8>)> = Vec::with_capacity(n);
+        // Phase 1.6 (R-21): use the longest prefix of the checkpoint that matches the manifest.
+        // A merge replaces a run of segments, so after it the checkpoint still covers every
+        // segment before the first merged one; the rest is read from segment footers.
+        let mut raw: Vec<(String, u64, Vec<u8>)> = Vec::with_capacity(n.min(m.segments.len()));
         for i in 0..n {
             let l = d.u8()? as usize;
             let id = String::from_utf8(d.take(l)?.to_vec()).map_err(|_| Error::corrupt("checkpoint id"))?;
             let sseq = d.u64()?;
             let fl = d.u64()? as usize;
             let f = d.take(fl)?.to_vec();
-            if id != m.segments[i].id || sseq != m.segments[i].seq {
-                return Err(Error::corrupt("checkpoint segment list diverges from manifest"));
+            if i >= m.segments.len() || id != m.segments[i].id || sseq != m.segments[i].seq {
+                break;
             }
             raw.push((id, sseq, f));
         }
+        *self.ckpt_cover.lock().unwrap() = raw.iter().map(|r| r.0.clone()).collect();
         raw.into_par_iter().map(|(id, sseq, f)| segment::parse_footer(&f, Some(&id)).map(|ft| (ft, sseq))).collect()
     }
 
@@ -1118,6 +1210,7 @@ impl Store {
                 let _ = std::fs::remove_file(&path);
                 return Err(e);
             }
+            crate::iostat::wrote(crate::iostat::Cat::SegCompact, len, true);
             first_up.get_or_insert_with(std::time::Instant::now);
             out_segs.push(SegRef { id, bytes: len, chunks: n, seq: new_seq });
             Ok(())
@@ -1234,6 +1327,16 @@ impl Store {
         Ok(rep)
     }
 
+    /// Maintenance debt (Phase 1.6): `(groups, input bytes)` an unbounded plan would merge on
+    /// the in-memory manifest now. Pure: no I/O, no reconciliation.
+    pub fn merge_debt(&self, o: &crate::maintenance::MergeOptions) -> (u64, u64) {
+        let sizes: Vec<u64> = self.state.read().unwrap().manifest.segments.iter().map(|r| r.bytes).collect();
+        let mut u = o.clone();
+        u.max_input_bytes = u64::MAX;
+        let g = crate::maintenance::plan(&sizes, &u, self.cfg.segment_target);
+        (g.len() as u64, g.iter().map(|r| sizes[r.clone()].iter().sum::<u64>()).sum())
+    }
+
     /// Merge adjacent runs of small segments in place (Phase 1.5, R-9). See [`crate::maintenance`].
     ///
     /// Frames are copied verbatim (no recompression). Each output segment holds its members'
@@ -1244,26 +1347,42 @@ impl Store {
     pub fn merge_segments(&self, o: &crate::maintenance::MergeOptions) -> Result<MergeReport> {
         self.reconcile()?;
         self.refresh()?;
-        let base = self.state.read().unwrap().manifest.clone();
-        let sizes: Vec<u64> = base.segments.iter().map(|r| r.bytes).collect();
-        let groups = crate::maintenance::plan(&sizes, o, self.cfg.segment_target);
-        let mut rep = MergeReport {
-            manifest_seq: base.seq,
-            segments_before: base.segments.len() as u64,
-            segments_after: crate::maintenance::after(base.segments.len(), &groups) as u64,
-            groups: groups.len() as u64,
-            input_bytes: groups.iter().map(|g| sizes[g.clone()].iter().sum::<u64>()).sum(),
-            dry_run: o.dry_run,
-            ..Default::default()
-        };
-        if groups.is_empty() || o.dry_run {
-            return Ok(rep);
+        let plan = self.plan_merge(o)?;
+        if plan.groups.is_empty() || o.dry_run {
+            return Ok(plan.report());
         }
-        let new_seq = base.seq + 1;
+        let prepared = self.prepare_merge(plan)?;
+        self.publish_merge(prepared)
+    }
+
+    /// Split-phase merge, step 1 (Phase 1.6, Workstream B): an immutable plan against the
+    /// in-memory manifest. Pure: no I/O. Refuses options whose work bound cannot be honoured
+    /// (see [`crate::maintenance::MergeOptions::validate`]).
+    pub fn plan_merge(&self, o: &crate::maintenance::MergeOptions) -> Result<MergePlan> {
+        use crate::iostat::{timed, Phase};
+        o.validate(self.cfg.segment_target).map_err(Error::Invalid)?;
+        let t_plan = std::time::Instant::now();
+        let base = { self.state.read().unwrap().manifest.clone() };
+        let sizes: Vec<u64> = base.segments.iter().map(|r| r.bytes).collect();
+        let ranges = crate::maintenance::plan(&sizes, o, self.cfg.segment_target);
+        timed(Phase::MergePlan, t_plan.elapsed().as_micros() as u64);
+        Ok(MergePlan {
+            base_seq: base.seq,
+            segments_before: base.segments.len() as u64,
+            groups: ranges.iter().map(|g| base.segments[g.clone()].to_vec()).collect(),
+        })
+    }
+
+    /// Split-phase merge, step 2: build and upload one output segment per group. Reads only
+    /// immutable segment files and changes no store state, so it runs concurrently with commits.
+    /// The outputs are unreferenced until [`Store::publish_merge`]; the writer lease, checked at
+    /// publication, keeps them younger than the GC grace period until then.
+    pub fn prepare_merge(&self, plan: MergePlan) -> Result<PreparedMerge> {
+        use crate::iostat::{timed, Phase};
         let mut first_upload: Option<std::time::Instant> = None;
-        let mut outputs: Vec<SegRef> = Vec::with_capacity(groups.len());
-        for g in &groups {
-            let members = &base.segments[g.clone()];
+        let mut outputs = Vec::with_capacity(plan.groups.len());
+        for members in &plan.groups {
+            let t_prep = std::time::Instant::now();
             let tmp = self.backend.staging_dir().join(format!("mrg-{}-{}.nseg.tmp", self.writer_id, rand::random::<u64>()));
             let mut w = SegmentWriter::create(&tmp)?;
             let res = (|| -> Result<(String, u64, u64)> {
@@ -1305,8 +1424,12 @@ impl Store {
                 }
                 let n = w.len() as u64;
                 let (path, id, len) = w.finish(&record::encode(&recs))?;
+                timed(Phase::MergePrepare, t_prep.elapsed().as_micros() as u64);
                 crate::fault::hit("store.merge.before_upload")?;
+                let t_up = std::time::Instant::now();
                 self.backend.put_file(&segment::segment_key(&id), &path)?;
+                timed(Phase::MergeUpload, t_up.elapsed().as_micros() as u64);
+                crate::iostat::wrote(crate::iostat::Cat::SegMerge, len, true);
                 Ok((id, len, n))
             })();
             let (id, len, n) = match res {
@@ -1317,27 +1440,118 @@ impl Store {
                 }
             };
             first_upload.get_or_insert_with(std::time::Instant::now);
-            rep.output_bytes += len;
-            let seq = members.iter().map(|r| r.seq).max().unwrap_or(new_seq);
-            outputs.push(SegRef { id, bytes: len, chunks: n, seq });
+            // The output's own footer, kept for installation without I/O on the writer.
+            let footer = self.read_footer(&segment::segment_key(&id), &id)?;
+            let seq = members.iter().map(|r| r.seq).max().unwrap_or(plan.base_seq);
+            outputs.push((SegRef { id, bytes: len, chunks: n, seq }, footer));
         }
+        Ok(PreparedMerge { plan, outputs, first_upload })
+    }
+
+    /// Split-phase merge, step 3: validate the prepared groups against the **current** manifest,
+    /// rebase them onto it, publish, and install the result in memory without a catalog rebuild.
+    ///
+    /// A group is still valid iff its members appear in the current manifest as one contiguous
+    /// run, in the same order. Commits only append segments, so groups of a plan made before
+    /// them stay valid; a group whose inputs were replaced (another merge, a compaction) is
+    /// dropped, and its output is left for GC. Replacing each valid run in place keeps every
+    /// segment's position relative to all others, which is what the catalog depends on
+    /// (docs/ARCHITECTURE.md, "Split-phase merge").
+    ///
+    /// Callers must serialize this with commits (the store's single writer does).
+    pub fn publish_merge(&self, p: PreparedMerge) -> Result<MergeReport> {
+        use crate::iostat::Phase;
+        self.reconcile()?;
+        let PreparedMerge { plan, outputs, first_upload } = p;
         if first_upload.map(|t| t.elapsed() > self.lease).unwrap_or(false) {
             return Err(Error::Conflict("writer lease expired during merge; retry".into()));
         }
-        let mut segs = Vec::with_capacity(rep.segments_after as usize);
-        let mut next = 0;
-        for (g, out) in groups.iter().zip(outputs) {
-            segs.extend_from_slice(&base.segments[next..g.start]);
-            segs.push(out);
-            next = g.end;
+        let cur = { self.state.read().unwrap().manifest.clone() };
+        let pos: std::collections::HashMap<&str, usize> = cur.segments.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+        // (start in the current manifest, member count, output, footer), sorted by start
+        let mut valid: Vec<(usize, usize, SegRef, segment::Footer)> = Vec::new();
+        let mut rep = MergeReport { manifest_seq: cur.seq, segments_before: cur.segments.len() as u64, ..Default::default() };
+        for (members, (out, footer)) in plan.groups.iter().zip(outputs) {
+            let ok = pos.get(members[0].id.as_str()).is_some_and(|&s| {
+                s + members.len() <= cur.segments.len() && members.iter().zip(&cur.segments[s..]).all(|(a, b)| a.id == b.id && a.seq == b.seq && a.bytes == b.bytes)
+            });
+            if ok {
+                rep.input_bytes += members.iter().map(|r| r.bytes).sum::<u64>();
+                rep.output_bytes += out.bytes;
+                valid.push((pos[members[0].id.as_str()], members.len(), out, footer));
+            } else {
+                rep.stale_groups += 1;
+            }
         }
-        segs.extend_from_slice(&base.segments[next..]);
+        valid.sort_by_key(|v| v.0);
+        if valid.is_empty() {
+            rep.segments_after = rep.segments_before;
+            return Ok(rep);
+        }
+        let mut segs = Vec::with_capacity(cur.segments.len());
+        let mut next = 0;
+        for (start, len, out, _) in &valid {
+            segs.extend_from_slice(&cur.segments[next..*start]);
+            segs.push(out.clone());
+            next = start + len;
+        }
+        segs.extend_from_slice(&cur.segments[next..]);
+        let new_seq = cur.seq + 1;
         let mut m = Manifest { format: manifest::FORMAT, seq: new_seq, ts_ms: now_ms(), writer: self.writer_id.clone(), segments: segs, op: String::new() };
         crate::fault::hit("store.merge.before_manifest")?;
-        self.publish(&mut m, first_upload)?;
+        crate::iostat::time(Phase::MergePublish, || self.publish(&mut m, first_upload))?;
+        rep.groups = valid.len() as u64;
+        rep.segments_after = m.segments.len() as u64;
         rep.manifest_seq = new_seq;
-        self.refresh()?;
+        crate::iostat::time(Phase::MergeInstall, || self.install_merge(cur.seq, m, &valid))?;
         Ok(rep)
+    }
+
+    /// Install a published merge manifest `m` (built from the manifest `base_seq` by replacing
+    /// the runs in `valid`) in memory. Equivalent to a full catalog rebuild from `m`:
+    /// - objects and snapshots: unchanged, because an output holds its members' records in order
+    ///   with explicit sequence numbers;
+    /// - chunk locations: a chunk resolves to its first occurrence in manifest order. Only chunks
+    ///   whose first occurrence was in a member move, to their first occurrence in the output
+    ///   (outputs copy members' entries in order); every other location is untouched because
+    ///   slots are never renumbered.
+    fn install_merge(&self, base_seq: u64, m: Manifest, valid: &[(usize, usize, SegRef, segment::Footer)]) -> Result<()> {
+        let compact = {
+            let mut st = self.state.write().unwrap();
+            if st.manifest.seq != base_seq || st.slots.len() != st.manifest.segments.len() {
+                drop(st);
+                return self.refresh().map(|_| ());
+            }
+            let mut slots = Vec::with_capacity(m.segments.len());
+            let mut next = 0;
+            for (start, len, _, footer) in valid {
+                slots.extend_from_slice(&st.slots[next..*start]);
+                let members: std::collections::HashSet<u32> = st.slots[*start..start + len].iter().copied().collect();
+                let slot = st.segs.len() as u32;
+                st.segs.push(Arc::from(segment::segment_key(&footer.id)));
+                slots.push(slot);
+                let mut seen: std::collections::HashSet<Hash32> = std::collections::HashSet::with_capacity(footer.entries.len());
+                for e in &footer.entries {
+                    if !seen.insert(e.id) {
+                        continue;
+                    }
+                    if let Some(l) = st.chunks.get_mut(&e.id) {
+                        if members.contains(&l.seg) {
+                            *l = Loc { seg: slot, off: e.off, clen: e.clen, ulen: e.ulen, codec: e.codec, inner: e.inner, flen: e.flen };
+                        }
+                    }
+                }
+                next = start + len;
+            }
+            slots.extend_from_slice(&st.slots[next..]);
+            st.slots = slots;
+            st.manifest = m;
+            st.needs_compaction()
+        };
+        if compact {
+            self.refresh()?;
+        }
+        Ok(())
     }
 
     /// Reclaim storage that no retained state can reference.
@@ -1487,6 +1701,7 @@ impl Store {
         }
         if let (Some(&hi), false) = (doomed.last(), o.dry_run) {
             // Fence first: stale writers that later re-create a deleted sequence number are rejected.
+            crate::iostat::wrote(crate::iostat::Cat::PinBoundary, 8, true);
             self.backend.create_if_absent(&format!("gc/boundary-{hi:020}"), b"boundary")?;
         }
         for sq in doomed {
@@ -1778,11 +1993,8 @@ impl Store {
     // ---------------------------------------------------------------- verify & stats
 
     pub fn verify(&self, deep: bool) -> Result<VerifyReport> {
-        let (segs, man_segs) = {
-            let st = self.state.read().unwrap();
-            (st.segs.clone(), st.manifest.segments.clone())
-        };
-        let mut rep = VerifyReport { manifest_seq: self.seq(), segments: segs.len() as u64, ..Default::default() };
+        let man_segs = self.state.read().unwrap().manifest.segments.clone();
+        let mut rep = VerifyReport { manifest_seq: self.seq(), segments: man_segs.len() as u64, ..Default::default() };
         let results: Vec<Result<(u64, u64, u64)>> = man_segs
             .par_iter()
             .map(|r| {
@@ -1869,7 +2081,7 @@ impl Store {
 
     pub fn stats(&self) -> Result<StoreStats> {
         let st = self.state.read().unwrap();
-        let mut s = StoreStats { manifest_seq: st.manifest.seq, segments: st.segs.len() as u64, ..Default::default() };
+        let mut s = StoreStats { manifest_seq: st.manifest.seq, segments: st.manifest.segments.len() as u64, ..Default::default() };
         for r in &st.manifest.segments {
             s.segment_bytes += r.bytes;
         }
@@ -2069,6 +2281,7 @@ impl<'a> Txn<'a> {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
+        crate::iostat::wrote(crate::iostat::Cat::SegCommit, len, true);
         self.first_upload.get_or_insert_with(std::time::Instant::now);
         self.sealed.push((id, len, n));
         self.seg_index += 1;
@@ -2422,7 +2635,7 @@ impl<'a> Txn<'a> {
         // Publication, reconciliation of an ambiguous create, and the GC boundary fence
         // (SlateDB RFC 0026) all happen in `publish`. From here on the only possible results are
         // committed (`Ok`), `Aborted` and `Indeterminate` (Phase 1.5, R-5).
-        self.store.publish(&mut m, self.first_upload)?;
+        crate::iostat::time(crate::iostat::Phase::CommitPublish, || self.store.publish(&mut m, self.first_upload))?;
         // Acknowledged. Apply to in-memory state (no further I/O can fail the commit).
         let first_seg;
         {
@@ -2441,7 +2654,9 @@ impl<'a> Txn<'a> {
             }
             first_seg = st.segs.len() as u32;
             for (id, _, _) in &self.sealed {
+                let slot = st.segs.len() as u32;
                 st.segs.push(Arc::from(segment::segment_key(id)));
+                st.slots.push(slot);
             }
             for (id, p) in self.pending.drain() {
                 st.chunks.entry(id).or_insert(Loc { seg: first_seg + p.seg_local, off: p.off, clen: p.clen, ulen: p.ulen, codec: p.codec, inner: p.inner, flen: p.flen });

@@ -167,6 +167,20 @@ unused.
 - `Store::refresh` is safe from any thread (S-C1); the regression test is
   `concurrent_refresh_never_rewinds_or_corrupts_the_writer_state`.
 
+## 6a. Phase 1.6 additions
+
+- **Merge preparation off the writer.** `Store::plan_merge` takes the state read lock once to
+  clone the manifest. `prepare_merge` takes no store lock: it reads immutable segment files and
+  uploads new, unreferenced ones. `publish_merge` runs on the writer thread (serialized with
+  commits by the single writer loop), and `install_merge` takes the state write lock once. If the
+  state moved since publication began (only a concurrent `refresh` can do that), it falls back
+  to `refresh()` (S-C1 holds).
+- **Order of reservations in `serve`.** The maintenance thread takes the merge disk reservation
+  (`Budget::reserved`, an atomic) before preparing and releases it after the writer replies. No
+  lock is held across the channel round trip. The writer never waits for the maintenance thread.
+- **Determinism tests** set `Index::threads` directly to build the same documents with 1, 3 and
+  4 indexing threads (`nmm-index/tests/determinism.rs`).
+
 ## 7. Analysis-tool divergences and third-party findings (rule P-6)
 
 ### 7.1 Code that differs under Miri

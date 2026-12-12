@@ -1,0 +1,10 @@
+{
+ "a": "/home/user/runs/campv6/v6-base-on-base.json",
+ "b": "/home/user/runs/campv6/v6-cand-on-base.json",
+ "a_hash": "afd44b7ed918016f19697bbad340c7f7912c45b6fabc8f173d199721a1af1346",
+ "b_hash": "fa553deb0c089256b1761ab1f5277c069c63b54d0b4dbe1eb856035d2292699e",
+ "identical": 624,
+ "tie_only": 576,
+ "other": 0,
+ "examples": []
+}
