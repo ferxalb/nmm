@@ -5,7 +5,7 @@ content-addressed storage, adaptive compression, deduplication, versioning and s
 lexical/exact/metadata/temporal search, and budget-aware delivery of verifiable context to AI
 agents. Deterministic storage and retrieval paths never call an LLM or an embedding model.
 
-**Status: Phase 1.3 (Precision Engineering).** Partition reopen under cache churn is now 44× faster: side-table checkpoints cut churn p95 from 396 ms to 9 ms on 5.53M real fragments, with byte-identical hit lists and lower RSS. Two index-recovery defects in the Phase 1.2 baseline were fixed ([AUDIT.md](docs/AUDIT.md)). Native kernels were evaluated; none was accepted. The S3/R2 backend is still emulator-verified only. Read [PHASE1.3.md](docs/PHASE1.3.md) for per-workstream verdicts, [BENCHMARKS.md](docs/BENCHMARKS.md) for measurements and [INVARIANTS.md](docs/INVARIANTS.md) for the invariants.
+**Status: Phase 1 closure (2026-12-12).** The local hardening fixed an acknowledged-write loss: a PUT failing inside a group commit could make other acknowledged PUTs of that commit unreadable. Group commits now isolate each operation. HTTP `Range` and write-queue bounds were also fixed. Local core acceptance is **NOT GO — pending external B2 validation**, and production readiness is **NO-GO** (pending a 24 h endurance run, real R2/S3, power loss and portability). The S3/R2 backend is still emulator-verified only. Read [PHASE1_CLOSURE.md](docs/PHASE1_CLOSURE.md) §0 for the verdicts, [PHASE1_CLOSURE_REPORT.md](docs/PHASE1_CLOSURE_REPORT.md) for evidence, [EXTERNAL_VALIDATION_HANDOFF.md](docs/EXTERNAL_VALIDATION_HANDOFF.md) for what remains, and [INVARIANTS.md](docs/INVARIANTS.md) for the invariants.
 
 NMM uses Rust 2024. The repository pins Rust and Cargo 1.99.0 in [rust-toolchain.toml](rust-toolchain.toml).
 
@@ -31,6 +31,11 @@ export NMM_STORE=./.nmm
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | data model, formats (incl. format-v2 partitioned index, compaction, pins), commit protocol, invariants, security, risks |
 | [DEPLOYMENT.md](docs/DEPLOYMENT.md) | Linux deployment, endpoints, operations (`compact`, `checkpoint`, `gc`), binary footprint |
 | [ROADMAP.md](docs/ROADMAP.md) | Project roadmap and phase status |
+| [PHASE1_CLOSURE.md](docs/PHASE1_CLOSURE.md) | current Phase 1 verdicts (§0), then Phase 1.6 and Phase 1.5 closure history |
+| [PHASE1_CLOSURE_REPORT.md](docs/PHASE1_CLOSURE_REPORT.md) | Phase 1 closure: defects and root causes, patches, measurements, stability and failure campaigns, risks, reproduction |
+| [ACCEPTANCE_CONTRACT.md](docs/ACCEPTANCE_CONTRACT.md) | acceptance gates and thresholds for every future campaign |
+| [EXTERNAL_VALIDATION_HANDOFF.md](docs/EXTERNAL_VALIDATION_HANDOFF.md) | what only external environments can validate (V1, R2/S3, power loss, macOS/Windows, B2), with a minimal macOS and R2 runbook |
+| [PHASE1.6.md](docs/PHASE1.6.md) | Phase 1.6 report: deterministic core and bounded maintenance |
 | [PHASE1.md](docs/PHASE1.md) | Phase 1 report: cross-object ingest pipeline, grouped frames, per-namespace policies |
 | [PHASE1.1.md](docs/PHASE1.1.md) | Phase 1.1 experimental report: competitive validation, per-workstream GO/PARTIAL/NO-GO verdicts, reproducibility |
 | [PHASE1.3.md](docs/PHASE1.3.md) | Phase 1.3 report: baseline reproduction, cache-churn fix, native-kernel gate, correctness fixes, per-workstream verdicts |

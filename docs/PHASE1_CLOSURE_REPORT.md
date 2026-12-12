@@ -18,6 +18,25 @@
 - **Raw data:** `bench-results/phase1-closure/`. **Matrix:** `bench-results/phase1-closure/acceptance.json`
   (`bench/closure/acceptance.py`).
 
+## 0. Verdicts
+
+Computed by `bench/closure/acceptance.py` from the result files into
+`bench-results/phase1-closure/acceptance.json`, which is authoritative. When this text was
+written, two preregistered items were still running: the 10,000-seed model and the A4 guard
+extension. Every other required item had passed.
+
+| # | Verdict | Status |
+|---|---|---|
+| 1 | **Local engineering closure** | **COMPLETE if, and only if, the 10,000-seed model and the A4 15-rep guard pass.** Every other locally actionable item has passed on the final binary. The matrix computes the status; it stays INCOMPLETE while either item is missing or failing |
+| 2 | **Local core acceptance** (ACCEPTANCE_CONTRACT.md §1) | **NOT GO — PENDING EXTERNAL VALIDATION (B2)**, once R5-3/R9-1 (the model) pass. Every other required gate passes on the final binary, including V6′, G-WP99, G-FRESH and G-MAINT. B2 is not rerun locally (ADR-0001 D4) |
+| 3 | **Phase 2 engineering readiness** | **GO**, under the same condition as verdict 1. The P0 acknowledged-write loss is fixed and permanently covered (store tests, model step, HTTP test) |
+| 4 | **Research Preview readiness** | **READY for a local, single-node, non-production preview on Linux x86_64**, under the same condition: no remote durability, no power-loss guarantee, no authentication or TLS |
+| 5 | **Production readiness** | **NO-GO**, pending V1 (24 h), real R2/S3, physical power loss, portability and B2 |
+
+Remote durability: BLOCKED. Portability: PARTIAL (Linux x86_64 only). Historical results are
+unchanged: the Phase 1.6 V6 FAIL and the local B2 FAIL.
+
+
 ## 1. Defects found and fixed
 
 ### D1 (P0): acknowledged-write loss after a failed PUT inside a group commit
@@ -152,7 +171,7 @@ Files: `perf/*.jsonl`, `perf/*-pni.json`, `accept/r9-3*.json*`.
 
 ## 4. Correctness and failure campaigns on the final binary
 
-See §8 for the table. It is filled from the result files: `correctness/`, `accept/`, `stability/`.
+See §8.
 
 ## 5. Real-data campaign (deterministic, pinned subsets)
 
@@ -241,9 +260,19 @@ See `bench-results/phase1-closure/r23/fresh/ANALYSIS.md`.
   of the Phase 1.6 B2 candidate rep 1, but that run's I/O was not recorded. **The B2 FAIL stands.**
   The external protocol now requires a declared warm-up or cold condition (handoff §5).
 
-## 8. Correctness campaign results
+## 8. Correctness campaign results (final binary `1f0da366…0428`)
 
-(Filled from `bench-results/phase1-closure/correctness/`; see acceptance.json for the exact numbers.)
+| Campaign | Result |
+|---|---|
+| `cargo test --workspace --release` (crates/ identical to `e588f57`) | **117 passed, 0 failed** (`correctness/workspace-tests.txt`) |
+| Storage model, 10,000 seeds, including the new group-commit step | see `correctness/model-10000.txt`; the status in `acceptance.json` is computed from it. It was running when this report was written. At 128 and 256 seeds during development: pass, with 619 group commits, 219 failed operations, 219 restagings and 125 partial groups at 128 seeds |
+| SIGKILL, standard set (`sigkill_points.py`, hits 1/3/40) | **53/57** pairs reached; **0 lost acknowledged writes**; 0 verify errors before and after GC; 0 missing searches; 25 ambiguous-but-durable. Unreached: the four `index.ckpt.*@40` pairs, as in Phase 1.6 |
+| SIGKILL, closure set (`sigkill_closure.py --set all`, `NMM_INDEX_CKPT_TAIL=4096,65536`) | **39/39** kill phases reached: the 4 previously unreached `index.ckpt.*@40` cases, 12 kills **during recovery**, 9 **compound** EIO/ENOSPC-then-kill runs; **0 lost acknowledged writes**, all invariants hold |
+| Disk pressure (`disk_runs.sh`): real ENOSPC on a 40 MiB tmpfs and 8 injected EIO/ENOSPC faults | **9/9** pass: 402 acknowledged, 1,138 refused and absent; 0 lost, 0 partial, 0 unexplained; verify clean before and after GC |
+| D1 group-commit enumeration (`store.rs`) | every staging-fault position, multiple and spaced failures, lost uploads; bytes and deep verify checked live, after reopen and after recovery: pass |
+
+Not run, and not substituted: V1 (24 h), physical power loss, real R2/S3, macOS and Windows,
+and a local B2 rerun.
 
 ## 9. Rejected hypotheses and approaches
 

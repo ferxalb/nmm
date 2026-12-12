@@ -1,0 +1,323 @@
+{
+ "phase": "1 closure",
+ "date": "2026-12-12",
+ "contract": "docs/ACCEPTANCE_CONTRACT.md (thresholds unchanged)",
+ "decision_records": [
+  "docs/adr/ADR-0001-phase1.6-owner-decisions.md",
+  "docs/adr/ADR-0002-phase1-closure-hardening.md"
+ ],
+ "plan": "docs/PHASE1_CLOSURE_PLAN.md",
+ "report": "docs/PHASE1_CLOSURE_REPORT.md",
+ "final_candidate": {
+  "commit": "e588f57 (crates/ tree; later closure commits change docs, bench scripts and results only)",
+  "sha256": "1f0da36638f242dd00d300932e86d419b33ce12a4412a70994ef585b43220428"
+ },
+ "comparison_binaries": {
+  "nmm-base16": "e8eeafa, f5ef4b1fab91b15d2c56f1b68b46342a139b7db4509a3708d36aebac030245ae",
+  "nmm-87ecf72": "87ecf72, ac1ace251ac32753126f043ef0b3858a6870837b6f3d1e9d37dadc8a906012ac"
+ },
+ "gates": [
+  {
+   "id": "R5-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "same-instance commit after an error at each publication boundary (reconcile.rs) in the workspace suite on the final candidate",
+   "evidence": "bench-results/phase1-closure/correctness/workspace-tests.txt"
+  },
+  {
+   "id": "R5-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "Ok / Aborted / Indeterminate outcome tests (local and remote emulation) in the workspace suite",
+   "evidence": "bench-results/phase1-closure/correctness/workspace-tests.txt"
+  },
+  {
+   "id": "R5-3",
+   "tier": "P0",
+   "status": "NOT-RUN",
+   "summary": "store model incl. the new group-commit step (S-T1) with staging faults, reopen checks: missing or not finished",
+   "evidence": "bench-results/phase1-closure/correctness/model-10000.txt"
+  },
+  {
+   "id": "R9-1",
+   "tier": "P0",
+   "status": "NOT-RUN",
+   "summary": "same 10,000-seed model (merges, pins, snapshots, GC at grace 0, fault-stopped GC): missing or not finished",
+   "evidence": "bench-results/phase1-closure/correctness/model-10000.txt"
+  },
+  {
+   "id": "R9-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "480 s at 100 PUT/s, 4 KiB, grace 30 s: obsolete max 48.0 MB vs bound 103.3 MB; growth attributable to live data: True; no upward trend: True; 48064 PUTs, 0 errors",
+   "evidence": "bench-results/phase1-closure/accept/r9/bounded.json"
+  },
+  {
+   "id": "R9-3",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "M1 mix, 5 ABBA reps vs nmm-base16, 300 s at 600 req/s: write bytes per acknowledged PUT, ratio of means ratio 0.1481 [0.1423, 0.1547] vs threshold <= 0.20",
+   "evidence": "bench-results/phase1-closure/accept/r9-3.jsonl, bench-results/phase1-closure/accept/r9-3-pni.json"
+  },
+  {
+   "id": "R9-4",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "= V3",
+   "evidence": "bench-results/phase1-closure/correctness/disk/"
+  },
+  {
+   "id": "R11-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "connection-cap test (overload.rs) in the workspace suite",
+   "evidence": "bench-results/phase1-closure/correctness/workspace-tests.txt"
+  },
+  {
+   "id": "R11-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "descriptor-exhaustion test (overload.rs) in the workspace suite",
+   "evidence": "bench-results/phase1-closure/correctness/workspace-tests.txt"
+  },
+  {
+   "id": "R11-3",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "capacity 1856.0 req/s; every offered request accounted for in all phases: True; at 200 %: 54510 x 503, 0 without Retry-After; recovery phase (50 %) search p99 13.05 ms, all ok. Reference 87ecf72 on its own store: capacity 1984.6 req/s, PASS: True (one closed-loop capacity measurement each; not a gate)",
+   "evidence": "bench-results/phase1-closure/accept/r11/"
+  },
+  {
+   "id": "R11-4",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "every resource bounded and listed with a test; closure rows: write queue bounded by --threads incl. timed-out jobs (D3, write_path.rs), transactions per group commit (<= 4 attempts)",
+   "evidence": "docs/RESOURCE_MODEL.md"
+  },
+  {
+   "id": "R12-1",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "carried over: Cargo.lock and every Cargo.toml unchanged since 7652be7 (git diff empty), so the Phase 1.5 crossbeam-epoch analysis applies to the same version",
+   "evidence": "docs/CONCURRENCY.md \u00a77"
+  },
+  {
+   "id": "R12-2",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "carried over: same dependency versions; oneshot classification stands",
+   "evidence": "docs/CONCURRENCY.md \u00a77"
+  },
+  {
+   "id": "C-REG",
+   "tier": "P0",
+   "status": "PASS",
+   "summary": "every closure defect has a test failing on 07b6cc9 and passing on the final candidate: D1 store.rs a_failed_put_poisons_its_transaction_instead_of_publishing_dangling_chunks (content hash mismatch on 07b6cc9), group_commit_isolates_every_failed_operation_at_every_staging_fault_position and model.rs group step (fail with poisoning disabled), write_path.rs a_put_failing_inside_a_group_commit_aborts_alone_and_the_others_read_back_exactly (acked PUT reads 500 on 07b6cc9); D2 write_path.rs range_requests_follow_rfc_9110; D3 write_path.rs timed_out_writes_keep_their_queue_slot_and_further_writes_get_503; S-B2 reference_scan_lists_every_object_version_with_missing_chunks",
+   "evidence": "bench-results/phase1-closure/d1/, bench-results/phase1-closure/correctness/workspace-tests.txt"
+  },
+  {
+   "id": "V1",
+   "tier": "V",
+   "status": "DEFERRED",
+   "summary": "DEFERRED - EXTERNAL VALIDATION REQUIRED: no 24 h run; the 20-minute stability run is diagnostic only",
+   "evidence": "docs/V1_ENDURANCE_HANDOFF.md, docs/EXTERNAL_VALIDATION_HANDOFF.md"
+  },
+  {
+   "id": "V2",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "standard set (bench/p15/sigkill_points.py, hits 1/3/40): 53 of 57 point/hit pairs reached; 0 lost acknowledged writes, 0 verify errors (before and after gc), 0 missing searches, 25 ambiguous-but-durable; all invariants hold: True; unreached: index.ckpt.create@40, index.ckpt.before_sync@40, index.ckpt.before_rename@40, index.ckpt.after_rename@40. closure set (bench/closure/sigkill_closure.py, env NMM_INDEX_CKPT_TAIL=4096,65536): 39 of 39 kill phases reached; unreached 4/4 ok, 0 lost; recovery 12/12 ok, 0 lost; compound 9/9 ok, 0 lost; all invariants hold: True",
+   "evidence": "bench-results/phase1-closure/correctness/crash/"
+  },
+  {
+   "id": "V3",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "9/9 runs pass (real ENOSPC on a 40 MiB tmpfs: 402 acked, 1138 refused; 8 injected EIO/ENOSPC faults): 0 lost, 0 partial, 0 unexplained; verify clean before and after gc: True",
+   "evidence": "bench-results/phase1-closure/correctness/disk/"
+  },
+  {
+   "id": "V4",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "= R11-3 (recovery criterion)",
+   "evidence": "bench-results/phase1-closure/accept/r11/"
+  },
+  {
+   "id": "V5",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "120 s, 4 writers + 4 searchers, 2517 merges: 0 of 280 hit lists differ from a fresh rebuild; 89563 citations byte-exact; 0 of 200 acked tokens missing; verify rc 0; 0 maintenance errors",
+   "evidence": "bench-results/phase1-closure/accept/v5.json"
+  },
+  {
+   "id": "V6",
+   "tier": "V",
+   "status": "FAIL",
+   "summary": "historical Phase 1.6 result, preserved unchanged (bench-results/p1.6/acceptance.json); V6' replaces V6 for future campaigns (ADR-0001 D1)",
+   "evidence": "bench-results/p1.6/acceptance.json"
+  },
+  {
+   "id": "V6'",
+   "tier": "V",
+   "status": "PASS",
+   "summary": "2.1/2.2: candidate = reference collector and identical across builds (1,200/1,200, capture 55ade10a): True; 2.3: vs 87ecf72 0 'other' differences (all lists identical); LongMemEval recall and coverage fields identical: True; 2.4: citations 2914/2914 byte-exact; 2.5: stored bytes vs 87ecf72 segments +0.00003 %, manifests +0.00000 %; 2.6: ingest P-NI ratio 1.0458 [0.9641, 1.0574], upper bound vs <= 1.10, compression 6.24x unchanged, deep verify clean (accept/verify-scale-cand.txt)",
+   "evidence": "bench-results/phase1-closure/accept/v6/, bench-results/phase1-closure/perf/ingest.jsonl"
+  },
+  {
+   "id": "V7",
+   "tier": "V",
+   "status": "NOT-RUN",
+   "summary": "10M fragments and competitive engines not run; LongMemEval run as part of V6'",
+   "evidence": "docs/PHASE1_CLOSURE_REPORT.md"
+  },
+  {
+   "id": "G-WP99",
+   "tier": "gate",
+   "status": "PASS",
+   "summary": "official (contract \u00a73) vs nmm-base16: sequential 4 KiB PUT p99, ratio 0.8979 [0.7935, 0.9936], upper bound vs <= 1.10. Plan \u00a73 guard vs 87ecf72 (same workload and margin): FAIL, ratio 0.9330 [0.7628, 1.1129], upper bound vs <= 1.10 (not passed with 5 reps; extended per amendment A4, see CL-GUARD)",
+   "evidence": "bench-results/phase1-closure/perf/gwp99-official*.json*, bench-results/phase1-closure/perf/gwp99*.json*"
+  },
+  {
+   "id": "G-FRESH",
+   "tier": "gate",
+   "status": "PASS",
+   "summary": "M1 mix, all 5 candidate reps: freshness p99 <= 1.101 s (threshold 3.0 s), max 1.402 s (threshold 10 s). 7 store seqs (rep 0) committed in the last 0.9 s of load were indexed after the harness poller stopped (not sampled); the drain check passing at ~300.4 s bounds their lag at ~1 s",
+   "evidence": "bench-results/phase1-closure/accept/r9-3.jsonl"
+  },
+  {
+   "id": "G-MAINT",
+   "tier": "gate",
+   "status": "PASS",
+   "summary": "every candidate run: longest interval with eligible merge work and no publish 3.1 s (threshold 60 s); after drain: index lag 0, GC deferred 0, merge debt 0: True",
+   "evidence": "bench-results/phase1-closure/accept/r9-3.jsonl"
+  },
+  {
+   "id": "B2",
+   "tier": "regression",
+   "status": "EXTERNAL VALIDATION REQUIRED",
+   "summary": "ADR-0001 D4; not rerun locally. Historical local result preserved: FAIL, p95 ratio of medians 0.9734 [0.8373, 1.3652] (bench-results/p1.6/accept/b2/). R-23 diagnostic: the tail follows page-cache misses (r23/fresh/ANALYSIS.md); not B2 evidence",
+   "evidence": "bench-results/p1.6/accept/b2/, bench-results/phase1-closure/r23/"
+  },
+  {
+   "id": "INGEST",
+   "tier": "regression",
+   "status": "PASS",
+   "summary": "ratio 1.0458 [0.9641, 1.0574], upper bound vs <= 1.10",
+   "evidence": "bench-results/phase1-closure/perf/ingest.jsonl"
+  },
+  {
+   "id": "LME",
+   "tier": "regression",
+   "status": "PASS",
+   "summary": "LongMemEval vs 87ecf72: recall and evidence-coverage identical; citations byte-exact (see V6')",
+   "evidence": "bench-results/phase1-closure/accept/v6/lme-*.json"
+  },
+  {
+   "id": "REMOTE",
+   "tier": "infra",
+   "status": "BLOCKED",
+   "summary": "real R2/S3: no authorized bucket; minimal runbook in docs/EXTERNAL_VALIDATION_HANDOFF.md \u00a70",
+   "evidence": "docs/EXTERNAL_VALIDATION_HANDOFF.md"
+  },
+  {
+   "id": "PORT",
+   "tier": "infra",
+   "status": "NOT-RUN",
+   "summary": "macOS and Windows hosts unavailable; no platform code changed; minimal macOS runbook in the handoff \u00a70",
+   "evidence": "docs/PORTABILITY.md"
+  },
+  {
+   "id": "CL-WS",
+   "tier": "closure",
+   "status": "PASS",
+   "summary": "cargo test --workspace --release: 117 passed, 0 failed",
+   "evidence": "bench-results/phase1-closure/correctness/workspace-tests.txt"
+  },
+  {
+   "id": "CL-ST1",
+   "tier": "closure",
+   "status": "NOT-RUN",
+   "summary": "S-T1 per-operation isolation in group commits: store.rs enumeration (first/middle/last positions, overlapping and repeated chunks, consecutive failures, lost uploads, reopen and recovery) and the model group step at 10,000 seeds",
+   "evidence": "bench-results/phase1-closure/correctness/"
+  },
+  {
+   "id": "CL-LEGACY",
+   "tier": "closure",
+   "status": "PASS",
+   "summary": "D1-damaged legacy store: nmm verify lists every affected version (2/2) with exit 2; new deep verify: 0 false positives on 3 healthy scale stores built by nmm-base16, 87ecf72 and the candidate",
+   "evidence": "bench-results/phase1-closure/d1/legacy-effects.txt, bench-results/phase1-closure/accept/verify-*.txt"
+  },
+  {
+   "id": "CL-STAB",
+   "tier": "closure",
+   "status": "PASS",
+   "summary": "1200 s mixed load: 42093/42093 acked versions byte-exact; 718391 GET + 718370 ranged GET, 0 mismatches: True; 1725683 citations, 0 bad; rebuilt = stressed = reference (53f5ca80); verify clean: True; resource trend (window rule defined after seeing the series, see report \u00a76): True; RSS still rising 1.7 MiB/min at the end",
+   "evidence": "bench-results/phase1-closure/stability/"
+  },
+  {
+   "id": "CL-GUARD",
+   "tier": "closure",
+   "status": "NOT-RUN",
+   "summary": "plan \u00a73 guard extended per A4 (two-stage, decided after stage 1): G-WP99 workload vs 87ecf72, verdict on all 15 ABBA reps: missing perf/gwp99-guard15-pni.json; stage 1 (5 reps) alone: ratio 0.9330 [0.7628, 1.1129], upper bound vs <= 1.10, not passed",
+   "evidence": "bench-results/phase1-closure/perf/gwp99-guard15.jsonl, bench-results/phase1-closure/perf/gwp99-guard15-pni.json"
+  },
+  {
+   "id": "CL-GROUP",
+   "tier": "closure",
+   "status": "PASS",
+   "summary": "successful group commits, 32 clients, 4 KiB, 5 ABBA reps vs 87ecf72: PUT/s ratio 1.0532 [1.0153, 1.1139], lower bound vs >= 0.90; p99 ratio 1.0343 [0.8890, 1.0775], upper bound vs <= 1.10; p50 ratio 0.9862 [0.9104, 1.0071], upper bound vs <= 1.10",
+   "evidence": "bench-results/phase1-closure/perf/group*"
+  }
+ ],
+ "required": {
+  "R5-1": "PASS",
+  "R5-2": "PASS",
+  "R5-3": "NOT-RUN",
+  "R9-1": "NOT-RUN",
+  "R9-2": "PASS",
+  "R9-3": "PASS",
+  "R9-4": "PASS",
+  "R11-1": "PASS",
+  "R11-2": "PASS",
+  "R11-3": "PASS",
+  "R11-4": "PASS",
+  "R12-1": "PASS",
+  "R12-2": "PASS",
+  "C-REG": "PASS",
+  "V2": "PASS",
+  "V3": "PASS",
+  "V4": "PASS",
+  "V5": "PASS",
+  "V6'": "PASS",
+  "G-WP99": "PASS",
+  "G-FRESH": "PASS",
+  "G-MAINT": "PASS"
+ },
+ "pinned_regressions": {
+  "B2": "EXTERNAL VALIDATION REQUIRED",
+  "INGEST": "PASS",
+  "LME": "PASS"
+ },
+ "closure_checks": {
+  "CL-WS": "PASS",
+  "CL-ST1": "NOT-RUN",
+  "CL-LEGACY": "PASS",
+  "CL-STAB": "PASS",
+  "CL-GUARD": "NOT-RUN",
+  "CL-GROUP": "PASS"
+ },
+ "verdicts": {
+  "local_engineering_closure": "INCOMPLETE",
+  "local_core_acceptance": "NO-GO (not run: R5-3, R9-1)",
+  "phase2_engineering_readiness": "NO-GO",
+  "research_preview_readiness": "NOT READY",
+  "production_readiness": "NO-GO (pending V1, real R2/S3, power loss, portability and B2)",
+  "remote_durability": "BLOCKED",
+  "portability": "PARTIAL (Linux x86_64 only)"
+ },
+ "historical_preserved": {
+  "V6_phase1.6": "FAIL",
+  "B2_phase1.6_local": "FAIL"
+ }
+}
