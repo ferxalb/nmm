@@ -15,10 +15,10 @@ Matrix: `bench-results/phase1-closure/acceptance.json`. Plan:
 
 | Verdict | Status |
 |---|---|
-| Local engineering closure | COMPLETE once the 10,000-seed model and the A4 guard pass (computed in the matrix); every other item passed |
+| Local engineering closure | **INCOMPLETE**: the A4 write-latency guard vs `87ecf72` failed (p99 1.060 [0.923, 1.113]; cause not identified). Everything else passed, including the 10,000-seed model |
 | Local core acceptance (contract §1) | **NOT GO — PENDING EXTERNAL VALIDATION (B2)** |
-| Phase 2 engineering readiness | GO (same condition as the first row) |
-| Research Preview readiness | READY for a local, single-node, non-production preview on Linux x86_64 (same condition) |
+| Phase 2 engineering readiness | **NO-GO** until the guard result is attributed or the owner decides |
+| Research Preview readiness | **NOT READY** (same condition) |
 | Production readiness | **NO-GO** |
 
 Fixed: D1 (P0, per-operation isolation in group commits, S-T1), D2 (HTTP `Range`) and D3 (write

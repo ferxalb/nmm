@@ -34,15 +34,15 @@
   {
    "id": "R5-3",
    "tier": "P0",
-   "status": "NOT-RUN",
-   "summary": "store model incl. the new group-commit step (S-T1) with staging faults, reopen checks: missing or not finished",
+   "status": "PASS",
+   "summary": "store model incl. the new group-commit step (S-T1) with staging faults, reopen checks: 10,000 seeds: passed; model: seeds 0..10000: 6157 published merges removed 21002 segments; 2039 GC runs stopped by a fault | model: 3896 split-phase groups published, 977 stale groups dropped | model: 48012 group commits, 17095 failed operations, 17095 isolation retries, 10224 groups published with failed and successful operations",
    "evidence": "bench-results/phase1-closure/correctness/model-10000.txt"
   },
   {
    "id": "R9-1",
    "tier": "P0",
-   "status": "NOT-RUN",
-   "summary": "same 10,000-seed model (merges, pins, snapshots, GC at grace 0, fault-stopped GC): missing or not finished",
+   "status": "PASS",
+   "summary": "same 10,000-seed model (merges, pins, snapshots, GC at grace 0, fault-stopped GC): 10,000 seeds: passed; model: seeds 0..10000: 6157 published merges removed 21002 segments; 2039 GC runs stopped by a fault | model: 3896 split-phase groups published, 977 stale groups dropped | model: 48012 group commits, 17095 failed operations, 17095 isolation retries, 10224 groups published with failed and successful operations",
    "evidence": "bench-results/phase1-closure/correctness/model-10000.txt"
   },
   {
@@ -237,7 +237,7 @@
   {
    "id": "CL-ST1",
    "tier": "closure",
-   "status": "NOT-RUN",
+   "status": "PASS",
    "summary": "S-T1 per-operation isolation in group commits: store.rs enumeration (first/middle/last positions, overlapping and repeated chunks, consecutive failures, lost uploads, reopen and recovery) and the model group step at 10,000 seeds",
    "evidence": "bench-results/phase1-closure/correctness/"
   },
@@ -258,8 +258,8 @@
   {
    "id": "CL-GUARD",
    "tier": "closure",
-   "status": "NOT-RUN",
-   "summary": "plan \u00a73 guard extended per A4 (two-stage, decided after stage 1): G-WP99 workload vs 87ecf72, verdict on all 15 ABBA reps: missing perf/gwp99-guard15-pni.json; stage 1 (5 reps) alone: ratio 0.9330 [0.7628, 1.1129], upper bound vs <= 1.10, not passed",
+   "status": "FAIL",
+   "summary": "plan \u00a73 guard extended per A4 (two-stage, decided after stage 1): G-WP99 workload vs 87ecf72, verdict on all 15 ABBA reps: ratio 1.0601 [0.9231, 1.1127], upper bound vs <= 1.10; stage 1 (5 reps) alone: ratio 0.9330 [0.7628, 1.1129], upper bound vs <= 1.10, not passed",
    "evidence": "bench-results/phase1-closure/perf/gwp99-guard15.jsonl, bench-results/phase1-closure/perf/gwp99-guard15-pni.json"
   },
   {
@@ -273,8 +273,8 @@
  "required": {
   "R5-1": "PASS",
   "R5-2": "PASS",
-  "R5-3": "NOT-RUN",
-  "R9-1": "NOT-RUN",
+  "R5-3": "PASS",
+  "R9-1": "PASS",
   "R9-2": "PASS",
   "R9-3": "PASS",
   "R9-4": "PASS",
@@ -301,15 +301,15 @@
  },
  "closure_checks": {
   "CL-WS": "PASS",
-  "CL-ST1": "NOT-RUN",
+  "CL-ST1": "PASS",
   "CL-LEGACY": "PASS",
   "CL-STAB": "PASS",
-  "CL-GUARD": "NOT-RUN",
+  "CL-GUARD": "FAIL",
   "CL-GROUP": "PASS"
  },
  "verdicts": {
   "local_engineering_closure": "INCOMPLETE",
-  "local_core_acceptance": "NO-GO (not run: R5-3, R9-1)",
+  "local_core_acceptance": "NOT GO - PENDING EXTERNAL VALIDATION (B2)",
   "phase2_engineering_readiness": "NO-GO",
   "research_preview_readiness": "NOT READY",
   "production_readiness": "NO-GO (pending V1, real R2/S3, power loss, portability and B2)",

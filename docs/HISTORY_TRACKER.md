@@ -98,8 +98,15 @@ Both have tests that fail on `07b6cc9`.
 **S10-E07 · ERROR (plan) → DECISION.** The plan §3 guard (G-WP99 workload vs `87ecf72`, 5 reps)
 gave 0.933 [0.763, 1.113]: not passed, because the CI is too wide. It was not rerun selectively.
 A4 was written first and extends it to 15 reps, with the verdict computed on all of them
-(two-stage, decided after stage 1, as the report states). Result in
-`perf/gwp99-guard15-pni.json` and in the matrix (CL-GUARD).
+(two-stage, decided after stage 1, as the report states).
+
+**S10-E07b · RESULT [measured] → OPEN.** The A4 guard over 15 reps gave p99 1.060
+[0.923, 1.113]: **FAIL**. Also p50 1.026 and commits/s 0.975, with bytes written unchanged.
+- Code reading finds no mechanism: the same store calls per request, plus small vectors, two
+  atomics and an inert fault check.
+- Code layout and host drift are untested hypotheses (`perf/gwp99-guard15-analysis.md`).
+- Local engineering closure is INCOMPLETE; Phase 2 readiness is NO-GO until this is attributed
+  (risk R-29).
 
 **S10-E08 · RESULT [measured].** Failure coverage on the final binary:
 - standard SIGKILL: 53/57 reached, 0 lost acknowledged writes;
@@ -148,8 +155,16 @@ tree (`24bffcf6…`) is used for both arms of every comparison (A3, R-28).
 
 ### Handoff
 
-Remaining: the 10,000-seed model and the A4 guard were running at the time of writing. Their
-results decide local engineering closure in `acceptance.json`; check it first.
+Final:
+- 10,000-seed model: **pass** (48,012 group commits, 17,095 isolated failures);
+- A4 guard: **FAIL**;
+- `acceptance.json` verdicts: local engineering closure **INCOMPLETE**; local core acceptance
+  **NOT GO — pending B2** (every required gate passes); Phase 2 **NO-GO**; Research Preview
+  **NOT READY**; production **NO-GO**.
+
+**Next session, first:** attribute R-29. Run an A/A of `87ecf72` against itself (layout and
+host variance) and `perf record` on both binaries under the G-WP99 workload. If the cost is real,
+find and remove it, then rerun the guard with a fresh preregistration.
 
 External items, each with a procedure in EXTERNAL_VALIDATION_HANDOFF.md, which now includes a
 minimal macOS and R2 runbook in §0. Any external run must use the closure binary, not

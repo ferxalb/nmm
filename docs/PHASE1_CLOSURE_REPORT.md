@@ -18,24 +18,25 @@
 - **Raw data:** `bench-results/phase1-closure/`. **Matrix:** `bench-results/phase1-closure/acceptance.json`
   (`bench/closure/acceptance.py`).
 
-## 0. Verdicts
+## 0. Verdicts (final)
 
 Computed by `bench/closure/acceptance.py` from the result files into
-`bench-results/phase1-closure/acceptance.json`, which is authoritative. When this text was
-written, two preregistered items were still running: the 10,000-seed model and the A4 guard
-extension. Every other required item had passed.
+`bench-results/phase1-closure/acceptance.json`, which is authoritative.
 
 | # | Verdict | Status |
 |---|---|---|
-| 1 | **Local engineering closure** | **COMPLETE if, and only if, the 10,000-seed model and the A4 15-rep guard pass.** Every other locally actionable item has passed on the final binary. The matrix computes the status; it stays INCOMPLETE while either item is missing or failing |
-| 2 | **Local core acceptance** (ACCEPTANCE_CONTRACT.md §1) | **NOT GO — PENDING EXTERNAL VALIDATION (B2)**, once R5-3/R9-1 (the model) pass. Every other required gate passes on the final binary, including V6′, G-WP99, G-FRESH and G-MAINT. B2 is not rerun locally (ADR-0001 D4) |
-| 3 | **Phase 2 engineering readiness** | **GO**, under the same condition as verdict 1. The P0 acknowledged-write loss is fixed and permanently covered (store tests, model step, HTTP test) |
-| 4 | **Research Preview readiness** | **READY for a local, single-node, non-production preview on Linux x86_64**, under the same condition: no remote durability, no power-loss guarantee, no authentication or TLS |
+| 1 | **Local engineering closure** | **INCOMPLETE.** One preregistered closure check failed: the plan §3 guard, extended per A4 to 15 reps, gave write p99 vs `87ecf72` 1.060 [0.923, 1.113], above the 1.10 margin (CL-GUARD, §3). Root cause not identified (`perf/gwp99-guard15-analysis.md`). Every other item passed on the final binary, including every required contract gate and the 10,000-seed model |
+| 2 | **Local core acceptance** (ACCEPTANCE_CONTRACT.md §1) | **NOT GO — PENDING EXTERNAL VALIDATION (B2).** Every required gate passes on the final binary: R5, R9, R11, R12, C-REG, V2–V5, V6′, G-WP99 vs Phase 1.4 (0.898 [0.794, 0.994]), G-FRESH and G-MAINT. B2 is not rerun locally (ADR-0001 D4) |
+| 3 | **Phase 2 engineering readiness** | **NO-GO** until the CL-GUARD write-latency question is resolved by attribution (profiling, or an A/A run of `87ecf72` against itself) or by an owner decision. The P0 acknowledged-write loss is fixed and permanently covered |
+| 4 | **Research Preview readiness** | **NOT READY** under the same condition. Correctness evidence alone would support a local, single-node, non-production preview on Linux x86_64 |
 | 5 | **Production readiness** | **NO-GO**, pending V1 (24 h), real R2/S3, physical power loss, portability and B2 |
 
 Remote durability: BLOCKED. Portability: PARTIAL (Linux x86_64 only). Historical results are
 unchanged: the Phase 1.6 V6 FAIL and the local B2 FAIL.
 
+The guard measures something that matters: is the defect fix free on the sequential write path?
+With 15 reps the answer is "not shown". The point estimate is +6 % p99 and +2.6 % p50. This report
+does not reclassify it.
 
 ## 1. Defects found and fixed
 
@@ -155,7 +156,8 @@ Test: `write_path.rs::timed_out_writes_keep_their_queue_slot_and_further_writes_
 | Measurement | Denominator | Ratio [95 % CI] | Criterion | Result |
 |---|---|---|---|---|
 | **G-WP99** (official, contract §3): sequential 4 KiB PUT p99 | `nmm-base16` | **0.898 [0.794, 0.994]** | upper ≤ 1.10 | **PASS** |
-| Closure guard (plan §3): same workload | `87ecf72` | 0.933 [0.763, 1.113] | upper ≤ 1.10 | **not passed** (CI too wide; point estimate favours the candidate). Reported, not rerun |
+| Closure guard (plan §3), stage 1: same workload, 5 reps | `87ecf72` | 0.933 [0.763, 1.113] | upper ≤ 1.10 | not passed (CI too wide) |
+| **Closure guard, A4: all 15 reps** (stage 2 decided after stage 1) | `87ecf72` | **1.060 [0.923, 1.113]** | upper ≤ 1.10 | **FAIL** (p50 1.026, commits/s 0.975, bytes written unchanged; root cause not identified; `perf/gwp99-guard15-analysis.md`) |
 | Group commit, 32 clients, 4 KiB, 30 s: PUT/s | `87ecf72` | 1.053 [1.015, 1.114] | lower ≥ 0.90 | PASS (3,232–3,370 vs 3,327–3,932 PUT/s) |
 | Group commit: PUT p99 | `87ecf72` | 1.034 [0.889, 1.078] | upper ≤ 1.10 | PASS |
 | Group commit: PUT p50 | `87ecf72` | 0.986 [0.910, 1.007] | upper ≤ 1.10 | PASS |
@@ -265,7 +267,7 @@ See `bench-results/phase1-closure/r23/fresh/ANALYSIS.md`.
 | Campaign | Result |
 |---|---|
 | `cargo test --workspace --release` (crates/ identical to `e588f57`) | **117 passed, 0 failed** (`correctness/workspace-tests.txt`) |
-| Storage model, 10,000 seeds, including the new group-commit step | see `correctness/model-10000.txt`; the status in `acceptance.json` is computed from it. It was running when this report was written. At 128 and 256 seeds during development: pass, with 619 group commits, 219 failed operations, 219 restagings and 125 partial groups at 128 seeds |
+| Storage model, 10,000 seeds, including the new group-commit step | **pass** (3,062 s): 48,012 group commits, 17,095 failed operations isolated and restaged, 10,224 groups committed with both failed and successful operations; 6,157 merges, 2,039 fault-stopped GC runs; checked live and after reopen |
 | SIGKILL, standard set (`sigkill_points.py`, hits 1/3/40) | **53/57** pairs reached; **0 lost acknowledged writes**; 0 verify errors before and after GC; 0 missing searches; 25 ambiguous-but-durable. Unreached: the four `index.ckpt.*@40` pairs, as in Phase 1.6 |
 | SIGKILL, closure set (`sigkill_closure.py --set all`, `NMM_INDEX_CKPT_TAIL=4096,65536`) | **39/39** kill phases reached: the 4 previously unreached `index.ckpt.*@40` cases, 12 kills **during recovery**, 9 **compound** EIO/ENOSPC-then-kill runs; **0 lost acknowledged writes**, all invariants hold |
 | Disk pressure (`disk_runs.sh`): real ENOSPC on a 40 MiB tmpfs and 8 injected EIO/ENOSPC faults | **9/9** pass: 402 acknowledged, 1,138 refused and absent; 0 lost, 0 partial, 0 unexplained; verify clean before and after GC |
@@ -297,6 +299,7 @@ and a local B2 rerun.
 | R-27 (new) | RSS still rising slowly (1.7 MiB/min) at the end of a 20-minute run | V1 (24 h) must show a plateau |
 | R-18, R-19, R-22 | remote durability, power loss, V1 | unchanged; external |
 | R-28 (new) | `source` corpus not reproducible from its pin | paired comparisons only; record the manifest hash |
+| R-29 (new) | sequential write p99 +6 % [−8 %, +11 %] and p50 +2.6 % vs `87ecf72` (A4 guard FAIL); no code mechanism found | attribute by profiling or an A/A run before Phase 2; G-WP99 vs Phase 1.4 still passes |
 
 ## 11. Reproduction
 
