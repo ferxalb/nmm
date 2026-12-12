@@ -36,8 +36,8 @@ Endpoints:
 | GET | `/readyz` | readiness: store open; reports `seq` |
 | GET | `/metrics` | Prometheus text: requests, errors, commits, latency sums, bytes in/out, `nmm_store_seq`, `nmm_index_seq` (lag = difference), logical/physical bytes |
 | GET | `/v1/stats` | JSON store + index statistics |
-| PUT | `/v1/objects/{ns}/{key}` | body = content; answered after durable commit (group-committed with concurrent writes); idempotent for identical content |
-| GET/HEAD | `/v1/objects/{ns}/{key}[?version=N]` | `Range: bytes=a-b` → 206; `ETag` = object root; `X-NMM-Version` |
+| PUT | `/v1/objects/{ns}/{key}` | body = content; answered after durable commit (group-committed with concurrent writes); idempotent for identical content. A PUT that fails inside a group commit is answered alone (`X-NMM-Outcome: aborted` → 503 + `Retry-After`, `rejected` → 4xx); the other writes of the group commit (ARCHITECTURE.md §17.1). More than `--threads` queued writes → 503 `rejected` with `Retry-After: 1`, including writes whose client already timed out |
+| GET/HEAD | `/v1/objects/{ns}/{key}[?version=N]` | single `Range` per RFC 9110: `bytes=a-b`, `bytes=a-`, `bytes=-n` → 206 with `Content-Range`; unsatisfiable → 416 with `Content-Range: bytes */size`; multi-range or malformed → 200 full body; `Accept-Ranges: bytes`; `ETag` = object root; `X-NMM-Version` |
 | DELETE | `/v1/objects/{ns}/{key}` | tombstone (history retained) |
 | GET | `/v1/search?ns=&q=&k=&budget_tokens=&exact=1&prefix=&as_of_seq=&refs_only=1` | JSON hits with `nmm://` references, `index_seq`/`store_seq`/`stale`, timings |
 | GET | `/v1/ls?ns=&prefix=` | metadata listing |
@@ -56,7 +56,12 @@ reverse proxy (mTLS / token auth) in front. One store = one tenant; run one proc
   staged temp files are deleted when the writer opens; orphan segments are reported by
   `nmm verify` and are safe to delete (no manifest references them).
 - **Integrity:** `nmm verify` (deep: decodes and re-hashes every chunk, checks every object root)
-  exits 2 on any error — run it on a schedule. `--shallow` checks footers/roots only.
+  exits 2 on any error — run it on a schedule. `--shallow` checks footers/roots only. Deep
+  verify also checks that every chunk's catalog location is in that segment's footer. If the
+  store does not open, `nmm verify` runs a read-only reference scan and lists every object
+  version with missing chunks (`DANGLING: ns/key vN …`). Stores written by binaries before the
+  Phase 1 closure can contain such versions if a PUT failed inside a group commit (defect D1,
+  PHASE1_CLOSURE.md §0).
 - **Index:** derived. `nmm index --rebuild` reconstructs it; deleting `$NMM_STORE/index` is safe.
 - **Backups (Phase 0):** stop the writer or snapshot the filesystem; copy `NMM-CONFIG.json`,
   `manifest/`, `seg/`. Segments are immutable so `rsync` of `seg/` then `manifest/` (in that order)

@@ -16,6 +16,13 @@ Host: the Phase 1.6 host class (4 vCPU, 15 GiB, Linux 6.18, ext4), rustc 1.99.0.
 | Savepoint rollback per operation | earlier operations' frames in a segment whose upload failed are lost too; a rollback cannot restore them | **Rejected** for restaging (ARCHITECTURE.md §17.1) |
 | Poison and fail the whole batch | safe, but one bad request fails up to 4,096 others | **Rejected** (owner directive A1) |
 | Maintenance on the first `serve` of a freshly built store, as a cause of the B2 rep-1 tail (R-23) | a 2-segment store built with `put --no-index` + `index`: the first serve merges 0, writes no checkpoint, deletes nothing, writes 8 KiB | **Refuted** for that store shape (`bench-results/phase1-closure/r23/`) |
+| A fresh build alone as the cause of the B2 rep-1 tail (R-23) | 2 fresh builds × (4 warm + 4 cold) churn runs (`r23/fresh/`): only a first run that read from storage (824 MB) had the tail (p95 12.4 ms vs 6.5–6.9 ms). After build 2, run 1 read nothing and was normal. Cold-cache runs: 9.3–11.5 ms | **Not supported**. The tail follows page-cache misses. The B2 FAIL stands; the external protocol must declare a warm-up or cold condition |
+| G-WP99 (official) vs `nmm-base16` | 0.898 [0.794, 0.994] (`perf/gwp99-official-pni.json`) | PASS |
+| Plan §3 guard: G-WP99 workload vs `87ecf72`, 5 reps | 0.933 [0.763, 1.113] (`perf/gwp99-pni.json`) | **Not passed** (CI too wide); extended per amendment A4 to 15 reps, see PHASE1_CLOSURE_REPORT.md §3 |
+| Successful group commits (32 clients, 4 KiB) vs `87ecf72` | PUT/s 1.053 [1.015, 1.114]; p99 1.034 [0.889, 1.078]; p50 0.986 [0.910, 1.007] | PASS: no cost from per-operation isolation on the success path |
+| Ingest wall time vs `87ecf72` | 1.046 [0.964, 1.057]; stored bytes +0.00003 %; compression 6.20× identical | PASS |
+| R11-3 closed-loop capacity | candidate 1,856 req/s on its own scale store vs `87ecf72` 1,985 req/s on its own (one measurement each) | not a gate; R11-3 PASS for both. Recorded so that a future campaign can check whether the −6.5 % is noise |
+| Raw half-maxima trend in the 20-minute stability run | descriptors 2,025 → 3,213 and obsolete bytes 420 → 1,064 MB. Both maxima are inside the burst (t 600–630 s) | Not a leak: outside the burst the ratios are 0.90 and 1.03 (window rule defined after seeing the data). RSS still rising at 1.7 MiB/min at the end → V1 |
 
 ---
 

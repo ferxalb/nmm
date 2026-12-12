@@ -167,3 +167,17 @@ scale-store result).**
   The closure uses the current-lockfile tree, `24bffcf6…` (18,163 files, 461,348,149 B), for
   both arms of every paired comparison. The other seven corpora match their pins exactly. Absolute
   numbers that include `source` are therefore not comparable to Phase 1.6.
+
+**A4 (2026-12-12, written after the §3 guard result and before any further guard run).**
+- The §3 guard, G-WP99's workload against `87ecf72` with 5 ABBA reps, gave ratio 0.933 [0.763,
+  1.113]. The point estimate favours the candidate, but the upper bound is above 1.10, so the
+  guard **did not pass** with 5 reps. That result stays recorded as is
+  (`perf/gwp99-pni.json`).
+- Because 5 reps cannot resolve a 10 % margin at this variance, the guard is extended by
+  **10 more ABBA reps** (reps 5–14, same command and host, run when nothing else is running).
+- The guard verdict is computed **once, on all 15 reps** (`perf/gwp99-guard15.jsonl`), with the
+  same statistic and margin. No rep is discarded.
+- If the 15-rep upper bound is above 1.10, the guard fails and local engineering closure is
+  INCOMPLETE.
+- This is a two-stage design decided after the first stage was seen. The report states this,
+  together with both results.
