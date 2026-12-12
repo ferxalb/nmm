@@ -14,3 +14,4 @@ warning: `nmm-core` (test "model") generated 1 warning (run `cargo fix --test "m
      Running tests/model.rs (target/release/deps/model-e59989925509fa53)
 
 running 1 test
+test random_operation_sequences_match_reference_model has been running for over 60 seconds
