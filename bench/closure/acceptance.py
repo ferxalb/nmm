@@ -51,8 +51,8 @@ def g(id_, tier, status, summary, evidence):
 
 def model():
     t = text("correctness/model-10000.txt")
-    if not t:
-        return "NOT-RUN", "missing"
+    if not t or "test result:" not in t:
+        return "NOT-RUN", "missing or not finished"
     ok = "test result: ok. 1 passed" in t
     summ = [l.strip() for l in t.splitlines() if l.strip().startswith(("model:", "seeds", "summary", "MODEL"))]
     return ("PASS" if ok else "FAIL"), ("10,000 seeds: " + ("passed" if ok else "FAILED") + ("; " + " | ".join(summ[-3:]) if summ else ""))
@@ -241,7 +241,7 @@ def main():
         g("V6", "V", "FAIL", "historical Phase 1.6 result, preserved unchanged (bench-results/p1.6/acceptance.json); V6' replaces V6 for future campaigns (ADR-0001 D1)", "bench-results/p1.6/acceptance.json"),
         g("V6'", "V", *v6p(), R + "accept/v6/, " + R + "perf/ingest.jsonl"),
         g("V7", "V", "NOT-RUN", "10M fragments and competitive engines not run; LongMemEval run as part of V6'", "docs/PHASE1_CLOSURE_REPORT.md"),
-        g("G-WP99", "gate", gw_off[0], "official (contract §3) vs nmm-base16: sequential 4 KiB PUT p99, " + gw_off[1] + ". Plan §3 guard vs 87ecf72 (same workload and margin): " + gw_guard[0] + ", " + gw_guard[1] + " (not passed: CI too wide; reported, not rerun)", R + "perf/gwp99-official*.json*, " + R + "perf/gwp99*.json*"),
+        g("G-WP99", "gate", gw_off[0], "official (contract §3) vs nmm-base16: sequential 4 KiB PUT p99, " + gw_off[1] + ". Plan §3 guard vs 87ecf72 (same workload and margin): " + gw_guard[0] + ", " + gw_guard[1] + " (not passed with 5 reps; extended per amendment A4, see CL-GUARD)", R + "perf/gwp99-official*.json*, " + R + "perf/gwp99*.json*"),
         g("G-FRESH", "gate", fs, fsum, R + "accept/r9-3.jsonl"),
         g("G-MAINT", "gate", ms, msum2, R + "accept/r9-3.jsonl"),
         g("B2", "regression", "EXTERNAL VALIDATION REQUIRED", "ADR-0001 D4; not rerun locally. Historical local result preserved: FAIL, p95 ratio of medians 0.9734 [0.8373, 1.3652] (bench-results/p1.6/accept/b2/). R-23 diagnostic: the tail follows page-cache misses (r23/fresh/ANALYSIS.md); not B2 evidence", "bench-results/p1.6/accept/b2/, " + R + "r23/"),
@@ -255,6 +255,8 @@ def main():
           "S-T1 per-operation isolation in group commits: store.rs enumeration (first/middle/last positions, overlapping and repeated chunks, consecutive failures, lost uploads, reopen and recovery) and the model group step at 10,000 seeds", R + "correctness/"),
         g("CL-LEGACY", "closure", "PASS", "D1-damaged legacy store: nmm verify lists every affected version (2/2) with exit 2; new deep verify: 0 false positives on 3 healthy scale stores built by nmm-base16, 87ecf72 and the candidate", R + "d1/legacy-effects.txt, " + R + "accept/verify-*.txt"),
         g("CL-STAB", "closure", *stability(), R + "stability/"),
+        g("CL-GUARD", "closure", *(lambda r: (r[0], "plan §3 guard extended per A4 (two-stage, decided after stage 1): G-WP99 workload vs 87ecf72, verdict on all 15 ABBA reps: " + r[1] + "; stage 1 (5 reps) alone: " + gw_guard[1] + ", not passed"))(pni("perf/gwp99-guard15-pni.json", upper=1.10)),
+          R + "perf/gwp99-guard15.jsonl, " + R + "perf/gwp99-guard15-pni.json"),
         g("CL-GROUP", "closure", "PASS" if all(pni("perf/group-%s-pni.json" % k, **kw)[0] == "PASS" for k, kw in (("lat_p99_ms", {"upper": 1.10}), ("lat_p50_ms", {"upper": 1.10}), ("puts_per_s", {"lower": 0.90}))) else "FAIL",
           "successful group commits, 32 clients, 4 KiB, 5 ABBA reps vs 87ecf72: PUT/s " + pni("perf/group-puts_per_s-pni.json", lower=0.90)[1] + "; p99 " + pni("perf/group-lat_p99_ms-pni.json", upper=1.10)[1] + "; p50 " + pni("perf/group-lat_p50_ms-pni.json", upper=1.10)[1], R + "perf/group*"),
     ]

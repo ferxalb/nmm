@@ -1,0 +1,636 @@
+{
+ "binary_sha256": "1f0da36638f242dd00d300932e86d419b33ce12a4412a70994ef585b43220428",
+ "seed": 1207,
+ "env": [
+  "NMM_INDEX_CKPT_TAIL=4096,65536"
+ ],
+ "serve_args": "--maintenance-secs 1 --checkpoint-every 20 --keep-manifests 4 --gc-grace-secs 6",
+ "runs": [
+  {
+   "set": "unreached",
+   "phases": [
+    {
+     "fault": "index.ckpt.create@40=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 8724,
+     "secs": 15.07
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "unreached",
+   "phases": [
+    {
+     "fault": "index.ckpt.before_sync@40=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 8835,
+     "secs": 15.49
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 1,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "unreached",
+   "phases": [
+    {
+     "fault": "index.ckpt.before_rename@40=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 8415,
+     "secs": 15.58
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "unreached",
+   "phases": [
+    {
+     "fault": "index.ckpt.after_rename@40=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 8932,
+     "secs": 16.11
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "store.commit.after_manifest@5=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 8,
+     "secs": 0.06
+    },
+    {
+     "fault": "index.update.after_log_sync@1=kill",
+     "ready": false,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.0
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 1,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "store.commit.after_manifest@5=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 6,
+     "secs": 0.06
+    },
+    {
+     "fault": "index.update.before_log_sync@1=kill",
+     "ready": false,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.0
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 3,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "backend.create_if_absent.after_link@4=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 4,
+     "secs": 0.06
+    },
+    {
+     "fault": "index.update.after_commit@1=kill",
+     "ready": false,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.0
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 2,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "index.update.after_log_sync@3=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 360,
+     "secs": 0.61
+    },
+    {
+     "fault": "index.update.after_log_sync@1=kill",
+     "ready": false,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.0
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "index.update.after_log_sync@3=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 149,
+     "secs": 0.26
+    },
+    {
+     "fault": "index.ckpt.before_rename@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 638,
+     "secs": 1.17
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 2,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "index.ckpt.before_rename@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 886,
+     "secs": 1.57
+    },
+    {
+     "fault": "index.ckpt.after_rename@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 13,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "store.merge.before_manifest@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 136,
+     "secs": 0.26
+    },
+    {
+     "fault": "store.merge.before_upload@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 92,
+     "secs": 0.27
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "store.merge.before_upload@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 119,
+     "secs": 0.21
+    },
+    {
+     "fault": "store.gc.delete_segment@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 3972,
+     "secs": 7.15
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "store.gc.delete_manifest@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 622,
+     "secs": 1.12
+    },
+    {
+     "fault": "store.gc.delete_manifest@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 619,
+     "secs": 1.12
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "store.commit.before_manifest@8=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 13,
+     "secs": 0.06
+    },
+    {
+     "fault": "store.commit.before_manifest@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "backend.put_file.after_rename@6=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 9,
+     "secs": 0.05
+    },
+    {
+     "fault": "backend.create_if_absent.sync_dir@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 1,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "recovery",
+   "phases": [
+    {
+     "fault": "index.update.after_commit@3=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 196,
+     "secs": 0.37
+    },
+    {
+     "fault": "store.commit.after_manifest@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 3,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "backend.create_if_absent.sync_dir@3=eio,store.commit.after_manifest@6=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 11,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 2,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "backend.put_file.before_rename@3=err,store.commit.before_manifest@6=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 7,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "store.txn.stage_chunk@20=eio,store.txn.stage_chunk@21=err,backend.create_if_absent.after_link@8=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 13,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 1,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "index.update.after_log_sync@2=eio,index.update.after_commit@4=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 1010,
+     "secs": 1.67
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "index.ckpt.before_sync@1=err,index.ckpt.after_rename@3=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 1417,
+     "secs": 2.59
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "store.merge.before_manifest@1=eio,store.merge.before_manifest@3=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 188,
+     "secs": 0.37
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "store.gc.delete_segment@1=eio,store.gc.delete_manifest@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 631,
+     "secs": 1.07
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "store.commit.after_manifest@4=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 5,
+     "secs": 0.06
+    },
+    {
+     "fault": "backend.create_if_absent.sync_dir@2=eio,index.update.after_log_sync@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 0,
+     "secs": 0.06
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 3,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  },
+  {
+   "set": "compound",
+   "phases": [
+    {
+     "fault": "index.update.before_log_sync@2=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 129,
+     "secs": 0.26
+    },
+    {
+     "fault": "index.update.after_log_sync@1=err,index.ckpt.create@1=kill",
+     "ready": true,
+     "killed": true,
+     "acked": 668,
+     "secs": 1.13
+    }
+   ],
+   "acked_total": 600,
+   "lost_acked": 0,
+   "ambiguous_durable": 0,
+   "verify_errors": 0,
+   "post_gc_verify_errors": 0,
+   "index_caught_up": true,
+   "search_sample": 25,
+   "search_missing": 0,
+   "ok": true
+  }
+ ],
+ "kills_reached": 39,
+ "kill_phases": 39,
+ "all_invariants_hold": true
+}
